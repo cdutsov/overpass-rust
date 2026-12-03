@@ -1433,16 +1433,19 @@ impl<'s, W: Write> Engine<'s, W> {
     /// 20,000 entries or steps (`tag_count_capped`); on equal counts the
     /// earlier filter wins, a `key=value` filter before a regex.
     pub(super) fn most_selective<'p>(&self, kind: Kind, plan: &'p Plan, ranges: Option<&[CodeRange]>) -> Result<Option<&'p TagFilter>> {
-        Ok(self.most_selective_counted(kind, plan, ranges)?.map(|(t, _)| t))
+        Ok(self.most_selective_counted(kind, plan, ranges, false)?.map(|(t, _)| t))
     }
 
     /// `most_selective` with the count of its filter (`count_cap()` + 1:
     /// more; 0 when there was nothing to compare).
-    fn most_selective_counted<'p>(&self, kind: Kind, plan: &'p Plan, ranges: Option<&[CodeRange]>) -> Result<Option<(&'p TagFilter, usize)>> {
+    fn most_selective_counted<'p>(&self, kind: Kind, plan: &'p Plan, ranges: Option<&[CodeRange]>, consider_keys: bool) -> Result<Option<(&'p TagFilter, usize)>> {
         let cap = count_cap();
         let mut eqs = plan.tags.iter().filter(|t| matches!(t, TagFilter::Eq(..)));
         let Some(first) = eqs.next() else { return Ok(None) };
-        let rest: Vec<&TagFilter> = eqs.chain(plan.tags.iter().filter(|t| anchored(t))).collect();
+        let rest: Vec<&TagFilter> = eqs
+            .chain(plan.tags.iter().filter(|t| anchored(t)))
+            .chain(plan.tags.iter().filter(|t| consider_keys && matches!(t, TagFilter::HasKey(_))))
+            .collect();
         if rest.is_empty() {
             return Ok(Some((first, 0)));
         }
@@ -1462,9 +1465,9 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// Candidates from the tag index when there is a `key=value` filter:
-    /// the entries of the filter `most_selective` chooses, and the filters
-    /// it read for them. Its counts stop at 20,000: when every filter has
-    /// more, they are read in turn with a budget of index steps that grows
+    /// the entries of the most selective equality, anchored regex or key
+    /// presence filter, and the filters it read for them. Its counts stop
+    /// at 20,000: when every filter has more, they are read in turn with a budget of index steps that grows
     /// eightfold from 160,000 to 1.3 x 10^6, and the first read to end
     /// gives the candidates (`way["highway"="residential"]["name"~
     /// "^Bahnhof"]`: the 4.6 x 10^4 names, not the 7 x 10^7 roads), else the
@@ -1483,12 +1486,13 @@ impl<'s, W: Write> Engine<'s, W> {
         let narrow = NARROW;
         #[cfg(test)]
         let narrow = tests::NARROW.get().unwrap_or(NARROW);
-        let Some((probe, count)) = self.most_selective_counted(kind, plan, ranges)? else { return Ok(None) };
+        let Some((probe, count)) = self.most_selective_counted(kind, plan, ranges, true)? else { return Ok(None) };
         let indexed: Vec<&TagFilter> = plan.tags.iter().filter(|t| matches!(t, TagFilter::Eq(..)) || anchored(t)).collect();
         let mut first = None;
         if count > count_cap() {
             'budgets: for budget in [8 * count_cap(), 64 * count_cap()] {
-                for &t in std::iter::once(&probe).chain(indexed.iter().filter(|t| !std::ptr::eq(**t, probe))) {
+                let keys = plan.tags.iter().filter(|t| matches!(t, TagFilter::HasKey(_)));
+                for t in std::iter::once(probe).chain(indexed.iter().copied().chain(keys).filter(|t| !std::ptr::eq(*t, probe))) {
                     self.check()?;
                     if let Some(pairs) = self.f.tag_candidates_bounded(kind, t, ranges, budget)? {
                         first = Some((pairs, t));
@@ -4305,6 +4309,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn rare_key_can_seed_an_equality_query() {
+        let nodes = concat!(
+            "<node id=\"300001\" lat=\"10\" lon=\"10\" {m}><tag k=\"kind\" v=\"common\"/><tag k=\"special\" v=\"a\"/></node>",
+            "<node id=\"300002\" lat=\"10\" lon=\"10\" {m}><tag k=\"kind\" v=\"common\"/></node>",
+            "<node id=\"300003\" lat=\"10\" lon=\"10\" {m}><tag k=\"kind\" v=\"common\"/></node>",
+            "<node id=\"300004\" lat=\"10\" lon=\"10\" {m}><tag k=\"special\" v=\"b\"/></node>",
+            "<node id=\"300005\" lat=\"10\" lon=\"10\" {m}><tag k=\"kind\" v=\"common\"/></node>",
+            "<node id=\"300006\" lat=\"10\" lon=\"10\" {m}><tag k=\"kind\" v=\"common\"/></node>",
+        );
+        let (db, dir) = osm_db("rare-key", &grid_osm_with(nodes, "", ""));
+        let csv = "[out:csv(::type,::id;false)];";
+        for filters in ["[\"kind\"=\"common\"][\"special\"]", "[\"special\"][\"kind\"=\"common\"]"] {
+            for region in ["", "(9,9,11,11)"] {
+                FIRST.set(None);
+                assert_eq!(output(&db, &format!("{csv}node{filters}{region};out ids;")), "node\t300001\n");
+                assert!(FIRST.take().is_some_and(|f| f.starts_with("HasKey")));
+            }
+        }
+        for (filters, expected, source) in [
+            (r#"["kind"]["special"="a"]"#, "node\t300001\n", "Eq"),
+            (r#"["kind"="common"]["absent"]"#, "", "HasKey"),
+            (r#"["kind"="common"][!"special"]"#, "node\t300002\nnode\t300003\nnode\t300005\nnode\t300006\n", "Eq"),
+        ] {
+            FIRST.set(None);
+            assert_eq!(output(&db, &format!("{csv}node{filters};out ids;")), expected, "{filters}");
+            assert!(FIRST.take().is_some_and(|f| f.starts_with(source)), "{filters}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The other `key=value` filters and anchored regexes keep the
     /// candidates they list too, when their index reads take few enough
     /// steps: the answers of testing the filters on the elements.
@@ -4366,7 +4402,7 @@ mod tests {
             nodes += &format!("<node id=\"{}\" lat=\"{:.4}\" lon=\"{:.4}\" {m}><tag k=\"kind\" v=\"common\"/>{rare}</node>\n", 300_000 + k, 10.0 + (k / 20) as f64 * 0.01, 10.0 + (k % 20) as f64 * 0.01);
         }
         for k in 0..30 {
-            nodes += &format!("<node id=\"{}\" lat=\"20.0001\" lon=\"{:.5}\" {m}><tag k=\"kind\" v=\"common\"/><tag k=\"name\" v=\"Rare tile {k}\"/></node>\n", 310_000 + k, 20.0 + k as f64 * 0.00001);
+            nodes += &format!("<node id=\"{}\" lat=\"20.0001\" lon=\"{:.5}\" {m}><tag k=\"kind\" v=\"common\"/><tag k=\"name\" v=\"Rare tile {k}\"/><tag k=\"tile_key\" v=\"{k}\"/></node>\n", 310_000 + k, 20.0 + k as f64 * 0.00001);
         }
         let (db, dir) = osm_db("first-read", &grid_osm_with(&nodes, "", ""));
         let c = "[out:csv(::type,::id;false)];";
@@ -4383,6 +4419,12 @@ mod tests {
                 assert!(FIRST.take().is_some_and(|f| f.starts_with(first)), "{q}");
             }
         }
+        // The key-presence scan also takes 60 steps and wins the same retry.
+        FIRST.set(None);
+        let reference = output(&db, &format!(r#"{c}node["kind"="common"]->.a;node.a["tile_key"];out ids;"#));
+        assert_eq!(reference.lines().count(), 30);
+        assert_eq!(output(&db, &format!(r#"{c}node["kind"="common"]["tile_key"];out ids;"#)), reference);
+        assert!(FIRST.take().is_some_and(|f| f.starts_with("HasKey")));
         COUNT_CAP.set(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,14 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## 0.3.4 (2026-12-03)
+
+### Faster
+
+- Queries that combine a rare tag key with a common key-value filter can
+  start from the rare key's index. This cuts the number of elements the
+  query has to examine, including when it counts matches in a bounding box.
+
 ## 0.3.3 (2026-11-28)
 
 ### Faster
