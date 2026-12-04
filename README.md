@@ -96,15 +96,16 @@ each chunk. Index entries use delta encoding, which stores differences between s
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/query-layout-dark.png">
-  <img src="docs/figures/query-layout.png" width="792" alt="Three steps for a drinking-fountain query. The tag index finds node IDs by cell. The search box rules out cells outside it. overpass-rust reads the remaining candidates from LMDB chunks and checks their exact coordinates.">
+  <img src="docs/figures/query-layout.png" width="792" alt="Three steps for a drinking-fountain query. The tag index groups possible matches by grid square. The search box rules out cells outside it. In one kept cell, a fountain outside the dashed boundary is skipped and a fountain inside it is kept.">
 </picture>
 
 The search box in this Zürich example cuts across map cells. A green cell can still contain
 nodes outside the exact box, so overpass-rust checks their coordinates before returning them.
 The cells and candidates are schematic. Basemap © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 
-Element chunks are ordered by cell and ID, the same fields returned by the tag index. Metadata is
-stored in separate chunks. Every way and relation stores its bounding box. For `(bbox)`, `around`,
+The tag index gives the grid square and OpenStreetMap node ID of each match. A node ID identifies
+one point, such as a fountain. overpass-rust uses the square and ID to find the stored record.
+Metadata is stored in separate chunks. Every way and relation stores its bounding box. For `(bbox)`, `around`,
 `poly` and areas, a box wholly inside or outside the region can settle the check before loading the
 node coordinates. `out center` and `out bb` are computed from the stored box.
 
