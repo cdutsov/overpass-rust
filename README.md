@@ -94,6 +94,8 @@ the operating system page cache. Element chunks are packed around a 16 KiB targe
 with LZ4 when it saves space. Coordinates are stored in columns, and tags share a dictionary within
 each chunk. Index entries use delta encoding, which stores differences between successive values.
 
+A **cell** is one square of the map grid. The tag index lists matching points by cell.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/query-layout-dark.png">
   <img src="docs/figures/query-layout.png" width="792" alt="Three steps for a drinking-fountain query. The tag index groups possible matches by grid square. The search box rules out cells outside it. In one kept cell, a fountain outside the dashed boundary is skipped and a fountain inside it is kept.">
