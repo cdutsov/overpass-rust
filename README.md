@@ -9,9 +9,8 @@ in Rust. It answers queries on current OpenStreetMap data and gives the same ans
 0.7.62, so Overpass Turbo, QGIS, OSMnx, overpy and other clients work with it without changes. It
 serves the planet queries of [overpass.ch](https://overpass.ch).
 
-In a test with the queries of overpass.ch customers, on the same hardware, overpass-rust was
-typically 84 times faster than Overpass API 0.7.62.11 for answers under 100 KB, and 14 times faster
-in total time ([how this was measured](#speed-on-the-planet)).
+On the same hardware and full-planet data, the median response time was **5 ms with overpass-rust**
+and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#speed-on-the-planet).
 
 overpass-rust supports Overpass QL on current data, including areas and evaluators. Queries in the
 XML query language are translated to QL, except those with evaluator elements. History
@@ -20,37 +19,42 @@ error, and `out:popup`, `out:custom` and `local` are not implemented.
 
 ## Speed on the planet
 
-The test ran on an AMD Ryzen 9 3900 with 128 GB of RAM and NVMe disks, with overpass-rust and
-Overpass API on the same machine and the same planet data. It used overpass-rust 0.2.0 and 0.2.1, in
-November 2026. After overpass-rust answered a customer
-query, the same query was sent to Overpass API, and the two answers were compared. Both programs
-were timed until the last byte of the answer.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/response-times-dark.png">
+  <img src="docs/figures/response-times.png" width="792" alt="Response times on a logarithmic scale. Median, p95 and p99 were 5 ms, 134 ms and 388 ms for overpass-rust, and 650 ms, 7.07 s and 20.34 s for Overpass API.">
+</picture>
 
-Response times on the anonymized customer queries:
+Under one second, overpass-rust finished **99.7%** of matching responses and Overpass API
+finished **76.6%**.
 
-| | median | 95th percentile | 99th percentile |
-|---|---|---|---|
-| Overpass API | 295 ms | 6.8 s | 20.5 s |
-| overpass-rust | 4 ms | 0.22 s | 2.6 s |
+### How we measured
 
-The percentiles in the table are taken over the times of each program separately. Compared query by
-query (the time of Overpass API divided by the time of overpass-rust for the same query), Overpass
-API took 56 times as long at the median, 11 times at the 10th percentile and 689 times at the 90th.
-For answers under 100 KB the median was 84 times. Over all queries, Overpass API needed 14 times the
-total time, and overpass-rust was faster on 99.96% of them.
+The comparison ran from 28 November to 4 December 2026 on an AMD Ryzen 9 3900 with 128 GB of RAM
+and NVMe disks. It covered overpass-rust 0.3.3 and 0.3.4 against Overpass API 0.7.62.11, with
+full-planet data on both engines. overpass-rust answered each query first, then Overpass API ran the
+same query. We measured the elapsed time from request start through the last byte of the response.
+The Overpass API timing includes reading and hashing the replayed response. The comparison includes
+successful responses that matched after normalizing generator and timestamp fields.
 
-### Why the gap grows with the data
+- **130×, ratio of the two median response times.** Divide 650 ms by 5 ms.
+- **81×, median of the individual speedups.** For each query, divide its Overpass API response time
+  by its overpass-rust response time. For example, 600 ms with Overpass API and 10 ms with
+  overpass-rust gives 60× for that query. The middle of those ratios was 81×. Times recorded as
+  0 ms counted as 1 ms for this calculation.
+- **48.3×, ratio of summed response times.** Add up the individual response times for each engine,
+  including requests that overlapped. The sums were 92 h 34 min for Overpass API and 1 h 55 min
+  for overpass-rust.
+
+### Benchmarks on smaller datasets
 
 overpass-rust was also compared with Overpass API on smaller data. Each test used different
-queries, so the rows can be compared only roughly. The figure in parentheses is the geometric mean
-(Germany) or the median (planet) of the ratio per query.
+queries, so the rows can be compared only roughly.
 
 | Data | Measure | overpass-rust faster by |
 |---|---|---|
 | synthetic, 640k nodes, one process per query | 17 queries, total | 2.5× |
 | Luxembourg, 4.9 million elements | typical queries | 1.8× to 17× |
 | Germany, 515 million elements, both in RAM | 212 queries, total (geometric mean) | 3.7× (12×) |
-| planet, customer queries | total (median) | 14× (56×) |
 
 On small data, most of the time goes into starting a process and parsing the query, in both
 programs. On large data, most of the time goes into reading indexes and data. On the planet, the
@@ -74,27 +78,35 @@ over HTTP.
 
 Overpass API starts a new process for each request, and that process registers with the dispatcher
 (the background process of Overpass API that coordinates queries and database updates) before it
-reads any data. In the planet test, the quickest answers of Overpass API took about 50 ms.
+reads any data. In the planet test, the quickest answers of Overpass API took about 30 ms.
 overpass-rust answers every query inside one process, `overpass serve`. The database is an LMDB
 file (LMDB is an embedded key-value database), which the process reads through a memory map. Each
 query sees the data as it was when the query started, while a single writer applies the diffs, so
 overpass-rust does not need a dispatcher. The quickest answers of overpass-rust took less than 1 ms.
 
-The overpass-rust database is less than half the size of the Overpass API database. The planet with
-metadata and areas takes 190 GiB with overpass-rust and 428 GiB with Overpass API, not counting
-attic data (the old versions of elements that Overpass API keeps for history queries). Elements are
-stored in chunks of up to 16 KiB, each compressed with lz4. Within a chunk, coordinates are stored
-column by column, and each tag key and value is stored once, in a dictionary for the chunk. The
-indexes are delta-coded (each number in an index list is stored as the difference to the one
-before). On a machine with 128 GB of RAM, the size decides whether the parts of the database that
-queries use stay in memory, in the page cache of the operating system, or have to be read from disk.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/planet-database-dark.png">
+  <img src="docs/figures/planet-database.png" width="792" alt="Full-planet database size excluding history. overpass-rust uses 196 GiB and Overpass API uses 428 GiB, a 54 percent reduction.">
+</picture>
 
-The map is divided into spatial cells (squares of a grid), and the data is sorted by cell and then
-by id. The tag index lists, for each tag, the cell and id of every element with that tag, so the
-elements found through a tag are read in the order in which they lie on disk. Every way and relation
-stores its bounding box. For `(bbox)`, `around`, `poly` and areas, the box alone decides most cases
-(those where it lies wholly inside or wholly outside the region), and then the coordinates of the
-nodes are not loaded. `out center` and `out bb` are computed from the stored box.
+The sizes include metadata and areas and exclude history. A smaller database lets more of it fit in
+the operating system page cache. Element chunks are packed around a 16 KiB target and compressed
+with LZ4 when it saves space. Coordinates are stored in columns, and tags share a dictionary within
+each chunk. Index entries use delta encoding, which stores differences between successive values.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/query-layout-dark.png">
+  <img src="docs/figures/query-layout.png" width="792" alt="Three steps for a drinking-fountain query. The tag index finds node IDs by cell. The search box rules out cells outside it. overpass-rust reads the remaining candidates from LMDB chunks and checks their exact coordinates.">
+</picture>
+
+The search box in this Zürich example cuts across map cells. A green cell can still contain
+nodes outside the exact box, so overpass-rust checks their coordinates before returning them.
+The cells and candidates are schematic. Basemap © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+
+Element chunks are ordered by cell and ID, the same fields returned by the tag index. Metadata is
+stored in separate chunks. Every way and relation stores its bounding box. For `(bbox)`, `around`,
+`poly` and areas, a box wholly inside or outside the region can settle the check before loading the
+node coordinates. `out center` and `out bb` are computed from the stored box.
 
 For each statement, a planner picks where to start (ids, an input set, the tag index or the cells of
 a region, whichever is cheapest) and begins with the most selective filter, the one that matches the
@@ -119,8 +131,8 @@ parallel work of a heavy query that runs at the same time.
 
 ## Compatibility
 
-overpass-rust follows the specifications in `docs/spec/`, which were extracted from the C++ sources
-of Overpass API. Where details of the C++ code show in the output, such as number formatting, quirks
+overpass-rust follows the specifications in `docs/spec/`, which were extracted from the Overpass API
+source code. Where details of that implementation show in the output, such as number formatting, quirks
 of `strtod` (the C function that reads numbers), iteration order or area geometry, overpass-rust
 reproduces them.
 
@@ -153,5 +165,5 @@ command.
 
 overpass-rust is licensed under the GNU Affero General Public License, version 3 or later
 (`LICENSE`). It is based on [Overpass API](https://github.com/drolbr/Overpass-API) by Roland
-Olbricht et al., and parts of it are translated from the C++ sources; `NOTICE` lists them. If you
+Olbricht et al. `NOTICE` lists the parts translated from the Overpass API source code. If you
 run a modified version for others over a network, the licence requires you to offer them its source.
