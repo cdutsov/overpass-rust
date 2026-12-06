@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 #[cfg(test)]
 thread_local! {
-    /// Member ways the last `rel_geoms_near` decoded.
+    /// Member ways the last reduced relation geometry lookup decoded.
     pub(super) static NEAR_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -195,14 +195,20 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(f: &Fetch, rels: &[R], near: impl Fn(
 /// have their nodes loaded. The bbox test gives the same answer as on the
 /// full geometry.
 pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[crate::geo::Rect]) -> Result<Vec<EGeom>> {
-    let grow = |r: &crate::geo::Rect| crate::geo::Rect { y0: r.y0.saturating_sub(1), x0: r.x0.saturating_sub(1), y1: r.y1.saturating_add(1), x1: r.x1.saturating_add(1) };
+    let grown: Vec<Rect> = rects.iter().map(|r| r.grow(1)).collect();
+    let near = |b: &Rect| b.may_cross() || grown.iter().any(|r| r.intersects(b));
     let mut way_ids = Vec::new();
     for r in rels {
         way_ids.extend(r.borrow().members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id));
     }
-    way_ids.sort_unstable();
-    way_ids.dedup();
-    let ways = f.ways_untagged(&way_ids)?;
+    // The cell contains the stored way box. A way in a distant cell can
+    // still reach the query across the antimeridian if the cell is wide.
+    let locs = f.snap.cells_of(Kind::Way, &way_ids)?.into_iter()
+        .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
+        .collect();
+    let ways = f.ways_untagged_at(locs)?;
+    #[cfg(test)]
+    NEAR_WAYS_READ.set(ways.len());
     // Per way: Some(point inside the bbox), None = needs its nodes; ways
     // that cannot intersect are absent.
     let mut decided: HashMap<Id, Option<Pt>> = HashMap::default();
@@ -217,7 +223,7 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[c
             open.push(w);
             continue;
         }
-        if !rects.iter().any(|r| grow(r).intersects(&sb)) {
+        if !near(&sb) {
             continue;
         }
         if rects.iter().any(|r| r.y0 < sb.y0 && r.x0 < sb.x0 && sb.y1 < r.y1 && sb.x1 < r.x1) {

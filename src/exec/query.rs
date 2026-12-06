@@ -2866,6 +2866,10 @@ mod tests {
         // the way of relation 21 near Orleans is stored apart from the polygon
         output(&db, &format!("rel[route=bus]{big};out ids;"));
         assert_eq!(super::super::geom::NEAR_WAYS_READ.get(), 1);
+        super::super::geom::NEAR_WAYS_READ.set(0);
+        let out = output(&db, &format!("{c}rel[route=bus](48.7,2.2,49.0,2.5);out ids;"));
+        assert_eq!(out.lines().collect::<Vec<_>>(), ["21"]);
+        assert_eq!(super::super::geom::NEAR_WAYS_READ.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4626,6 +4630,7 @@ mod tests {
             (large, "rel[route=ferry]", "relation\t41"),
             ("(9.5,175,10.5,-175)", "way", "way\t4100"),
             ("(9.5,175,10.5,-175)", "rel", "relation\t41"),
+            ("(9.5,175,10.5,-175)", "rel[route=ferry]", "relation\t41"),
             ("(9.5,175,10.5,-175)(9.9,170,10.1,-170)", "rel", "relation\t41"),
         ] {
             let q = format!("{c}{t}{f};out ids;");

@@ -4,6 +4,15 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## 0.3.5 (2026-12-06)
+
+### Faster
+
+- Single bounding-box queries that select relations can run faster when
+  they encounter long routes or large boundaries. The query checks where
+  each member way is stored and skips ways whose geometry cannot touch the
+  box.
+
 ## 0.3.4 (2026-12-03)
 
 ### Faster
