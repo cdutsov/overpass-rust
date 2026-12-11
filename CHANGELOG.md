@@ -4,6 +4,12 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## 0.3.6 (2026-12-10)
+
+- Databases imported with history answer date, diff, augmented diff, timeline, retro and changed queries. Docker uses `OVERPASS_HISTORY=yes` to import a history file. The same image also serves current-data databases.
+- Scans for changed elements respect the query's timeout and memory limits.
+- Quoted CSV fields read literal tag names.
+
 ## 0.3.5 (2026-12-06)
 
 ### Faster

@@ -18,6 +18,8 @@ struct Pending {
     members: Vec<Member>,
     meta: Option<Meta>,
     user: Option<String>,
+    /// `visible="false"`.
+    deleted: bool,
     /// Why the element cannot be read (a number that does not parse, an
     /// unknown member type).
     bad: Option<String>,
@@ -72,6 +74,8 @@ fn parse_head(e: &BytesStart, p: &mut Pending) -> Result<()> {
                 has_meta = true;
             }
             b"user" => p.user = Some(v.into_owned()),
+            // History files mark deleted versions.
+            b"visible" => p.deleted = &*v == "false",
             _ => {}
         }
     }
@@ -85,7 +89,7 @@ fn parse_head(e: &BytesStart, p: &mut Pending) -> Result<()> {
 /// Read an OSM or OsmChange file and hand changes to `sink` in order. An
 /// element that cannot be read fails the whole file.
 pub fn read<R: BufRead>(input: R, sink: impl FnMut(Change) -> Result<()>) -> Result<()> {
-    read_with(input, false, sink, None)
+    read_mode(input, false, false, sink, None)
 }
 
 /// `read` for replication diffs. `osc`: the input must be one complete
@@ -93,11 +97,20 @@ pub fn read<R: BufRead>(input: R, sink: impl FnMut(Change) -> Result<()>) -> Res
 /// fails instead of being taken as a diff with fewer changes. With `skip`,
 /// an element that cannot be read goes there with the reason, and the rest
 /// of the file is applied: one bad element must not stop the updates.
-pub fn read_with<R: BufRead>(input: R, osc: bool, mut sink: impl FnMut(Change) -> Result<()>, mut skip: Option<&mut dyn FnMut(String)>) -> Result<()> {
+pub fn read_with<R: BufRead>(input: R, osc: bool, sink: impl FnMut(Change) -> Result<()>, skip: Option<&mut dyn FnMut(String)>) -> Result<()> {
+    read_mode(input, osc, false, sink, skip)
+}
+
+pub fn read_history<R: BufRead>(input: R, sink: impl FnMut(Change) -> Result<()>) -> Result<()> {
+    read_mode(input, false, true, sink, None)
+}
+
+fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMut(Change) -> Result<()>, mut skip: Option<&mut dyn FnMut(String)>) -> Result<()> {
     let mut emit = |p: &mut Pending, delete: bool, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
-        let c = finish(p, delete);
+        let c = finish(p, delete, history);
         match (c, skip.as_mut()) {
-            (Ok(c), _) => sink(c),
+            (Ok(Some(c)), _) => sink(c),
+            (Ok(None), _) => Ok(()),
             (Err(e), Some(s)) => {
                 s(format!("{e:#}"));
                 Ok(())
@@ -187,7 +200,9 @@ pub fn read_with<R: BufRead>(input: R, osc: bool, mut sink: impl FnMut(Change) -
     Ok(())
 }
 
-fn finish(p: &mut Pending, delete: bool) -> Result<Change> {
+/// None for a node version of a history file with invalid coordinates.
+fn finish(p: &mut Pending, delete: bool, history: bool) -> Result<Option<Change>> {
+    let delete = delete || (p.deleted && history);
     let tags = Tags::from_pairs(std::mem::take(&mut p.tags));
     let kind = p.kind;
     p.kind = 0;
@@ -197,15 +212,39 @@ fn finish(p: &mut Pending, delete: bool) -> Result<Change> {
         bail!("{what} {}: {b}", p.id);
     }
     if kind == 1 && !delete {
+        if history && crate::update::skip_history_pos(if bad_pos.is_some() { f64::NAN } else { p.lat }, p.lon) {
+            return Ok(None);
+        }
         if let Some(b) = bad_pos {
             bail!("{what} {}: {b}", p.id);
         }
         crate::update::check_coordinates(p.id, p.lat, p.lon)?;
     }
     let elem = match kind {
-        1 => Elem::Node(Node { id: p.id, pos: Pt::from_ll(p.lat, p.lon), tags }),
-        2 => Elem::Way(Way { id: p.id, nodes: std::mem::take(&mut p.nodes), tags, bbox: Rect::EMPTY, idx: 0, missing: false }),
-        _ => Elem::Relation(Relation { id: p.id, members: std::mem::take(&mut p.members), tags, bbox: Rect::EMPTY, idx: 0, spatial: false }),
+        1 => Elem::Node(Node { id: p.id, pos: Pt::from_ll(p.lat, p.lon), tags, expires: crate::model::NOW }),
+        2 => Elem::Way(Way { id: p.id, nodes: std::mem::take(&mut p.nodes), tags, bbox: Rect::EMPTY, idx: 0, missing: false, expires: crate::model::NOW }),
+        _ => Elem::Relation(Relation { id: p.id, members: std::mem::take(&mut p.members), tags, bbox: Rect::EMPTY, idx: 0, spatial: false, expires: crate::model::NOW }),
     };
-    Ok(Change { elem, delete, meta: p.meta.take(), user: p.user.take() })
+    Ok(Some(Change { elem, delete, meta: p.meta.take(), user: p.user.take() }))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"<osm version="0.6">
+<node id="7" version="1" timestamp="2007-01-01T00:00:00Z" lat="83.45" lon="214.75"><tag k="a" v="1"/></node>
+<node id="7" version="2" timestamp="2008-01-01T00:00:00Z" lat="47.0" lon="8.0"/>
+</osm>"#;
+
+    #[test]
+    fn invalid_coordinates_left_out_of_history() {
+        let mut got = Vec::new();
+        read_history(FILE.as_bytes(), |c| {
+            got.push(c.meta.map(|m| m.version));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, vec![Some(2)]);
+        assert!(read(FILE.as_bytes(), |_| Ok(())).is_err());
+    }
 }

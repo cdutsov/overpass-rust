@@ -887,7 +887,7 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(test)]
         let keep = |c: Cell, ranges: &[CodeRange]| MEMBERS_ALL.get() || cell_in_ranges(c, ranges);
         let near = |kind: Kind, ids: &[Id], ranges: &[CodeRange]| -> Result<Vec<(Cell, Id)>> {
-            Ok(self.f.snap.cells_of(kind, ids)?.into_iter().filter(|(_, c)| keep(*c, ranges)).map(|(id, c)| (c, id)).collect())
+            Ok(self.f.candidate_cells(kind, ids)?.into_iter().filter(|(_, c)| keep(*c, ranges)).map(|(id, c)| (c, id)).collect())
         };
         // A relation with a member that has a place (`spatial`: a node, or a
         // way with all its nodes) whose stored box lies in node tiles inside
@@ -953,7 +953,14 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn query_areas(&mut self, plan: &Plan) -> Result<Vec<Area>> {
         // `(pivot)` and the recursion clauses give elements, never areas:
         // without this, `area(pivot.a)` read every area of the database.
-        if !plan.newer.is_empty() || !plan.users.is_empty() || !plan.uids.is_empty() || !plan.pivots.is_empty() || !plan.recurse_ops.is_empty() {
+        if !plan.newer.is_empty()
+            || !plan.users.is_empty()
+            || !plan.uids.is_empty()
+            || !plan.changed.is_empty()
+            || !plan.touched_users.is_empty()
+            || !plan.touched_uids.is_empty()
+            || !plan.pivots.is_empty()
+            || !plan.recurse_ops.is_empty() {
             return Ok(Vec::new());
         }
         let mut cands: Vec<Area> = if let Some(ids) = &plan.ids {
@@ -1088,8 +1095,17 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(out)
     }
 
-    /// Elements the areas of a set were built from.
+    /// Elements the areas of a set were built from. Areas have no history:
+    /// as in C++ this reads current data at any date.
     pub fn pivot(&mut self, s: &Set) -> Result<Set> {
+        let at = self.f.time();
+        self.f.set_time(NOW);
+        let r = self.pivot_now(s);
+        self.f.set_time(at);
+        r
+    }
+
+    fn pivot_now(&mut self, s: &Set) -> Result<Set> {
         let mut nids = Vec::new();
         let mut wids = Vec::new();
         let mut rids = Vec::new();

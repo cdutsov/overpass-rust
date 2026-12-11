@@ -1,7 +1,7 @@
 //! Syntax tree of Overpass QL.
 
 use crate::geo::BBox;
-use crate::model::Id;
+use crate::model::{ElemType, Id, NOW, Stamp};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
@@ -18,9 +18,15 @@ pub enum OutFormat {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CsvSpec {
-    pub fields: Vec<String>,
+    pub fields: Vec<CsvField>,
     pub header: bool,
     pub separator: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CsvField {
+    Tag(String),
+    Special(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,11 +35,17 @@ pub struct Settings {
     pub timeout: u32,
     pub maxsize: u64,
     pub bbox: Option<BBox>,
+    /// `[date:]`, or the second date of `[diff:]`; `NOW` by default.
+    pub date: Stamp,
+    /// First date of `[diff:]` or `[adiff:]`.
+    pub diff_from: Option<Stamp>,
+    /// `[adiff:]`: report what became of elements that left the result.
+    pub augmented: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: OutFormat::Xml, timeout: 180, maxsize: 512 * 1024 * 1024, bbox: None }
+        Settings { out: OutFormat::Xml, timeout: 180, maxsize: 512 * 1024 * 1024, bbox: None, date: NOW, diff_from: None, augmented: false }
     }
 }
 
@@ -139,6 +151,12 @@ pub enum Filter {
     Newer(i64),
     User(Vec<String>),
     Uid(Vec<u32>),
+    /// `(user_touched:…)`
+    UserTouched(Vec<String>),
+    /// `(uid_touched:…)`
+    UidTouched(Vec<u32>),
+    /// `(changed)`, `(changed:a)`, `(changed:a,b)`; `NOW` for an absent date.
+    Changed { since: Stamp, until: Stamp },
     /// `(area)`, `(area.s)`, `(area:id)`
     Area { set: String, id: Option<Id> },
     Pivot(String),
@@ -229,6 +247,9 @@ pub enum StmtKind {
     MapToArea { input: String },
     Make { name: String, entries: Vec<MakeEntry> },
     Convert { input: String, name: String, entries: Vec<MakeEntry> },
+    Retro { date: Expr, body: Vec<Stmt> },
+    Timeline { etype: ElemType, id: Id, version: u32 },
+    Compare { input: String, delta: Option<Expr>, body: Vec<Stmt> },
     /// Statements reserved for later phases; executing them fails.
     Unsupported(String),
 }

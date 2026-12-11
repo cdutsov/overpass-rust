@@ -14,6 +14,15 @@
 //! empty: ways waiting for a node that does not exist yet), `users` (uid BE
 //! -> name), `info` (name -> value) and `area_blocks`.
 //!
+//! Attic tables hold past states of nodes, ways and relations. The tables exist
+//! in all databases and are filled when
+//! `info` has `attic = 1`:
+//! - `{k}_adata`: chunks of attic records, keyed like `{k}_data`.
+//! - `{k}_aids`: `id >> 9` -> (id low bits, cell, latest `expires` in that cell).
+//! - `{k}_atags`: as `{k}_tags`, over all attic states.
+//! - `{k}_changes`: stamp (8 bytes BE) -> ids changed at that time.
+//! - `arelmembers`: as `relmembers`, over all attic states.
+//!
 //! LMDB gives readers consistent snapshots while a single writer applies
 //! updates, which replaces the C++ dispatcher.
 
@@ -31,6 +40,15 @@ use std::path::Path;
 
 /// Version of the storage format, kept in `info` under `format`.
 const FORMAT: &str = "2";
+
+/// The same format with attic data: a program that only knows format 2 would
+/// update such a database without keeping history, so it has to refuse it.
+/// (Format 3 was an earlier coding of attic records, never released.)
+const FORMAT_ATTIC: &str = "4";
+
+/// Reader slots of the lock file. Whichever process opens the database first
+/// sets them, so writers ask for as many as a server may need.
+const READERS: u32 = 1022;
 
 /// `info` key present while a bulk import runs.
 pub const IMPORT_RUNNING: &str = "import_running";
@@ -71,6 +89,14 @@ impl Kind {
 pub enum Table {
     Data(Kind),
     Meta(Kind),
+    Attic(Kind),
+}
+
+/// Which tag index or relation member index to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Index {
+    Current,
+    Attic,
 }
 
 struct KindDbs {
@@ -78,12 +104,24 @@ struct KindDbs {
     meta: Database<Bytes, Bytes>,
     ids: Database<Bytes, Bytes>,
     tags: Database<Bytes, Bytes>,
+    /// Not in databases from before attic support, nor for areas.
+    attic: Option<AtticDbs>,
+}
+
+#[derive(Clone, Copy)]
+struct AtticDbs {
+    data: Database<Bytes, Bytes>,
+    ids: Database<Bytes, Bytes>,
+    tags: Database<Bytes, Bytes>,
+    changes: Database<Bytes, Bytes>,
 }
 
 pub struct Db {
     env: Env,
     kinds: Vec<KindDbs>,
     relmembers: Database<Bytes, Bytes>,
+    /// Not in databases from before attic support.
+    arelmembers: Option<Database<Bytes, Bytes>>,
     pending: Database<Bytes, Bytes>,
     users: Database<Bytes, Bytes>,
     info: Database<Bytes, Bytes>,
@@ -94,6 +132,21 @@ pub struct Db {
 }
 
 pub type ChunkKey = [u8; 13];
+
+/// Sink of `Db::dump_lines` with the calls the dump makes.
+struct Lines<'a>(&'a mut dyn FnMut(String));
+
+impl Lines<'_> {
+    fn push(&mut self, l: String) {
+        (self.0)(l)
+    }
+
+    fn extend(&mut self, it: impl IntoIterator<Item = String>) {
+        for l in it {
+            (self.0)(l)
+        }
+    }
+}
 
 pub fn chunk_key(cell: Cell, id: Id) -> ChunkKey {
     let mut k = [0u8; 13];
@@ -242,8 +295,8 @@ impl Db {
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(map_size())
-                .max_dbs(32)
-                .max_readers(126)
+                .max_dbs(48)
+                .max_readers(READERS)
                 .open(path)
                 .with_context(|| format!("opening database at {}", path.display()))?
         };
@@ -251,14 +304,26 @@ impl Db {
         let mut kinds = Vec::new();
         for kind in Kind::ALL {
             let p = kind.prefix();
+            let attic = if kind == Kind::Area {
+                None
+            } else {
+                Some(AtticDbs {
+                    data: env.create_database(&mut wtxn, Some(&format!("{p}_adata")))?,
+                    ids: env.create_database(&mut wtxn, Some(&format!("{p}_aids")))?,
+                    tags: env.create_database(&mut wtxn, Some(&format!("{p}_atags")))?,
+                    changes: env.create_database(&mut wtxn, Some(&format!("{p}_changes")))?,
+                })
+            };
             kinds.push(KindDbs {
                 data: env.create_database(&mut wtxn, Some(&format!("{p}_data")))?,
                 meta: env.create_database(&mut wtxn, Some(&format!("{p}_meta")))?,
                 ids: env.create_database(&mut wtxn, Some(&format!("{p}_ids")))?,
                 tags: env.create_database(&mut wtxn, Some(&format!("{p}_tags")))?,
+                attic,
             });
         }
         let relmembers = env.create_database(&mut wtxn, Some("relmembers"))?;
+        let arelmembers = Some(env.create_database(&mut wtxn, Some("arelmembers"))?);
         let pending = env.create_database(&mut wtxn, Some("pending"))?;
         let users = env.create_database(&mut wtxn, Some("users"))?;
         let info: Database<Bytes, Bytes> = env.create_database(&mut wtxn, Some("info"))?;
@@ -270,7 +335,7 @@ impl Db {
             None => info.put(&mut wtxn, "format".as_bytes(), FORMAT.as_bytes())?,
         }
         wtxn.commit()?;
-        Ok(Db { env, kinds, relmembers, pending, users, info, area_blocks, sibling_cap: SIBLING_CAP })
+        Ok(Db { arelmembers, env, kinds, relmembers, pending, users, info, area_blocks, sibling_cap: SIBLING_CAP })
     }
 
     /// Open an existing database for queries, without taking the writer
@@ -281,7 +346,7 @@ impl Db {
         }
         let env = unsafe {
             let mut o = EnvOpenOptions::new();
-            o.map_size(map_size()).max_dbs(32).max_readers(readers.max(126));
+            o.map_size(map_size()).max_dbs(48).max_readers(readers.max(READERS));
             // Random access: read-ahead only pollutes the page cache.
             o.flags(heed::EnvFlags::NO_READ_AHEAD);
             o.open(path).with_context(|| format!("opening database at {}", path.display()))?
@@ -300,24 +365,175 @@ impl Db {
         let mut kinds = Vec::new();
         for kind in Kind::ALL {
             let p = kind.prefix();
-            kinds.push(KindDbs { data: open(&format!("{p}_data"))?, meta: open(&format!("{p}_meta"))?, ids: open(&format!("{p}_ids"))?, tags: open(&format!("{p}_tags"))? });
+            let optional = |name: String| env.open_database::<Bytes, Bytes>(&rtxn, Some(&name));
+            let attic = match (optional(format!("{p}_adata"))?, optional(format!("{p}_aids"))?, optional(format!("{p}_atags"))?, optional(format!("{p}_changes"))?) {
+                (Some(data), Some(ids), Some(tags), Some(changes)) => Some(AtticDbs { data, ids, tags, changes }),
+                _ => None,
+            };
+            kinds.push(KindDbs { data: open(&format!("{p}_data"))?, meta: open(&format!("{p}_meta"))?, ids: open(&format!("{p}_ids"))?, tags: open(&format!("{p}_tags"))?, attic });
         }
         let (relmembers, pending, users, area_blocks) = (open("relmembers")?, open("pending")?, open("users")?, open("area_blocks")?);
+        let arelmembers = env.open_database::<Bytes, Bytes>(&rtxn, Some("arelmembers"))?;
         rtxn.commit()?;
         // The slots beyond the readers asked for, for parallel scans.
         let sibling_cap = ((readers.max(126) - readers) as usize).min(SIBLING_CAP);
-        Ok(Db { env, kinds, relmembers, pending, users, info, area_blocks, sibling_cap })
+        Ok(Db { arelmembers, env, kinds, relmembers, pending, users, info, area_blocks, sibling_cap })
     }
 
     fn k(&self, kind: Kind) -> &KindDbs {
         &self.kinds[kind as usize]
     }
 
+    fn a(&self, kind: Kind) -> Result<AtticDbs> {
+        self.k(kind).attic.context("this database has no attic tables")
+    }
+
     fn chunks(&self, t: Table) -> Database<Bytes, Bytes> {
         match t {
             Table::Data(k) => self.k(k).data,
             Table::Meta(k) => self.k(k).meta,
+            Table::Attic(k) => self.k(k).attic.expect("attic table").data,
         }
+    }
+
+    /// The tag index of a kind.
+    fn tag_db(&self, kind: Kind, index: Index) -> Result<Database<Bytes, Bytes>> {
+        Ok(match index {
+            Index::Current => self.k(kind).tags,
+            Index::Attic => self.a(kind)?.tags,
+        })
+    }
+
+    fn member_db(&self, index: Index) -> Result<Database<Bytes, Bytes>> {
+        match index {
+            Index::Current => Ok(self.relmembers),
+            Index::Attic => self.arelmembers.context("this database has no attic tables"),
+        }
+    }
+
+    /// Bytes (pages times page size) and entries of every table.
+    pub fn table_sizes(&self) -> Result<Vec<(String, u64, usize)>> {
+        let txn = self.env.read_txn()?;
+        let mut tables: Vec<(String, Database<Bytes, Bytes>)> = Vec::new();
+        for kind in Kind::ALL {
+            let p = kind.prefix();
+            let kd = self.k(kind);
+            tables.extend([(format!("{p}_data"), kd.data), (format!("{p}_meta"), kd.meta), (format!("{p}_ids"), kd.ids), (format!("{p}_tags"), kd.tags)]);
+            if let Some(a) = kd.attic {
+                tables.extend([(format!("{p}_adata"), a.data), (format!("{p}_aids"), a.ids), (format!("{p}_atags"), a.tags), (format!("{p}_changes"), a.changes)]);
+            }
+        }
+        tables.push(("relmembers".into(), self.relmembers));
+        if let Some(a) = self.arelmembers {
+            tables.push(("arelmembers".into(), a));
+        }
+        tables.extend([("pending".into(), self.pending), ("users".into(), self.users), ("area_blocks".into(), self.area_blocks)]);
+        let mut out = Vec::new();
+        for (name, db) in tables {
+            let st = db.stat(&txn)?;
+            let pages = st.branch_pages + st.leaf_pages + st.overflow_pages;
+            out.push((name, pages as u64 * st.page_size as u64, st.entries));
+        }
+        Ok(out)
+    }
+
+    /// Every record and index entry, decoded, one line each, sorted: two
+    /// databases with the same content give the same text whatever their
+    /// chunk boundaries (a check for import paths and loaders). Areas and the
+    /// size statistics of `info` are left out.
+    pub fn dump_logical(&self, out: &mut dyn std::io::Write) -> Result<()> {
+        let mut lines = Vec::new();
+        self.dump_lines(&mut |l| lines.push(l))?;
+        lines.sort_unstable();
+        for l in lines {
+            writeln!(out, "{l}")?;
+        }
+        Ok(())
+    }
+
+    /// The lines of `dump_logical`, unsorted, to `emit`.
+    pub fn dump_lines(&self, emit: &mut dyn FnMut(String)) -> Result<()> {
+        let txn = self.env.read_txn()?;
+        let mut lines = Lines(emit);
+        let elem_kinds = [Kind::Node, Kind::Way, Kind::Relation];
+        for kind in elem_kinds {
+            let p = kind.prefix();
+            let kd = self.k(kind);
+            for item in kd.data.iter(&txn)? {
+                let (_, v) = item?;
+                match kind {
+                    Kind::Node => lines.extend(codec::decode_nodes(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
+                    Kind::Way => lines.extend(codec::decode_ways(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
+                    _ => lines.extend(codec::decode_relations(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
+                }
+            }
+            for item in kd.meta.iter(&txn)? {
+                let (_, v) = item?;
+                lines.extend(codec::decode_meta(v, Pick::All)?.iter().map(|m| format!("{p} meta {} {:?} {:?}", m.id, m.cell, m.meta)));
+            }
+            for item in kd.ids.iter(&txn)? {
+                let (k, v) = item?;
+                let bucket = u64::from_be_bytes(k.try_into()?);
+                lines.extend(codec::decode_id_bucket(v)?.iter().map(|(lo, c)| format!("{p} ids {} {c:?}", bucket << codec::ID_BUCKET_BITS | *lo as u64)));
+            }
+            for (name, db) in [("tags", Some(kd.tags)), ("atags", kd.attic.map(|a| a.tags))] {
+                let Some(db) = db else { continue };
+                for item in db.iter(&txn)? {
+                    let (k, v) = item?;
+                    let kv = &k[..k.len() - 5];
+                    let base = Cell::from_bytes(&k[k.len() - 5..]);
+                    for (cell, ids) in codec::decode_tag_entry(base, v)? {
+                        lines.extend(ids.iter().map(|id| format!("{p} {name} {:?} {cell:?} {id}", String::from_utf8_lossy(kv))));
+                    }
+                }
+            }
+            let Some(a) = kd.attic else { continue };
+            for item in a.data.iter(&txn)? {
+                let (_, v) = item?;
+                let recs: Vec<String> = match kind {
+                    Kind::Node => codec::decode_attic::<Node>(v, Pick::All)?.iter().flat_map(|r| r.states.iter().map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))).collect(),
+                    Kind::Way => codec::decode_attic::<Way>(v, Pick::All)?.iter().flat_map(|r| r.states.iter().map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))).collect(),
+                    _ => codec::decode_attic::<Relation>(v, Pick::All)?.iter().flat_map(|r| r.states.iter().map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))).collect(),
+                };
+                lines.extend(recs);
+            }
+            for item in a.ids.iter(&txn)? {
+                let (k, v) = item?;
+                let bucket = u64::from_be_bytes(k.try_into()?);
+                lines.extend(codec::decode_attic_ids(v)?.iter().map(|(lo, c, e)| format!("{p} aids {} {c:?} {e}", bucket << codec::ID_BUCKET_BITS | *lo as u64)));
+            }
+            for item in a.changes.iter(&txn)? {
+                let (k, v) = item?;
+                let hour = u64::from_be_bytes(k.try_into()?);
+                for (sec, mut ids) in codec::decode_change_bucket(v)? {
+                    ids.sort_unstable();
+                    ids.dedup();
+                    let at = hour | sec as u64;
+                    lines.extend(ids.iter().map(|id| format!("{p} changes {at} {id}")));
+                }
+            }
+        }
+        for (name, db) in [("relmembers", Some(self.relmembers)), ("arelmembers", self.arelmembers)] {
+            let Some(db) = db else { continue };
+            for item in db.iter(&txn)? {
+                let (k, v) = item?;
+                let bucket = u64::from_be_bytes(k[1..].try_into()?);
+                lines.extend(codec::decode_member_bucket(v)?.iter().map(|(lo, rel)| format!("{name} {} {} {rel}", k[0], bucket << 8 | *lo as u64)));
+            }
+        }
+        for item in self.pending.iter(&txn)? {
+            let (k, _) = item?;
+            lines.push(format!("pending {k:?}"));
+        }
+        for item in self.users.iter(&txn)? {
+            let (k, v) = item?;
+            lines.push(format!("user {k:?} {}", String::from_utf8_lossy(v)));
+        }
+        for item in self.info.iter(&txn)? {
+            let (k, v) = item?;
+            lines.push(format!("info {} {}", String::from_utf8_lossy(k), String::from_utf8_lossy(v)));
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
@@ -325,7 +541,15 @@ impl Db {
     }
 
     pub fn write(&self) -> Result<WriteTxn<'_>> {
-        Ok(WriteTxn { db: self, txn: self.env.write_txn()?, tag_delta: BTreeMap::new(), id_delta: BTreeMap::new(), member_delta: BTreeMap::new() })
+        Ok(WriteTxn {
+            db: self,
+            txn: self.env.write_txn()?,
+            tag_delta: BTreeMap::new(),
+            id_delta: BTreeMap::new(),
+            member_delta: BTreeMap::new(),
+            attic_id_delta: BTreeMap::new(),
+            change_delta: BTreeMap::new(),
+        })
     }
 
     /// Directory of the database.
@@ -339,6 +563,11 @@ impl Db {
         for k in &self.kinds {
             if !k.ids.is_empty(&txn)? {
                 return Ok(false);
+            }
+            if let Some(a) = &k.attic {
+                if !a.ids.is_empty(&txn)? || !a.changes.is_empty(&txn)? {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -358,15 +587,40 @@ impl Db {
         Ok((self.env.non_free_pages_size()?, self.env.real_disk_size()?))
     }
 
-    /// Rewrite the database file without free pages. The writer lock is
-    /// held meanwhile, so no update gets lost; readers that keep the old
-    /// file open still see the old data.
+    /// Whether another process has the database open: each one holds a
+    /// shared lock on the first byte of `lock.mdb`.
+    pub fn used_by_others(&self) -> Result<bool> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::File::open(self.path().join("lock.mdb"))?;
+        let mut l: libc::flock = unsafe { std::mem::zeroed() };
+        l.l_type = libc::F_WRLCK as _;
+        l.l_whence = libc::SEEK_SET as _;
+        l.l_len = 1;
+        let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) };
+        let err = std::io::Error::last_os_error();
+        // Closing any descriptor of the file would drop this process's own lock.
+        std::mem::forget(f);
+        if r != 0 {
+            return Err(err.into());
+        }
+        Ok(l.l_type as i32 != libc::F_UNLCK)
+    }
+
+    /// Rewrite the database file without free pages. Fails if another process
+    /// has the database open: it would go on with the old file.
     pub fn compact(self, path: &Path) -> Result<()> {
+        if self.used_by_others()? {
+            bail!("another process uses the database at {}: stop it before compacting", path.display());
+        }
         let tmp = path.join("data.mdb.compact");
         let _ = std::fs::remove_file(&tmp);
         let lock = self.env.write_txn()?;
         self.env.copy_to_file(&tmp, heed::CompactionOption::Enabled).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, path.join("data.mdb"))?;
+        // The lock file holds the transaction id of the old file: with it, a
+        // process opening the new file would read its empty meta page, and
+        // an update would write over the data.
+        std::fs::remove_file(path.join("lock.mdb"))?;
         lock.abort();
         Ok(())
     }
@@ -374,7 +628,7 @@ impl Db {
 
 fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
     match found {
-        Some(f) if f == FORMAT.as_bytes() => Ok(()),
+        Some(f) if f == FORMAT.as_bytes() || f == FORMAT_ATTIC.as_bytes() => Ok(()),
         Some(f) => bail!("database at {} has storage format {}, this version needs {FORMAT}; import the data again", path.display(), String::from_utf8_lossy(f)),
         None => bail!("database at {} has an older storage format; import the data again", path.display()),
     }
@@ -782,18 +1036,18 @@ impl<'e> Snapshot<'e> {
     /// `f(value, cell, ids)` is called per cell; it can skip the rest of the
     /// current value or stop the scan. Cells outside the ranges are skipped
     /// by seeking.
-    pub fn scan_tags(&self, kind: Kind, key: &str, value: Option<&str>, ranges: Option<&[CodeRange]>, f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<()> {
+    pub fn scan_tags(&self, kind: Kind, index: Index, key: &str, value: Option<&str>, ranges: Option<&[CodeRange]>, f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<()> {
         let mut prefix = Vec::new();
         index_part(key, &mut prefix);
-        self.scan_tags_raw(kind, &prefix, value, ranges, f)
+        self.scan_tags_raw(kind, index, &prefix, value, ranges, f)
     }
 
     /// `scan_tags` for a key as stored in the index (see `index_part`).
-    pub fn scan_tags_raw(&self, kind: Kind, key: &[u8], value: Option<&str>, ranges: Option<&[CodeRange]>, mut f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<()> {
+    pub fn scan_tags_raw(&self, kind: Kind, index: Index, key: &[u8], value: Option<&str>, ranges: Option<&[CodeRange]>, mut f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<()> {
         if ranges.is_some_and(|r| r.is_empty()) {
             return Ok(());
         }
-        let db = self.db.k(kind).tags;
+        let db = self.db.tag_db(kind, index)?;
         let mut kp = key.to_vec();
         kp.push(0);
         if let Some(v) = value {
@@ -803,7 +1057,7 @@ impl<'e> Snapshot<'e> {
             self.scan_value(db, kp.len(), &p, ranges, None, &mut f)?;
             return Ok(());
         }
-        self.scan_tag_values(kind, key, b"", ranges, |_| Scan::Next, &mut f)?;
+        self.scan_tag_values(kind, index, key, b"", ranges, |_| Scan::Next, &mut f)?;
         Ok(())
     }
 
@@ -812,12 +1066,12 @@ impl<'e> Snapshot<'e> {
     /// asked once per value: `Next` reads its entries, `SkipValue` steps
     /// over them, `Stop` ends the scan. As `scan_tags_raw` otherwise;
     /// returns `Stop` if a callback stopped the scan.
-    pub fn scan_tags_matching(&self, kind: Kind, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, mut accept: impl FnMut(&[u8]) -> Scan, mut f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
+    pub fn scan_tags_matching(&self, kind: Kind, index: Index, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, mut accept: impl FnMut(&[u8]) -> Scan, mut f: impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
         match prefixes {
-            None => self.scan_tag_values(kind, key, b"", ranges, &mut accept, &mut f),
+            None => self.scan_tag_values(kind, index, key, b"", ranges, &mut accept, &mut f),
             Some(ps) => {
                 for p in ps {
-                    if self.scan_tag_values(kind, key, p, ranges, &mut accept, &mut f)? == Scan::Stop {
+                    if self.scan_tag_values(kind, index, key, p, ranges, &mut accept, &mut f)? == Scan::Stop {
                         return Ok(Scan::Stop);
                     }
                 }
@@ -948,7 +1202,7 @@ impl<'e> Snapshot<'e> {
                     (false, true) => Scan::Next,
                     (false, false) => Scan::SkipValue,
                 };
-                let r = snap.walk_values(kind, vstart, &within, &lo, Some(&running[i]), ranges, accept, &mut |_, cell, ids| {
+                let r = snap.walk_values(kind, Index::Current, vstart, &within, &lo, Some(&running[i]), ranges, accept, &mut |_, cell, ids| {
                     if tick() {
                         return Ok(Scan::Stop);
                     }
@@ -991,9 +1245,9 @@ impl<'e> Snapshot<'e> {
     /// `scan_tags_matching`); the entries of accepted values go to `f`
     /// (cells in `ranges` only), those of other values are stepped over, or
     /// skipped with a seek when there are many.
-    fn scan_tag_values(&self, kind: Kind, key: &[u8], prefix: &[u8], ranges: Option<&[CodeRange]>, accept: impl FnMut(&[u8]) -> Scan, f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
+    fn scan_tag_values(&self, kind: Kind, index: Index, key: &[u8], prefix: &[u8], ranges: Option<&[CodeRange]>, accept: impl FnMut(&[u8]) -> Scan, f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
         let within = [key, &[0], prefix].concat();
-        self.walk_values(kind, key.len() + 1, &within, &within, None, ranges, accept, f)
+        self.walk_values(kind, index, key.len() + 1, &within, &within, None, ranges, accept, f)
     }
 
     /// The walk of `scan_tag_values` over the values whose entry prefix
@@ -1001,7 +1255,7 @@ impl<'e> Snapshot<'e> {
     /// `part`, also below its bound `hi`, which another thread may lower
     /// while the walk runs (`scan_tags_par`).
     #[allow(clippy::too_many_arguments)]
-    fn walk_values(&self, kind: Kind, vstart: usize, within: &[u8], lo: &[u8], part: Option<&std::sync::Mutex<Part>>, ranges: Option<&[CodeRange]>, mut accept: impl FnMut(&[u8]) -> Scan, f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
+    fn walk_values(&self, kind: Kind, index: Index, vstart: usize, within: &[u8], lo: &[u8], part: Option<&std::sync::Mutex<Part>>, ranges: Option<&[CodeRange]>, mut accept: impl FnMut(&[u8]) -> Scan, f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>) -> Result<Scan> {
         // Entries of one value read in turn before seeking past the rest
         // (rejected values) or reading the rest by range (accepted values
         // with `ranges`, see `scan_value`).
@@ -1009,7 +1263,7 @@ impl<'e> Snapshot<'e> {
         if ranges.is_some_and(|r| r.is_empty()) {
             return Ok(Scan::Next);
         }
-        let db = self.db.k(kind).tags;
+        let db = self.db.tag_db(kind, index)?;
         let mut seek = lo.to_vec();
         // Smallest key after every entry of the value with prefix `p`.
         let past = |p: &[u8]| {
@@ -1129,8 +1383,8 @@ impl<'e> Snapshot<'e> {
     }
 
     /// Distinct tag keys of a kind (walks the index by seeking past each key).
-    pub fn tag_keys(&self, kind: Kind) -> Result<Vec<Vec<u8>>> {
-        let db = self.db.k(kind).tags;
+    pub fn tag_keys(&self, kind: Kind, index: Index) -> Result<Vec<Vec<u8>>> {
+        let db = self.db.tag_db(kind, index)?;
         let mut out = Vec::new();
         let mut start: Vec<u8> = Vec::new();
         loop {
@@ -1195,7 +1449,8 @@ impl<'e> Snapshot<'e> {
     }
 
     /// Relations having one of the given elements as member.
-    pub fn relations_with_members(&self, mtype: ElemType, ids: &[Id]) -> Result<Vec<Id>> {
+    pub fn relations_with_members(&self, index: Index, mtype: ElemType, ids: &[Id]) -> Result<Vec<Id>> {
+        let db = self.db.member_db(index)?;
         let mut sorted = ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1204,7 +1459,7 @@ impl<'e> Snapshot<'e> {
         while i < sorted.len() {
             let bucket = sorted[i] >> 8;
             let j = i + sorted[i..].partition_point(|id| id >> 8 == bucket);
-            if let Some(v) = self.db.relmembers.get(&self.txn, &member_key(mtype, bucket))? {
+            if let Some(v) = db.get(&self.txn, &member_key(mtype, bucket))? {
                 for (lo, rel) in codec::decode_member_bucket(v)? {
                     if sorted[i..j].binary_search(&(bucket << 8 | lo as u64)).is_ok() {
                         out.push(rel);
@@ -1220,6 +1475,80 @@ impl<'e> Snapshot<'e> {
 
     pub fn count_chunks(&self, kind: Kind) -> Result<u64> {
         Ok(self.db.k(kind).data.len(&self.txn)?)
+    }
+
+    /// Whether this database keeps attic data.
+    pub fn has_attic(&self) -> Result<bool> {
+        Ok(self.db.info.get(&self.txn, b"attic".as_slice())? == Some(b"1".as_slice()) && self.db.k(Kind::Node).attic.is_some())
+    }
+
+    /// For the given ids (sorted, unique): the cells with attic records and
+    /// the latest `expires` in each. Ids without attic records have no entry.
+    pub fn attic_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell, Stamp)>> {
+        let db = self.db.a(kind)?.ids;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < sorted.len() {
+            let bucket = sorted[i] >> codec::ID_BUCKET_BITS;
+            let entries = match db.get(&self.txn, &bucket.to_be_bytes())? {
+                Some(v) => codec::decode_attic_ids(v)?,
+                None => Vec::new(),
+            };
+            while i < sorted.len() && sorted[i] >> codec::ID_BUCKET_BITS == bucket {
+                let lo = (sorted[i] & ((1 << codec::ID_BUCKET_BITS) - 1)) as u16;
+                let start = entries.partition_point(|e| e.0 < lo);
+                for e in entries[start..].iter().take_while(|e| e.0 == lo) {
+                    out.push((sorted[i], e.1, e.2));
+                }
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Attic chunks holding records at known (cell, id) positions, with the
+    /// ids each holds (sorted).
+    pub fn attic_chunks_at(&self, kind: Kind, mut pairs: Vec<(Cell, Id)>) -> Result<Vec<(&[u8], Vec<Id>)>> {
+        pairs.sort_unstable();
+        pairs.dedup();
+        Ok(chunks_for_pairs(self.db.a(kind)?.data, &self.txn, &pairs)?.into_iter().map(|(_, v, ids)| (v, ids)).collect())
+    }
+
+    /// Attic chunks that may hold records in the cell ranges.
+    pub fn attic_chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
+        chunks_in_ranges(self.db.a(kind)?.data, &self.txn, ranges)
+    }
+
+    /// Every attic chunk of a kind.
+    pub fn attic_all_chunks(&self, kind: Kind) -> Result<Vec<&[u8]>> {
+        let mut out = Vec::new();
+        for item in self.db.a(kind)?.data.iter(&self.txn)? {
+            out.push(item?.1);
+        }
+        Ok(out)
+    }
+
+    /// Ids changed in `since..until`, sorted and unique. Check the caller's
+    /// limits before reading each bucket and growing the accumulated list.
+    pub fn changed_ids(&self, kind: Kind, since: Stamp, until: Stamp, mut account: impl FnMut(usize) -> Result<()>) -> Result<Vec<Id>> {
+        let db = self.db.a(kind)?.changes;
+        let (lo, hi) = ((since & !codec::CHANGE_SECONDS).to_be_bytes(), until.to_be_bytes());
+        let mut out = Vec::new();
+        for item in db.range(&self.txn, &(Bound::Included(&lo[..]), Bound::Excluded(&hi[..])))? {
+            account(0)?;
+            let (k, v) = item?;
+            let hour = u64::from_be_bytes(k.try_into()?);
+            for (sec, ids) in codec::decode_change_bucket(v)? {
+                let at = hour | sec as u64;
+                if since <= at && at < until {
+                    account(ids.len())?;
+                    out.extend(ids);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
     }
 
     /// All area blocks in a block tile: (area id, polylines), ascending id.
@@ -1271,21 +1600,65 @@ pub enum Raw {
     RelMembers,
     Pending,
     AreaBlocks,
+    Changes(Kind),
+    AtticIds(Kind),
+    AtticTags(Kind),
+    AtticRelMembers,
 }
 
-/// Tag index changes of one (kind, key, value): cell -> (added, removed).
+/// A change of the latest `expires` of an id in a cell.
+#[derive(Clone, Copy)]
+enum AtticCell {
+    /// New records: the stored value, if any, or this one if it is later.
+    AtLeast(Stamp),
+    /// Records were cut back: this value, or no entry at all.
+    Exactly(Option<Stamp>),
+}
+
+impl AtticCell {
+    /// This change after `earlier`.
+    fn after(self, earlier: AtticCell) -> AtticCell {
+        match (earlier, self) {
+            (_, c @ AtticCell::Exactly(_)) => c,
+            (AtticCell::AtLeast(a), AtticCell::AtLeast(b)) => AtticCell::AtLeast(a.max(b)),
+            (AtticCell::Exactly(a), AtticCell::AtLeast(b)) => AtticCell::Exactly(Some(a.map_or(b, |a| a.max(b)))),
+        }
+    }
+
+    /// Apply to the entries of a bucket.
+    fn apply(self, entries: &mut BTreeMap<(u16, Cell), Stamp>, key: (u16, Cell)) {
+        match self {
+            AtticCell::AtLeast(s) => {
+                let e = entries.entry(key).or_insert(s);
+                *e = (*e).max(s);
+            }
+            AtticCell::Exactly(Some(s)) => {
+                entries.insert(key, s);
+            }
+            AtticCell::Exactly(None) => {
+                entries.remove(&key);
+            }
+        }
+    }
+}
+
+/// Tag index changes of one (index, kind, key, value): cell -> (added, removed).
 type TagChanges = BTreeMap<Cell, (Vec<Id>, Vec<Id>)>;
 
 /// A write transaction with buffered index deltas.
 pub struct WriteTxn<'e> {
     db: &'e Db,
     txn: RwTxn<'e>,
-    /// (kind, tag prefix) -> changes
-    tag_delta: BTreeMap<(Kind, Vec<u8>), TagChanges>,
+    /// (index, kind, tag prefix) -> changes
+    tag_delta: BTreeMap<(Index, Kind, Vec<u8>), TagChanges>,
     /// (kind, bucket) -> id low bits -> new cell (None = removed)
     id_delta: BTreeMap<(Kind, u64), BTreeMap<u16, Option<Cell>>>,
-    /// (member type, bucket) -> (member id low byte, relation) -> added
-    member_delta: BTreeMap<(u8, u64), BTreeMap<(u8, Id), bool>>,
+    /// (index, member type, bucket) -> (member id low byte, relation) -> added
+    member_delta: BTreeMap<(Index, u8, u64), BTreeMap<(u8, Id), bool>>,
+    /// (kind, bucket) -> (id low bits, cell) -> change of the latest `expires`
+    attic_id_delta: BTreeMap<(Kind, u64), BTreeMap<(u16, Cell), AtticCell>>,
+    /// (kind, time) -> ids
+    change_delta: BTreeMap<(Kind, Stamp), Vec<Id>>,
 }
 
 impl<'e> WriteTxn<'e> {
@@ -1342,21 +1715,96 @@ impl<'e> WriteTxn<'e> {
     }
 
     pub fn tag_add(&mut self, kind: Kind, k: &str, v: &str, cell: Cell, id: Id) {
-        self.tag_delta.entry((kind, tag_prefix(k, v))).or_default().entry(cell).or_default().0.push(id);
+        self.tag_delta.entry((Index::Current, kind, tag_prefix(k, v))).or_default().entry(cell).or_default().0.push(id);
     }
 
     pub fn tag_remove(&mut self, kind: Kind, k: &str, v: &str, cell: Cell, id: Id) {
-        self.tag_delta.entry((kind, tag_prefix(k, v))).or_default().entry(cell).or_default().1.push(id);
+        self.tag_delta.entry((Index::Current, kind, tag_prefix(k, v))).or_default().entry(cell).or_default().1.push(id);
     }
 
     pub fn relmember_add(&mut self, mtype: ElemType, mid: Id, rel: Id) -> Result<()> {
-        self.member_delta.entry((mtype.code(), mid >> 8)).or_default().insert(((mid & 255) as u8, rel), true);
+        self.member_delta.entry((Index::Current, mtype.code(), mid >> 8)).or_default().insert(((mid & 255) as u8, rel), true);
         Ok(())
     }
 
     pub fn relmember_remove(&mut self, mtype: ElemType, mid: Id, rel: Id) -> Result<()> {
-        self.member_delta.entry((mtype.code(), mid >> 8)).or_default().insert(((mid & 255) as u8, rel), false);
+        self.member_delta.entry((Index::Current, mtype.code(), mid >> 8)).or_default().insert(((mid & 255) as u8, rel), false);
         Ok(())
+    }
+
+    /// Whether this database keeps attic data.
+    pub fn has_attic(&self) -> Result<bool> {
+        Ok(self.info("attic")?.as_deref() == Some("1"))
+    }
+
+    /// Keep attic data from now on.
+    pub fn enable_attic(&mut self) -> Result<()> {
+        self.set_info("attic", "1")?;
+        self.set_info("format", FORMAT_ATTIC)
+    }
+
+    /// Record that `id` has attic records in `cell`, the latest expiring at `expires`.
+    pub fn attic_cell_add(&mut self, kind: Kind, id: Id, cell: Cell, expires: Stamp) {
+        self.attic_cell_change(kind, id, cell, AtticCell::AtLeast(expires));
+    }
+
+    /// Set the latest `expires` of `id` in `cell` after attic records were
+    /// cut back; `None`: no records are left there.
+    pub fn attic_cell_set(&mut self, kind: Kind, id: Id, cell: Cell, expires: Option<Stamp>) {
+        self.attic_cell_change(kind, id, cell, AtticCell::Exactly(expires));
+    }
+
+    fn attic_cell_change(&mut self, kind: Kind, id: Id, cell: Cell, change: AtticCell) {
+        let lo = (id & ((1 << codec::ID_BUCKET_BITS) - 1)) as u16;
+        let bucket = self.attic_id_delta.entry((kind, id >> codec::ID_BUCKET_BITS)).or_default();
+        let merged = bucket.get(&(lo, cell)).map_or(change, |e| change.after(*e));
+        bucket.insert((lo, cell), merged);
+    }
+
+    /// Cells with attic records and the latest `expires` in each, per id,
+    /// honouring changes buffered in this transaction.
+    pub fn attic_cells(&self, kind: Kind, ids: &[Id]) -> Result<HashMap<Id, Vec<(Cell, Stamp)>>> {
+        let db = self.db.a(kind)?.ids;
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut out: HashMap<Id, Vec<(Cell, Stamp)>> = HashMap::new();
+        let mut i = 0;
+        while i < sorted.len() {
+            let bucket = sorted[i] >> codec::ID_BUCKET_BITS;
+            let mut entries: BTreeMap<(u16, Cell), Stamp> = match db.get(&self.txn, &bucket.to_be_bytes())? {
+                Some(v) => codec::decode_attic_ids(v)?.into_iter().map(|(lo, c, s)| ((lo, c), s)).collect(),
+                None => BTreeMap::new(),
+            };
+            if let Some(d) = self.attic_id_delta.get(&(kind, bucket)) {
+                for (k, c) in d {
+                    c.apply(&mut entries, *k);
+                }
+            }
+            while i < sorted.len() && sorted[i] >> codec::ID_BUCKET_BITS == bucket {
+                let lo = (sorted[i] & ((1 << codec::ID_BUCKET_BITS) - 1)) as u16;
+                let first = (lo, Cell { level: 0, code: 0 });
+                let found: Vec<(Cell, Stamp)> = entries.range(first..).take_while(|(k, _)| k.0 == lo).map(|(k, s)| (k.1, *s)).collect();
+                if !found.is_empty() {
+                    out.insert(sorted[i], found);
+                }
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn attic_tag_add(&mut self, kind: Kind, k: &str, v: &str, cell: Cell, id: Id) {
+        self.tag_delta.entry((Index::Attic, kind, tag_prefix(k, v))).or_default().entry(cell).or_default().0.push(id);
+    }
+
+    pub fn attic_relmember_add(&mut self, mtype: ElemType, mid: Id, rel: Id) {
+        self.member_delta.entry((Index::Attic, mtype.code(), mid >> 8)).or_default().insert(((mid & 255) as u8, rel), true);
+    }
+
+    /// Add `id` to the changelog at time `at`.
+    pub fn change_add(&mut self, kind: Kind, at: Stamp, id: Id) {
+        self.change_delta.entry((kind, at)).or_default().push(id);
     }
 
     /// Entries of a relation member bucket, with buffered changes applied.
@@ -1365,7 +1813,7 @@ impl<'e> WriteTxn<'e> {
             Some(v) => codec::decode_member_bucket(v).with_context(|| format!("decoding the relation member bucket {mtype}/{bucket}"))?.into_iter().collect(),
             None => BTreeSet::new(),
         };
-        if let Some(d) = self.member_delta.get(&(mtype, bucket)) {
+        if let Some(d) = self.member_delta.get(&(Index::Current, mtype, bucket)) {
             for (e, add) in d {
                 if *add {
                     set.insert(*e);
@@ -1401,6 +1849,14 @@ impl<'e> WriteTxn<'e> {
             out.extend(k.get(8..16).and_then(|b| b.try_into().ok()).map(u64::from_be_bytes));
         }
         Ok(out)
+    }
+
+    /// Chunks of a table holding records at known (cell, id) positions, with
+    /// the ids each holds (sorted). Reads each chunk once and keeps nothing.
+    pub fn chunks_at(&self, t: Table, mut pairs: Vec<(Cell, Id)>) -> Result<Vec<(&[u8], Vec<Id>)>> {
+        pairs.sort_unstable();
+        pairs.dedup();
+        Ok(chunks_for_pairs(self.db.chunks(t), &self.txn, &pairs)?.into_iter().map(|(_, v, ids)| (v, ids)).collect())
     }
 
     /// The chunk holding position `key`.
@@ -1472,10 +1928,54 @@ impl<'e> WriteTxn<'e> {
                 db.put(&mut self.txn, &key, &codec::encode_id_bucket(&list))?;
             }
         }
+        let attic_id_delta = std::mem::take(&mut self.attic_id_delta);
+        for ((kind, bucket), changes) in attic_id_delta {
+            let db = self.db.a(kind)?.ids;
+            let key = bucket.to_be_bytes();
+            let mut entries: BTreeMap<(u16, Cell), Stamp> = match db.get(&self.txn, &key)? {
+                Some(v) => codec::decode_attic_ids(v)?.into_iter().map(|(lo, c, s)| ((lo, c), s)).collect(),
+                None => BTreeMap::new(),
+            };
+            for (k, c) in changes {
+                c.apply(&mut entries, k);
+            }
+            if entries.is_empty() {
+                db.delete(&mut self.txn, &key)?;
+            } else {
+                let list: Vec<(u16, Cell, Stamp)> = entries.into_iter().map(|((lo, c), s)| (lo, c, s)).collect();
+                db.put(&mut self.txn, &key, &codec::encode_attic_ids(&list))?;
+            }
+        }
+        let change_delta = std::mem::take(&mut self.change_delta);
+        let mut hours: BTreeMap<(Kind, Stamp), Vec<(u16, Vec<Id>)>> = BTreeMap::new();
+        for ((kind, at), ids) in change_delta {
+            hours.entry((kind, at & !codec::CHANGE_SECONDS)).or_default().push(((at & codec::CHANGE_SECONDS) as u16, ids));
+        }
+        for ((kind, hour), new) in hours {
+            let db = self.db.a(kind)?.changes;
+            let key = hour.to_be_bytes();
+            let mut secs: BTreeMap<u16, Vec<Id>> = match db.get(&self.txn, &key)? {
+                Some(v) => codec::decode_change_bucket(v)?.into_iter().collect(),
+                None => BTreeMap::new(),
+            };
+            for (sec, ids) in new {
+                secs.entry(sec).or_default().extend(ids);
+            }
+            let groups: Vec<(u16, Vec<Id>)> = secs
+                .into_iter()
+                .map(|(sec, mut ids)| {
+                    ids.sort_unstable();
+                    ids.dedup();
+                    (sec, ids)
+                })
+                .collect();
+            db.put(&mut self.txn, &key, &codec::encode_change_bucket(&groups))?;
+        }
         let member_delta = std::mem::take(&mut self.member_delta);
-        for ((mtype, bucket), changes) in member_delta {
+        for ((index, mtype, bucket), changes) in member_delta {
+            let db = self.db.member_db(index)?;
             let key = member_key(ElemType::from_code(mtype), bucket);
-            let mut set: BTreeSet<(u8, Id)> = match self.db.relmembers.get(&self.txn, &key)? {
+            let mut set: BTreeSet<(u8, Id)> = match db.get(&self.txn, &key)? {
                 Some(v) => codec::decode_member_bucket(v).with_context(|| format!("decoding the relation member bucket {mtype}/{bucket}"))?.into_iter().collect(),
                 None => BTreeSet::new(),
             };
@@ -1487,22 +1987,21 @@ impl<'e> WriteTxn<'e> {
                 }
             }
             if set.is_empty() {
-                self.db.relmembers.delete(&mut self.txn, &key)?;
+                db.delete(&mut self.txn, &key)?;
             } else {
                 let list: Vec<(u8, Id)> = set.into_iter().collect();
-                self.db.relmembers.put(&mut self.txn, &key, &codec::encode_member_bucket(&list))?;
+                db.put(&mut self.txn, &key, &codec::encode_member_bucket(&list))?;
             }
         }
         let tag_delta = std::mem::take(&mut self.tag_delta);
-        for ((kind, p), changes) in tag_delta {
-            self.flush_tag(kind, &p, changes)?;
+        for ((index, kind, p), changes) in tag_delta {
+            self.flush_tag(self.db.tag_db(kind, index)?, &p, changes)?;
         }
         Ok(())
     }
 
     /// Apply the changes of one (key, value) to its index entries.
-    fn flush_tag(&mut self, kind: Kind, p: &[u8], changes: TagChanges) -> Result<()> {
-        let db = self.db.k(kind).tags;
+    fn flush_tag(&mut self, db: Database<Bytes, Bytes>, p: &[u8], changes: TagChanges) -> Result<()> {
         let own = |k: &[u8]| k.starts_with(p) && k.len() == p.len() + 5;
         let mut changes: Vec<(Cell, (Vec<Id>, Vec<Id>))> = changes.into_iter().collect();
         let mut i = 0;
@@ -1511,7 +2010,7 @@ impl<'e> WriteTxn<'e> {
             probe.extend_from_slice(&changes[i].0.to_bytes());
             // The entry holding this cell, and where the next one starts.
             let (stored, mut groups): (Option<Vec<u8>>, BTreeMap<Cell, Vec<Id>>) = match db.get_lower_than_or_equal_to(&self.txn, &probe)? {
-                Some((k, v)) if own(k) => (Some(k.to_vec()), codec::decode_tag_entry(Cell::from_bytes(&k[p.len()..]), v).with_context(|| format!("decoding the {kind:?} tag index entry {}", String::from_utf8_lossy(k)))?.into_iter().collect()),
+                Some((k, v)) if own(k) => (Some(k.to_vec()), codec::decode_tag_entry(Cell::from_bytes(&k[p.len()..]), v).with_context(|| format!("decoding the tag index entry {}", String::from_utf8_lossy(k)))?.into_iter().collect()),
                 _ => (None, BTreeMap::new()),
             };
             let next: Option<Cell> = match db.get_greater_than(&self.txn, &probe)? {
@@ -1580,6 +2079,10 @@ impl<'e> WriteTxn<'e> {
             Raw::RelMembers => self.db.relmembers,
             Raw::Pending => self.db.pending,
             Raw::AreaBlocks => self.db.area_blocks,
+            Raw::Changes(k) => self.db.k(k).attic.expect("attic table").changes,
+            Raw::AtticIds(k) => self.db.k(k).attic.expect("attic table").ids,
+            Raw::AtticTags(k) => self.db.k(k).attic.expect("attic table").tags,
+            Raw::AtticRelMembers => self.db.arelmembers.expect("attic table"),
         }
     }
 
@@ -1738,13 +2241,13 @@ mod tests {
                     chunks_seen += got.len();
                     for value in [Some("a"), Some("b"), Some("rare"), Some("c"), Some("none"), None] {
                         let mut got: Vec<(Vec<u8>, Cell, Vec<Id>)> = Vec::new();
-                        snap.scan_tags(kind, "k", value, Some(&ranges), |val, cell, ids| {
+                        snap.scan_tags(kind, Index::Current, "k", value, Some(&ranges), |val, cell, ids| {
                             got.push((val.to_vec(), cell, ids.to_vec()));
                             Ok(Scan::Next)
                         })
                         .unwrap();
                         let mut want: Vec<(Vec<u8>, Cell, Vec<Id>)> = Vec::new();
-                        snap.scan_tags(kind, "k", value, None, |val, cell, ids| {
+                        snap.scan_tags(kind, Index::Current, "k", value, None, |val, cell, ids| {
                             if cell_in_ranges(cell, &ranges) {
                                 want.push((val.to_vec(), cell, ids.to_vec()));
                             }

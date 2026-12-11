@@ -5,6 +5,13 @@ use std::fmt;
 
 pub type Id = u64;
 
+/// A time as the C++ code packs it (`year<<26 | month<<22 | day<<17 | hour<<12
+/// | minute<<6 | second`), compared as an integer.
+pub type Stamp = u64;
+
+/// The `expires` of current data, and the time of a query without a date.
+pub const NOW: Stamp = u64::MAX;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ElemType {
     Node,
@@ -53,7 +60,7 @@ impl fmt::Display for ElemType {
     }
 }
 
-/// Tags of an element, sorted by key (keys are unique).
+/// Tags of an element, sorted by key and value.
 ///
 /// All keys and values share one string buffer, so an element costs two
 /// allocations regardless of its number of tags.
@@ -88,11 +95,12 @@ impl Tags {
         self.ends.push((ke, self.data.len() as u32));
     }
 
-    /// Build from unsorted pairs: sorted by key, first value of a key wins.
+    /// Build from unsorted pairs, sorted by key and value. As in C++ a key
+    /// may have several values; the same pair counts once.
     pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(pairs: impl IntoIterator<Item = (K, V)>) -> Tags {
         let mut v: Vec<(K, V)> = pairs.into_iter().collect();
-        v.sort_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
-        v.dedup_by(|a, b| a.0.as_ref() == b.0.as_ref());
+        v.sort_by(|a, b| (a.0.as_ref(), a.1.as_ref()).cmp(&(b.0.as_ref(), b.1.as_ref())));
+        v.dedup_by(|a, b| a.0.as_ref() == b.0.as_ref() && a.1.as_ref() == b.1.as_ref());
         let bytes = v.iter().map(|(k, x)| k.as_ref().len() + x.as_ref().len()).sum();
         let mut t = Tags::with_capacity(v.len(), bytes);
         for (k, x) in &v {
@@ -126,19 +134,29 @@ impl Tags {
         TagIter { t: self, i: 0 }
     }
 
-    /// Value of `key` (binary search over the sorted keys).
-    pub fn get(&self, key: &str) -> Option<&str> {
+    /// Position of the first tag with a key not before `key`.
+    fn first_of(&self, key: &str) -> usize {
         let (mut lo, mut hi) = (0, self.ends.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let (k, v) = self.at(mid);
-            match k.cmp(key) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(v),
+            if self.at(mid).0 < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
         }
-        None
+        lo
+    }
+
+    /// Value of `key`, the first one if it has several.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        let i = self.first_of(key);
+        (i < self.ends.len()).then(|| self.at(i)).filter(|t| t.0 == key).map(|t| t.1)
+    }
+
+    /// All values of `key`.
+    pub fn values<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        (self.first_of(key)..self.ends.len()).map(|i| self.at(i)).take_while(move |t| t.0 == key).map(|t| t.1)
     }
 
     pub fn byte_len(&self) -> usize {
@@ -200,6 +218,8 @@ pub struct Node {
     pub id: Id,
     pub pos: Pt,
     pub tags: Tags,
+    /// When this state ended; `NOW` for current data.
+    pub expires: Stamp,
 }
 
 impl Node {
@@ -219,6 +239,8 @@ pub struct Way {
     pub idx: u32,
     /// Some referenced node does not exist: spatial filters never match.
     pub missing: bool,
+    /// When this state ended; `NOW` for current data.
+    pub expires: Stamp,
 }
 
 impl Way {
@@ -247,6 +269,8 @@ pub struct Relation {
     /// Has an existing node member or a complete way member, i.e. can
     /// match spatial filters.
     pub spatial: bool,
+    /// When this state ended; `NOW` for current data.
+    pub expires: Stamp,
 }
 
 impl Relation {
@@ -305,6 +329,45 @@ pub fn put_timestamp(b: &mut Vec<u8>, ts: i64) {
     let (mo, da) = (two(m), two(d));
     let (h, mi, se) = (two(secs / 3600), two(secs / 60 % 60), two(secs % 60));
     b.extend_from_slice(&[yh[0], yh[1], yl[0], yl[1], b'-', mo[0], mo[1], b'-', da[0], da[1], b'T', h[0], h[1], b':', mi[0], mi[1], b':', se[0], se[1], b'Z']);
+}
+
+/// A date as C++ `Timestamp(string)` reads it: 19 characters or more with
+/// digits at the field positions; separators and field ranges are not
+/// checked. 0 if the form does not fit.
+pub fn parse_stamp(s: &str) -> Stamp {
+    let b = s.as_bytes();
+    let digits = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18];
+    if b.len() < 19 || !digits.iter().all(|&i| b[i].is_ascii_digit()) {
+        return 0;
+    }
+    let num = |r: std::ops::Range<usize>| b[r].iter().fold(0u64, |v, c| v * 10 + (c - b'0') as u64);
+    (num(0..4) & 0x3fff) << 26 | (num(5..7) & 0xf) << 22 | (num(8..10) & 0x1f) << 17 | (num(11..13) & 0x1f) << 12 | (num(14..16) & 0x3f) << 6 | (num(17..19) & 0x3f)
+}
+
+/// The packed form of Unix time `ts`.
+pub fn stamp_of(ts: i64) -> Stamp {
+    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
+    let secs = ts.rem_euclid(86_400) as u64;
+    (y as u64 & 0x3fff) << 26 | (m as u64) << 22 | (d as u64) << 17 | (secs / 3600) << 12 | (secs / 60 % 60) << 6 | secs % 60
+}
+
+/// The Unix time of a packed time, if it is a valid date (`stamp_of` inverted).
+pub fn unix_of(s: Stamp) -> Option<i64> {
+    let (y, m, d) = (s >> 26 & 0x3fff, (s >> 22 & 0xf) as u32, (s >> 17 & 0x1f) as u32);
+    let (h, mi, sec) = (s >> 12 & 0x1f, s >> 6 & 0x3f, s & 0x3f);
+    if s >> 40 != 0 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
+    let t = days_from_civil(y as i64, m, d) * 86_400 + (h * 3600 + mi * 60 + sec) as i64;
+    (stamp_of(t) == s).then_some(t)
+}
+
+/// Text form of a packed time, as C++ `Timestamp::str`.
+pub fn format_stamp(s: Stamp) -> String {
+    if s == NOW {
+        return "NOW".to_string();
+    }
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", s >> 26 & 0x3fff, s >> 22 & 0xf, s >> 17 & 0x1f, s >> 12 & 0x1f, s >> 6 & 0x3f, s & 0x3f)
 }
 
 /// Parse `YYYY-MM-DDTHH:MM:SSZ` (the time part and `Z` optional).
@@ -375,6 +438,19 @@ mod tests {
             assert_eq!(format_timestamp(parse_timestamp(s).unwrap()), s);
         }
         assert_eq!(parse_timestamp("2012-09-14"), parse_timestamp("2012-09-14T00:00:00Z"));
+    }
+
+    #[test]
+    fn stamps_order_like_times() {
+        let s = "2013-07-01T09:02:11Z";
+        assert_eq!(format_stamp(parse_stamp(s)), s);
+        assert_eq!(stamp_of(parse_timestamp(s).unwrap()), parse_stamp(s));
+        assert!(parse_stamp("2013-07-01T09:02:12Z") > parse_stamp(s));
+        assert!(parse_stamp("2013-07-02T00:00:00Z") > parse_stamp("2013-07-01T23:59:59Z"));
+        // As in C++: fields are not checked.
+        assert_eq!(format_stamp(parse_stamp("2013-02-31T99:00:00Z")), "2013-02-31T03:00:00Z");
+        assert_eq!(parse_stamp("2013-07-01"), 0);
+        assert_eq!(parse_stamp("2013-07-01T09:02:1xZ"), 0);
     }
 
     /// The byte writer gives what `format!` gave, also outside the years

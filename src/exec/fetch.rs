@@ -4,14 +4,15 @@
 //! cheap pointer walks over the memory map) and decoded in parallel.
 
 use super::filter::TagFilter;
+use rayon::prelude::*;
 use crate::geo::{Cell, CodeRange, Pt, Rect, arc_bulge, level_ranges, level_ranges_many, loose_ranges, merge_ranges, tile_ranges, MAX_LEVEL};
 use crate::model::*;
 use crate::store::codec::{self, Pick};
-use crate::store::{Kind, Snapshot, Scan};
+use crate::store::{Index, Kind, Snapshot, Scan};
 use crate::update::Stored;
 use anyhow::Result;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{Cell as TimeCell, RefCell};
 
 /// Chunks below this count are decoded on the calling thread.
 const PAR_THRESHOLD: usize = 8;
@@ -50,7 +51,15 @@ pub struct Fetch<'s> {
     pub(super) area_db: RefCell<Option<(Vec<Id>, std::sync::Arc<super::area::AreaDb>)>>,
     user_cache: RefCell<FxHashMap<u32, Option<String>>>,
     pub limits: Limits,
+    /// The time data is read at; `NOW` for current data.
+    time: TimeCell<Stamp>,
+    read_history: TimeCell<bool>,
+    /// Meta data of the attic states read so far.
+    attic_meta: RefCell<FxHashMap<(Kind, Id, Stamp), Meta>>,
 }
+
+/// The C++ error for a date on a database without attic data.
+pub const NO_ATTIC: &str = "Tried to use museum file but no museum files available on this instance.";
 
 /// Error raised when a query exceeds its time budget or is cancelled; the
 /// engine turns it into the C++ message naming the current statement.
@@ -141,6 +150,12 @@ pub trait MemSize {
 
 pub fn tags_bytes(t: &Tags) -> u64 {
     t.iter().map(|(k, v)| (k.len() + v.len() + 48) as u64).sum()
+}
+
+impl<T: MemSize> MemSize for (T, Meta) {
+    fn mem_size(&self) -> (u64, u64) {
+        self.0.mem_size()
+    }
 }
 
 impl MemSize for Node {
@@ -688,13 +703,161 @@ fn sort_by_id<T: Stored>(v: &mut [T]) {
 
 impl<'s> Fetch<'s> {
     pub fn new(snap: &'s Snapshot<'s>) -> Fetch<'s> {
-        Fetch { snap, pos_cache: RefCell::new(FxHashMap::default()), area_db: RefCell::new(None), user_cache: RefCell::new(FxHashMap::default()), limits: Limits::default() }
+        Fetch {
+            snap,
+            area_db: RefCell::new(None),
+            pos_cache: RefCell::new(FxHashMap::default()),
+            user_cache: RefCell::new(FxHashMap::default()),
+            limits: Limits::default(),
+            time: TimeCell::new(NOW),
+            read_history: TimeCell::new(false),
+            attic_meta: RefCell::new(FxHashMap::default()),
+        }
+    }
+
+    /// The time data is read at.
+    pub fn time(&self) -> Stamp {
+        self.time.get()
+    }
+
+    /// Historical statements can leave past states in sets after returning to NOW.
+    pub fn has_read_history(&self) -> bool {
+        self.read_history.get()
+    }
+
+    /// Read data as of `at` from now on.
+    pub fn set_time(&self, at: Stamp) {
+        if at != NOW {
+            self.read_history.set(true);
+        }
+        if at != self.time.replace(at) {
+            self.pos_cache.borrow_mut().clear();
+        }
+    }
+
+    /// Whether reads of `T` have to go through attic data.
+    fn in_attic<T: Stored>(&self) -> Result<bool> {
+        if self.time() == NOW || !T::has_history() {
+            return Ok(false);
+        }
+        if !self.snap.has_attic()? {
+            return Err(super::Abort(NO_ATTIC.to_string()).into());
+        }
+        Ok(true)
+    }
+
+    /// Keep the current rows that are the state of their element at the
+    /// read time: they started by then and no attic state ended after it.
+    fn keep_current_at<T: Stored>(&self, rows: &mut Vec<T>) -> Result<()> {
+        let mut ids: Vec<Id> = rows.iter().map(|e| e.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let cells = self.snap.attic_cells(T::KIND, &ids)?;
+        self.keep_current_with(rows, &cells)
+    }
+
+    /// `keep_current_at` with the attic cells of the rows known.
+    fn keep_current_with<T: Stored>(&self, rows: &mut Vec<T>, cells: &[(Id, Cell, Stamp)]) -> Result<()> {
+        let at = self.time();
+        // Rows know their cell: no lookups in the id index, and of the meta
+        // data only the time is read.
+        let pairs: Vec<(Cell, Id)> = rows.iter().map(|e| (e.cell(), e.id())).collect();
+        let chunks = self.snap.meta_chunks_at(T::KIND, &pairs)?;
+        let decode = |(v, want): &(&[u8], Vec<Id>)| codec::decode_meta_times(v, Pick::Ids(want));
+        let parts: Vec<Vec<(Id, i64)>> = if chunks.len() >= PAR_THRESHOLD && super::parallel_ok() {
+            chunks.par_iter().map(decode).collect::<Result<_>>()?
+        } else {
+            chunks.iter().map(decode).collect::<Result<_>>()?
+        };
+        let started: FxHashSet<Id> = parts.into_iter().flatten().filter(|(_, t)| stamp_of(*t) <= at).map(|(id, _)| id).collect();
+        let mut last: FxHashMap<Id, Stamp> = FxHashMap::default();
+        for &(id, _, expires) in cells {
+            let e = last.entry(id).or_insert(expires);
+            *e = (*e).max(expires);
+        }
+        rows.retain(|e| started.contains(&e.id()) && last.get(&e.id()).is_none_or(|l| *l <= at));
+        Ok(())
+    }
+
+    /// Take the elements out of (element, meta) pairs, noting the meta data.
+    fn note_states<T: Stored>(&self, states: Vec<(T, Meta)>) -> Vec<T> {
+        let mut metas = self.attic_meta.borrow_mut();
+        states
+            .into_iter()
+            .map(|(e, m)| {
+                metas.insert((T::KIND, e.id(), e.expires()), m);
+                e
+            })
+            .collect()
+    }
+
+    /// The attic states at the read time of the given ids.
+    fn attic_by_ids<T: Stored>(&self, ids: &[Id]) -> Result<Vec<T>> {
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let at = self.time();
+        let pairs = self.snap.attic_cells(T::KIND, &sorted)?.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+        self.attic_at_pairs::<T>(pairs)
+    }
+
+    /// Positions of nodes at the read time: current rows and attic states
+    /// without their tags, the attic id index read once.
+    fn nodes_untagged_at(&self, sorted: &[Id]) -> Result<Vec<Node>> {
+        let chunks = self.snap.chunks_with_ids(Kind::Node, sorted)?;
+        let mut out = par_flat_map(&self.limits, &chunks, |(v, want)| codec::decode_nodes(v, Pick::Ids(want), false))?;
+        let cells = self.snap.attic_cells(Kind::Node, sorted)?;
+        self.keep_current_with(&mut out, &cells)?;
+        let at = self.time();
+        let pairs = cells.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+        let chunks = self.snap.attic_chunks_at(Kind::Node, pairs)?;
+        out.extend(par_flat_map(&self.limits, &chunks, |(v, want)| Node::attic_states(v, Pick::Ids(want), at, false))?.into_iter().map(|(n, _)| n));
+        out.sort_unstable_by_key(|e| e.id());
+        out.dedup_by_key(|e| e.id());
+        Ok(out)
+    }
+
+    fn attic_at_pairs<T: Stored>(&self, pairs: Vec<(Cell, Id)>) -> Result<Vec<T>> {
+        let at = self.time();
+        let chunks = self.snap.attic_chunks_at(T::KIND, pairs)?;
+        Ok(self.note_states(par_flat_map(&self.limits, &chunks, |(v, want)| T::attic_states(v, Pick::Ids(want), at, true))?))
+    }
+
+    /// Elements of a set as a query at the read time sees them, which may
+    /// not be the time they were read at (`filter_attic_elements`): gone if
+    /// they did not exist then, else with tags and meta data of that time.
+    pub fn states_for_set<T: Stored>(&self, mut elems: Vec<T>) -> Result<Vec<T>> {
+        if !T::has_history() {
+            return Ok(elems);
+        }
+        let ids: Vec<Id> = elems.iter().map(|e| e.id()).collect();
+        let states: FxHashMap<Id, T> = self.by_ids::<T>(&ids)?.into_iter().map(|e| (e.id(), e)).collect();
+        let metas = self.metas_of(&states.values().collect::<Vec<_>>())?;
+        elems.retain_mut(|e| {
+            let Some(s) = states.get(&e.id()) else { return false };
+            if s.expires() != NOW {
+                e.set_expires(s.expires());
+                e.set_tags(s.tags().clone());
+                if let Some(m) = metas.get(&s.set_key()) {
+                    self.attic_meta.borrow_mut().insert((T::KIND, e.id(), s.expires()), *m);
+                }
+            }
+            true
+        });
+        Ok(elems)
     }
 
     /// Elements with the given ids, sorted by id.
     pub fn by_ids<T: Stored>(&self, ids: &[Id]) -> Result<Vec<T>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let chunks = self.snap.chunks_with_ids(T::KIND, ids)?;
         let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| T::decode(v, Pick::Ids(want)))?;
+        if self.in_attic::<T>()? {
+            self.keep_current_at(&mut out)?;
+            out.extend(self.attic_by_ids::<T>(ids)?);
+        }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
@@ -702,17 +865,24 @@ impl<'s> Fetch<'s> {
 
     /// Ways with the given ids, without their tags (for geometry), sorted by id.
     pub fn ways_untagged(&self, ids: &[Id]) -> Result<Vec<Way>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let chunks = self.snap.chunks_with_ids(Kind::Way, ids)?;
         let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
+        if self.in_attic::<Way>()? {
+            let mut sorted = ids.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let cells = self.snap.attic_cells(Kind::Way, &sorted)?;
+            self.keep_current_with(&mut out, &cells)?;
+            let at = self.time();
+            let pairs = cells.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+            let chunks = self.snap.attic_chunks_at(Kind::Way, pairs)?;
+            out.extend(par_flat_map(&self.limits, &chunks, |(v, want)| Way::attic_states(v, Pick::Ids(want), at, false))?.into_iter().map(|(w, _)| w));
+        }
         sort_by_id(&mut out);
-        Ok(out)
-    }
-
-    /// `ways_untagged` for ways at known (cell, id) positions.
-    pub fn ways_untagged_at(&self, pairs: Vec<(Cell, Id)>) -> Result<Vec<Way>> {
-        let chunks = self.snap.chunks_at(Kind::Way, pairs)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
-        sort_by_id(&mut out);
+        out.dedup_by_key(|w| w.id);
         Ok(out)
     }
 
@@ -732,18 +902,52 @@ impl<'s> Fetch<'s> {
             es.shrink_to_fit();
             Ok(es)
         })?;
+        if self.in_attic::<T>()? {
+            self.keep_current_at(&mut out)?;
+            let at = self.time();
+            let chunks = self.snap.attic_chunks_in_ranges(T::KIND, ranges)?;
+            let states = par_flat_map(&self.limits, &chunks, |v| {
+                let mut es = T::attic_states(v, Pick::Cells(ranges), at, true)?;
+                es.retain(|e| keep(&e.0));
+                Ok(es)
+            })?;
+            out.extend(self.note_states(states));
+        }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
     }
 
-    /// `in_ranges` for a test on the tags alone: the elements that fail it
-    /// are not decoded whole (`Stored::decode_where`). Most elements of a
-    /// region fail a tag filter: their node lists, members and tag strings
-    /// are stepped over. `filters`: tag filters that `keep` includes (their
-    /// keys are looked up before any tags are built, `TagTest::keys`);
-    /// `chunk`: a test of the whole chunk (`TagTest::chunk`).
+    /// Current cells and any historical cells that could hold these ids at the read time.
+    pub fn candidate_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell)>> {
+        let mut cells = self.snap.cells_of(kind, sorted)?;
+        let at = self.time();
+        if at != NOW && kind != Kind::Area {
+            if !self.snap.has_attic()? {
+                return Err(super::Abort(NO_ATTIC.to_string()).into());
+            }
+            cells.extend(self.snap.attic_cells(kind, sorted)?.into_iter()
+                .filter(|&(_, _, expires)| expires > at)
+                .map(|(id, cell, _)| (id, cell)));
+        }
+        Ok(cells)
+    }
+
+    /// Ways without tags at known (cell, id) positions.
+    pub fn ways_untagged_at(&self, pairs: Vec<(Cell, Id)>) -> Result<Vec<Way>> {
+        if self.in_attic::<Way>()? {
+            return self.ways_untagged(&pairs.iter().map(|(_, id)| *id).collect::<Vec<_>>());
+        }
+        let chunks = self.snap.chunks_at(Kind::Way, pairs)?;
+        let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
+        sort_by_id(&mut out);
+        Ok(out)
+    }
+
     pub fn in_ranges_tagged<T: Stored>(&self, ranges: &[CodeRange], filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync)) -> Result<Vec<T>> {
+        if self.in_attic::<T>()? {
+            return self.in_ranges(ranges, |e: &T| keep(e.tags()));
+        }
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
         let keys = required_keys(filters);
         // the key regex of a `[~"k"~"v"]` filter, asked once per key of a chunk
@@ -774,6 +978,17 @@ impl<'s> Fetch<'s> {
             es.shrink_to_fit();
             Ok(es)
         })?;
+        if self.in_attic::<T>()? {
+            self.keep_current_at(&mut out)?;
+            let at = self.time();
+            let chunks = self.snap.attic_all_chunks(T::KIND)?;
+            let states = par_flat_map(&self.limits, &chunks, |v| {
+                let mut es = T::attic_states(v, Pick::All, at, true)?;
+                es.retain(|e| keep(&e.0));
+                Ok(es)
+            })?;
+            out.extend(self.note_states(states));
+        }
         sort_by_id(&mut out);
         Ok(out)
     }
@@ -790,6 +1005,7 @@ impl<'s> Fetch<'s> {
         // key over a country) sees its deadline while they are grouped by
         // chunk; a chunk on a batch border is read twice for disjoint ids.
         const BATCH: usize = 1 << 20;
+        let historical = self.in_attic::<T>()?;
         let mut out = Vec::new();
         for part in pairs.chunks(BATCH) {
             self.limits.check()?;
@@ -798,6 +1014,14 @@ impl<'s> Fetch<'s> {
                 Some(t) => T::decode_where(v, Pick::Ids(want), t),
                 None => T::decode(v, Pick::Ids(want)),
             })?);
+        }
+        if historical {
+            self.keep_current_at(&mut out)?;
+            let mut archived = self.attic_at_pairs::<T>(pairs)?;
+            if let Some(test) = test {
+                archived.retain(|e| (test.keep)(e.tags()));
+            }
+            out.extend(archived);
         }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
@@ -825,6 +1049,14 @@ impl<'s> Fetch<'s> {
             }
             es
         };
+        if self.in_attic::<T>()? {
+            let items = match src {
+                Source::Ranges(ranges) => self.in_ranges::<T>(ranges, &keep)?,
+                Source::At(pairs) => self.at::<T>(pairs)?,
+            };
+            let out = take(items);
+            return Ok((!stop.load(Relaxed)).then_some(out));
+        }
         let mut out = match src {
             Source::Ranges(ranges) => {
                 let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
@@ -1003,6 +1235,9 @@ impl<'s> Fetch<'s> {
     /// The threads stop once more than `max` pairs are kept, and then
     /// return more than `max`.
     fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, keep: impl Fn(Cell) -> bool + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+        if self.time() != NOW {
+            return Ok(None);
+        }
         let (key, re, prefixes) = match f {
             TagFilter::HasKey(key) => (key, None, None),
             TagFilter::Regex { key, re, neg: false, prefixes, .. } => (key, Some(re), prefixes.as_deref()),
@@ -1012,7 +1247,7 @@ impl<'s> Fetch<'s> {
         crate::store::index_part(key, &mut k);
         let limit = par_scan_values();
         let mut n = 0usize;
-        let r = self.snap.scan_tags_matching(kind, &k, prefixes, ranges, |_| {
+        let r = self.snap.scan_tags_matching(kind, Index::Current, &k, prefixes, ranges, |_| {
             n += 1;
             if n > limit { Scan::Stop } else { Scan::SkipValue }
         }, |_, _, _| Ok(Scan::Next))?;
@@ -1068,6 +1303,26 @@ impl<'s> Fetch<'s> {
     /// `visit` is called for every value of the key the scan comes to
     /// (not for `key=value`); false ends the scan.
     fn scan_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, mut visit: impl FnMut() -> bool, mut push: impl FnMut(Cell, &[Id]) -> Result<Scan>) -> Result<()> {
+        if self.time() == NOW || kind == Kind::Area {
+            return self.scan_index(kind, Index::Current, f, ranges, &mut visit, &mut push);
+        }
+        if !self.snap.has_attic()? {
+            return Err(super::Abort(NO_ATTIC.to_string()).into());
+        }
+        let stopped = std::cell::Cell::new(false);
+        let mut push = |cell, ids: &[Id]| {
+            let r = push(cell, ids)?;
+            stopped.set(r == Scan::Stop);
+            Ok(r)
+        };
+        self.scan_index(kind, Index::Current, f, ranges, &mut visit, &mut push)?;
+        if !stopped.get() {
+            self.scan_index(kind, Index::Attic, f, ranges, &mut visit, &mut push)?;
+        }
+        Ok(())
+    }
+
+    fn scan_index(&self, kind: Kind, index: Index, f: &TagFilter, ranges: Option<&[CodeRange]>, visit: &mut impl FnMut() -> bool, push: &mut impl FnMut(Cell, &[Id]) -> Result<Scan>) -> Result<()> {
         // Value test for regexes: values failing it are skipped as a whole.
         let pairs = match f {
             TagFilter::Regex { re, neg: false, .. } => FirstPairs::of(re),
@@ -1081,21 +1336,21 @@ impl<'s> Fetch<'s> {
             (true, false) => Scan::SkipValue,
         };
         match f {
-            TagFilter::Eq(k, v) => self.snap.scan_tags(kind, k, Some(v), ranges, |_, cell, ids| push(cell, ids)),
+            TagFilter::Eq(k, v) => self.snap.scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| push(cell, ids)),
             TagFilter::HasKey(key) => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(kind, &k, None, ranges, |_| accept(true), |_, cell, ids| push(cell, ids))?;
+                self.snap.scan_tags_matching(kind, index, &k, None, ranges, |_| accept(true), |_, cell, ids| push(cell, ids))?;
                 Ok(())
             }
             TagFilter::Regex { key, re, neg: false, prefixes, .. } => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(kind, &k, prefixes.as_deref(), ranges, |val| accept(value_test(re, val)), |_, cell, ids| push(cell, ids))?;
+                self.snap.scan_tags_matching(kind, index, &k, prefixes.as_deref(), ranges, |val| accept(value_test(re, val)), |_, cell, ids| push(cell, ids))?;
                 Ok(())
             }
             TagFilter::KeyRegex { key, value, value_prefixes } => {
-                for k in self.snap.tag_keys(kind)? {
+                for k in self.snap.tag_keys(kind, index)? {
                     // Truncated or hashed keys cannot be tested here: take all
                     // their entries and verify on the elements.
                     let truncated = k.contains(&1);
@@ -1103,7 +1358,7 @@ impl<'s> Fetch<'s> {
                         continue;
                     }
                     let prefixes = if truncated { None } else { value_prefixes.as_deref() };
-                    let r = self.snap.scan_tags_matching(kind, &k, prefixes, ranges, |val| accept(truncated || value_test(value, val)), |_, cell, ids| push(cell, ids))?;
+                    let r = self.snap.scan_tags_matching(kind, index, &k, prefixes, ranges, |val| accept(truncated || value_test(value, val)), |_, cell, ids| push(cell, ids))?;
                     if r == Scan::Stop {
                         break;
                     }
@@ -1136,8 +1391,12 @@ impl<'s> Fetch<'s> {
         }
         missing.sort_unstable();
         missing.dedup();
-        let chunks = self.snap.chunks_with_ids(Kind::Node, &missing)?;
-        let found = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| Ok(codec::decode_node_positions(v, want)?.into_iter().map(|(id, pos)| NodePos { id, pos }).collect()))?;
+        let found = if self.in_attic::<Node>()? {
+            self.nodes_untagged_at(&missing)?.into_iter().map(|n| NodePos { id: n.id, pos: n.pos }).collect()
+        } else {
+            let chunks = self.snap.chunks_with_ids(Kind::Node, &missing)?;
+            decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| Ok(codec::decode_node_positions(v, want)?.into_iter().map(|(id, pos)| NodePos { id, pos }).collect()))?
+        };
         let mut cache = self.pos_cache.borrow_mut();
         if cache.len() > POS_CACHE_LIMIT {
             cache.clear();
@@ -1177,6 +1436,9 @@ impl<'s> Fetch<'s> {
             }
         }
         let ranges = merge_ranges(ranges);
+        if self.in_attic::<Way>()? {
+            return self.in_ranges::<Way>(&ranges, |w| w.nodes.iter().any(|n| ids.contains(n)));
+        }
         // A way holds the positions of its nodes in its box (the ranges
         // above rest on that too): one whose box lies apart from the box
         // of the nodes uses none of them.
@@ -1194,8 +1456,75 @@ impl<'s> Fetch<'s> {
 
     /// Relations having any of the given elements as members.
     pub fn rels_with_members(&self, mtype: ElemType, ids: &[Id]) -> Result<Vec<Relation>> {
-        let rel_ids = self.snap.relations_with_members(mtype, ids)?;
-        self.by_ids::<Relation>(&rel_ids)
+        let mut rel_ids = self.snap.relations_with_members(Index::Current, mtype, ids)?;
+        if !self.in_attic::<Relation>()? {
+            return self.by_ids::<Relation>(&rel_ids);
+        }
+        // The indexes hold every relation that ever had such a member.
+        rel_ids.extend(self.snap.relations_with_members(Index::Attic, mtype, ids)?);
+        rel_ids.sort_unstable();
+        rel_ids.dedup();
+        let wanted: FxHashSet<Id> = ids.iter().copied().collect();
+        let mut rels = self.by_ids::<Relation>(&rel_ids)?;
+        rels.retain(|r| r.members.iter().any(|m| m.mtype == mtype && wanted.contains(&m.id)));
+        Ok(rels)
+    }
+
+    /// Meta data of elements of a set, by id and `expires`. Attic states
+    /// bring their own; current rows have theirs in the meta table.
+    pub fn metas_of<T: Stored>(&self, elems: &[&T]) -> Result<FxHashMap<(Id, Stamp), Meta>> {
+        let ids: Vec<Id> = elems.iter().filter(|e| e.expires() == NOW).map(|e| e.id()).collect();
+        let mut out: FxHashMap<(Id, Stamp), Meta> = self.meta(T::KIND, &ids)?.into_iter().map(|(id, m)| ((id, NOW), m)).collect();
+        let attic = self.attic_meta.borrow();
+        for e in elems.iter().filter(|e| e.expires() != NOW) {
+            if let Some(m) = attic.get(&(T::KIND, e.id(), e.expires())) {
+                out.insert(e.set_key(), *m);
+            }
+        }
+        Ok(out)
+    }
+
+    /// All versions of elements, deletions included, by time.
+    pub fn versions<T: Stored>(&self, ids: &[Id]) -> Result<FxHashMap<Id, Vec<Meta>>> {
+        if !self.snap.has_attic()? {
+            return Err(super::Abort(NO_ATTIC.to_string()).into());
+        }
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut out: FxHashMap<Id, Vec<Meta>> = FxHashMap::default();
+        for (id, m) in self.meta(T::KIND, &sorted)? {
+            out.entry(id).or_default().push(m);
+        }
+        let pairs: Vec<(Cell, Id)> = self.snap.attic_cells(T::KIND, &sorted)?.into_iter().map(|e| (e.1, e.0)).collect();
+        for (v, want) in self.snap.attic_chunks_at(T::KIND, pairs)? {
+            for (id, m) in T::attic_metas(v, Pick::Ids(&want))? {
+                out.entry(id).or_default().push(m);
+            }
+        }
+        for v in out.values_mut() {
+            v.sort_by_key(|m| (m.timestamp, m.version));
+            v.dedup();
+        }
+        Ok(out)
+    }
+
+    /// Ids changed at times in `since..until`.
+    pub fn changed_ids(&self, kind: Kind, since: Stamp, until: Stamp) -> Result<Vec<Id>> {
+        if !self.snap.has_attic()? {
+            return Err(super::Abort(NO_ATTIC.to_string()).into());
+        }
+        if since >= until {
+            return Ok(Vec::new());
+        }
+        self.snap.changed_ids(kind, since, until, |n| {
+            self.limits.check()?;
+            if let Some(mem) = &self.limits.mem {
+                // A growing Vec may reserve up to twice its length.
+                mem.add(0, n as u64 * 2 * std::mem::size_of::<Id>() as u64)?;
+            }
+            Ok(())
+        })
     }
 
     /// Meta data of elements; each chunk is decoded once, in parallel when
@@ -1303,6 +1632,34 @@ impl<'s> Fetch<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_scan_obeys_query_limits() {
+        let dir = std::env::temp_dir().join(format!("change-scan-limits-{}", std::process::id()));
+        {
+            let db = crate::store::Db::open(&dir).unwrap();
+            let mut write = db.write().unwrap();
+            write.enable_attic().unwrap();
+            for id in 1..=4 {
+                write.change_add(Kind::Node, 4097, id);
+            }
+            write.change_add(Kind::Node, 8193, 1);
+            write.commit().unwrap();
+            let snap = db.snapshot().unwrap();
+            let mut f = Fetch::new(&snap);
+            assert_eq!(f.changed_ids(Kind::Node, 4096, 8194).unwrap(), vec![1, 2, 3, 4]);
+
+            f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 16)));
+            let err = f.changed_ids(Kind::Node, 4096, 8194).unwrap_err();
+            assert!(err.is::<OutOfMemory>(), "{err:#}");
+
+            f.limits.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+            let err = f.changed_ids(Kind::Node, 4096, 8194).unwrap_err();
+            assert!(err.is::<Interrupted>(), "{err:#}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 
     /// rv-scan: `FirstPairs` passes every value its regex matches, for
     /// generated patterns: classes, POSIX classes, alternatives, groups,

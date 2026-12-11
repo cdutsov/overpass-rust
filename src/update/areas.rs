@@ -144,7 +144,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
     let mut app = Appender::one_transaction(txn);
     crate::bulk::write_ids(&mut app, Kind::Area, &mut ids_s.finish()?)?;
     crate::bulk::write_chunks(&mut app, Table::Data(Kind::Area), &mut data.finish()?, crate::bulk::area_from)?;
-    crate::bulk::write_tags(&mut app, Kind::Area, &mut tags.finish()?)?;
+    crate::bulk::write_tags(&mut app, Raw::Tags(Kind::Area), &mut tags.finish()?)?;
     let mut blocks = blocks_s.finish()?;
     while let Some((k, v)) = blocks.next()? {
         app.append(Raw::AreaBlocks, k, v)?;

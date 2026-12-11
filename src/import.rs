@@ -1,7 +1,7 @@
 //! Loading files into the database.
 
 use crate::bulk::{self, BulkOptions, Loader};
-use crate::model::format_timestamp;
+use crate::model::{format_timestamp, stamp_of};
 use crate::store::Db;
 use crate::update::pbf::PbfHeader;
 use crate::update::{self, Change};
@@ -9,7 +9,10 @@ use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-const BATCH: usize = 1_000_000;
+/// Changes applied at a time (`OVERPASS_BATCH` for tests of batch borders).
+fn batch_size() -> usize {
+    std::env::var("OVERPASS_BATCH").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000)
+}
 
 #[derive(Default, Debug)]
 pub struct ImportReport {
@@ -32,11 +35,18 @@ pub struct ImportOptions {
     pub memory: usize,
     /// Store meta data (version, timestamp, changeset, user).
     pub meta: bool,
+    /// Keep the history of elements (attic data).
+    pub attic: bool,
+    /// The file may hold several versions of an element: no bulk load.
+    pub history: bool,
+    /// History from this time on: of the versions before it, only the one in
+    /// effect then is kept (a history file only).
+    pub since: Option<i64>,
 }
 
 impl Default for ImportOptions {
     fn default() -> Self {
-        ImportOptions { tmp: None, memory: 1 << 30, meta: true }
+        ImportOptions { tmp: None, memory: 1 << 30, meta: true, attic: false, history: false, since: None }
     }
 }
 
@@ -61,13 +71,21 @@ fn is_change_file(path: &Path) -> bool {
     path.to_string_lossy().contains(".osc")
 }
 
+fn is_history_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.to_string_lossy().contains(".osh"))
+}
+
 /// Stream the changes of an `.osm`, `.osc` (optionally `.gz`/`.bz2`) or
 /// `.osm.pbf` file; returns the replication state of a PBF header.
-fn read_changes(path: &Path, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
+fn read_changes(path: &Path, history: bool, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
     if path.to_string_lossy().ends_with(".pbf") {
-        return update::pbf::read(path, sink).map(Some);
+        return update::pbf::read(path, history, sink).map(Some);
     }
-    update::osm_xml::read(open_input(path)?, sink)?;
+    if history {
+        update::osm_xml::read_history(open_input(path)?, sink)?;
+    } else {
+        update::osm_xml::read(open_input(path)?, sink)?;
+    }
     Ok(None)
 }
 
@@ -100,6 +118,7 @@ fn apply_batch(txn: &mut crate::store::WriteTxn, batch: &mut Vec<Change>, report
 /// The input must be a complete OsmChange document; elements that cannot
 /// be read are left out and listed in `report.skipped`.
 pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, report: &mut ImportReport) -> Result<()> {
+    let size = batch_size();
     let mut batch: Vec<Change> = Vec::new();
     let mut skipped = Vec::new();
     let mut skip = |s: String| skipped.push(s);
@@ -108,7 +127,7 @@ pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, repor
         true,
         |c| {
             batch.push(c);
-            if batch.len() >= BATCH {
+            if batch.len() >= size {
                 apply_batch(txn, &mut batch, report)?;
             }
             Ok(())
@@ -124,11 +143,12 @@ pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, repor
 /// transaction: readers see all of it or nothing, also after a crash.
 pub fn update_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, report: &mut ImportReport) -> Result<()> {
     let mut txn = db.write()?;
+    let size = batch_size();
     for f in files {
         let mut batch: Vec<Change> = Vec::new();
-        read_changes(f, &mut |c| {
+        read_changes(f, false, &mut |c| {
             batch.push(c);
-            if batch.len() >= BATCH {
+            if batch.len() >= size {
                 apply_batch(&mut txn, &mut batch, report)?;
             }
             Ok(())
@@ -162,10 +182,15 @@ pub fn import_file(db: &Db, path: &Path, report: &mut ImportReport) -> Result<()
 /// loader (any size up to the planet); otherwise the content is applied as
 /// changes in one transaction.
 pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
-    if !is_change_file(path) && db.is_empty()? {
+    let history = opts.history || is_history_file(path);
+    let attic = opts.attic || history;
+    if attic && !opts.meta {
+        anyhow::bail!("attic data needs meta data: --attic and --meta no exclude each other");
+    }
+    if !is_change_file(path) && !history && db.is_empty()? {
         let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-        let mut loader = Loader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta })?;
-        let header = read_changes(path, &mut |c| loader.add(c))?;
+        let mut loader = Loader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta, attic })?;
+        let header = read_changes(path, false, &mut |c| loader.add(c))?;
         report.elements += loader.elements;
         report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
         report.batches += 1;
@@ -176,20 +201,122 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
         }
         return Ok(());
     }
+    let empty = db.is_empty()?;
+    // A history file into an empty database: the bulk history loader, unless
+    // OVERPASS_HISTORY_BATCHED asks for the batched path (to compare them).
+    if history && empty && std::env::var("OVERPASS_HISTORY_BATCHED").is_err() {
+        let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
+        let mut loader = crate::bulk_history::HistoryLoader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: true, attic: true })?;
+        let header = read_history(path, opts.since, &mut |c| loader.add(c))?;
+        report.elements += loader.elements;
+        report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
+        report.batches += 1;
+        loader.finish()?;
+        let _ = std::fs::remove_dir(&tmp);
+        report_skipped();
+        if header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
+            report.replication = header;
+        }
+        return Ok(());
+    }
     let mut txn = db.write()?;
     if !opts.meta {
         txn.set_info("meta", "no")?;
     }
-    let mut batch: Vec<Change> = Vec::with_capacity(BATCH);
-    read_changes(path, &mut |c| {
-        batch.push(c);
-        if batch.len() >= BATCH {
-            apply_batch(&mut txn, &mut batch, report)?;
+    if attic {
+        if !empty && !txn.has_attic()? {
+            anyhow::bail!("the database at {} keeps no attic data; import into an empty database", db.path().display());
         }
+        txn.enable_attic()?;
+    }
+    // A history file loaded into an empty database commits every
+    // OVERPASS_COMMIT_CHANGES changes (default 10 million): in one transaction
+    // LMDB spills the dirty pages of a large import to the file and reads them
+    // back again and again. Until the end the database is marked as an
+    // unfinished import, which readers and later imports refuse.
+    let steps = history && empty;
+    let commit_every: usize = std::env::var("OVERPASS_COMMIT_CHANGES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000_000);
+    if steps {
+        txn.set_info(crate::store::IMPORT_RUNNING, "1")?;
+    }
+    let size = batch_size();
+    let mut batch: Vec<Change> = Vec::with_capacity(size.min(1 << 20));
+    let mut txn = Some(txn);
+    let mut since_commit = 0usize;
+    let start = std::time::Instant::now();
+    let read = |sink: &mut dyn FnMut(Change) -> Result<()>| if history { read_history(path, opts.since, sink) } else { read_changes(path, false, sink) };
+    let header = read(&mut |c| {
+        // The versions of an element stay in one batch: split over two, the
+        // second would find a state the first cut at a later node or member
+        // change, and take it back (`rewind`) with a coarser result.
+        let same_element = history && batch.last().is_some_and(|l: &Change| l.elem.id() == c.elem.id() && std::mem::discriminant(&l.elem) == std::mem::discriminant(&c.elem));
+        if batch.len() >= size && !same_element {
+            since_commit += batch.len();
+            apply_batch(txn.as_mut().expect("open transaction"), &mut batch, report)?;
+            if steps && commit_every > 0 && since_commit >= commit_every {
+                txn.take().expect("open transaction").commit()?;
+                txn = Some(db.write()?);
+                since_commit = 0;
+                crate::say!("import: {} versions applied ({:.0?})", report.elements, start.elapsed());
+            }
+        }
+        batch.push(c);
         Ok(())
     })?;
+    let mut txn = txn.expect("open transaction");
     apply_batch(&mut txn, &mut batch, report)?;
+    if steps {
+        txn.delete_info(crate::store::IMPORT_RUNNING)?;
+    }
+    report_skipped();
+    if history && header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
+        report.replication = header;
+    }
     txn.commit()
+}
+
+/// The versions of a history file, element by element; with `since`, each
+/// element from the version in effect at that time on (none if it was
+/// deleted then). The versions are cleaned as the attic paths clean them
+/// (`update::attic::push_version`), so that "in effect" means the same.
+fn read_history(path: &Path, since: Option<i64>, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
+    let Some(since) = since else { return read_changes(path, true, sink) };
+    let at = stamp_of(since);
+    let mut elem: Vec<Change> = Vec::new();
+    let flush = |elem: &mut Vec<Change>, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
+        let mut raw = std::mem::take(elem);
+        raw.sort_by_key(|c| c.meta.map_or(0, |m| m.version));
+        let mut v = Vec::with_capacity(raw.len());
+        for c in raw {
+            update::attic::push_version(&mut v, c);
+        }
+        let start = match v.iter().rposition(|c| update::attic::time_of(c) <= at) {
+            None => 0,
+            Some(k) if v[k].delete => k + 1,
+            Some(k) => k,
+        };
+        for c in v.drain(start..) {
+            sink(c)?;
+        }
+        Ok(())
+    };
+    let header = read_changes(path, true, &mut |c| {
+        if elem.last().is_some_and(|l| l.elem.id() != c.elem.id() || std::mem::discriminant(&l.elem) != std::mem::discriminant(&c.elem)) {
+            flush(&mut elem, sink)?;
+        }
+        elem.push(c);
+        Ok(())
+    })?;
+    flush(&mut elem, sink)?;
+    Ok(header)
+}
+
+/// Report the node versions of a history file left out for their coordinates.
+fn report_skipped() {
+    let skipped = update::SKIPPED_POSITIONS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if skipped > 0 {
+        crate::say!("left out {skipped} node versions with coordinates outside the WGS84 range");
+    }
 }
 
 /// Set the data timestamp shown in output headers (explicit value, else the

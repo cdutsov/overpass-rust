@@ -32,6 +32,9 @@ pub struct Plan {
     pub newer: Vec<i64>,
     pub users: Vec<Vec<String>>,
     pub uids: Vec<Vec<u32>>,
+    pub touched_users: Vec<Vec<String>>,
+    pub touched_uids: Vec<Vec<u32>>,
+    pub changed: Vec<(Stamp, Stamp)>,
     pub ifs: Vec<Expr>,
     pub recurse: Vec<(RecurseFilter, String, Option<String>, Option<Vec<i64>>, Option<(u32, u32)>)>,
     pub recurse_ops: Vec<RecurseOp>,
@@ -54,6 +57,9 @@ impl Plan {
             newer: vec![],
             users: vec![],
             uids: vec![],
+            touched_users: vec![],
+            touched_uids: vec![],
+            changed: vec![],
             ifs: vec![],
             recurse: vec![],
             recurse_ops: vec![],
@@ -83,6 +89,9 @@ impl Plan {
                 Filter::Newer(t) => p.newer.push(*t),
                 Filter::User(n) => p.users.push(n.clone()),
                 Filter::Uid(u) => p.uids.push(u.clone()),
+                Filter::UserTouched(n) => p.touched_users.push(n.clone()),
+                Filter::UidTouched(u) => p.touched_uids.push(u.clone()),
+                Filter::Changed { since, until } => p.changed.push((*since, *until)),
                 Filter::If(e) => p.ifs.push(e.clone()),
                 Filter::Recurse { kind, input, role, positions, count } => p.recurse.push((*kind, input.clone(), role.clone(), positions.clone(), *count)),
                 Filter::RecurseOp(op) => p.recurse_ops.push(*op),
@@ -334,7 +343,8 @@ impl<'s, W: Write> Engine<'s, W> {
             if types.node && !types.way && !types.relation && !types.area && !types.derived {
                 let inp = self.get(set);
                 let mut r = self.pivot(&inp)?;
-                r.ways = super::set::merge(&r.ways, &inp.ways);
+                let current: Vec<Way> = inp.ways.iter().filter(|w| w.expires == NOW).cloned().collect();
+                r.ways = super::set::merge(&r.ways, &current);
                 return Ok(r);
             }
         }
@@ -570,6 +580,11 @@ impl<'s, W: Write> Engine<'s, W> {
         // elements of that set: the elements `b` refers to are not fetched.
         let inputs: Vec<std::rc::Rc<Set>> = plan.inputs.iter().map(|name| self.get(name)).collect();
         let mut cands: Option<rustc_hash::FxHashSet<Id>> = None;
+        for (since, until) in &plan.changed {
+            let (since, until) = self.changed_span(*since, *until);
+            let ids = self.f.changed_ids(T::KIND, since, until)?;
+            sources.push(self.f.by_ids::<T>(&ids)?);
+        }
         for (kind, input, role, positions, count) in &plan.recurse {
             let inp = self.get(input);
             if let Some(base) = inputs
@@ -598,15 +613,36 @@ impl<'s, W: Write> Engine<'s, W> {
             let mut v = std::mem::take(T::from_set_mut(&mut r));
             if T::KIND == Kind::Way {
                 // `way(pivot)` passes all ways of the input set through.
-                let extra = T::from_set(&inp).clone();
-                v.extend(extra);
-                v.sort_by_key(|e| e.id());
-                v.dedup_by_key(|e| e.id());
+                v.extend(T::from_set(&inp).iter().filter(|e| e.expires() == NOW).cloned());
+                v.sort_by_key(|e| e.set_key());
+                v.dedup_by_key(|e| e.set_key());
             }
             sources.push(v);
         }
         if sources.is_empty() && inputs.is_empty() {
             return Ok(None);
+        }
+        if self.f.time() != NOW {
+            let mut inputs: Vec<Vec<T>> = inputs.iter().map(|s| T::from_set(s).clone()).collect();
+            // Elements of set inputs win: they may have another state than what
+            // the other clauses read, which only restrict by id.
+            inputs.sort_by_key(|s| s.len());
+            sources.sort_by_key(|s| s.len());
+            let from_sets = !inputs.is_empty() || !plan.pivots.is_empty();
+            let mut it = inputs.into_iter();
+            let mut acc = it.next().unwrap_or_else(|| sources.remove(0));
+            for s in it {
+                let keys: HashSet<(Id, Stamp)> = s.iter().map(|e| e.set_key()).collect();
+                acc.retain(|e| keys.contains(&e.set_key()));
+            }
+            for s in sources {
+                let ids: HashSet<Id> = s.iter().map(Stored::id).collect();
+                acc.retain(|e| ids.contains(&e.id()));
+            }
+            if from_sets {
+                acc = self.f.states_for_set(acc)?;
+            }
+            return Ok(Some(acc));
         }
         let mut input_vecs: Vec<&Vec<T>> = inputs.iter().map(|s| T::from_set(s)).collect();
         debug_assert!(input_vecs.iter().all(|v| v.is_sorted_by_key(|e| e.id())));
@@ -741,7 +777,8 @@ impl<'s, W: Write> Engine<'s, W> {
                     self.check()?;
                     self.at_tagged::<T>(plan, pairs, &[t])?
                 } else {
-                    if kind != Kind::Relation && !self.negated_tags_exist(kind, plan)? {
+                    let by_user = !plan.users.is_empty() || !plan.uids.is_empty() || !plan.touched_users.is_empty() || !plan.touched_uids.is_empty();
+                    if kind != Kind::Relation && !by_user && !self.negated_tags_exist(kind, plan)? {
                         self.report("runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.");
                     }
                     self.f.all::<T>(|e| plan.tags.iter().all(|t| t.matches(e.tags_of())))?
@@ -970,22 +1007,24 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         // Meta clauses.
         if !plan.newer.is_empty() || !plan.users.is_empty() || !plan.uids.is_empty() {
-            let ids: Vec<Id> = cands.iter().map(|e| e.id()).collect();
-            let metas = self.f.meta(kind, &ids)?;
+            let metas = self.f.metas_of(&cands.iter().collect::<Vec<_>>())?;
             let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
             for names in &plan.users {
                 uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
             }
-            cands.retain(|e| match metas.get(&e.id()) {
+            cands.retain(|e| match metas.get(&e.set_key()) {
                 None => false,
                 Some(m) => plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)),
             });
         }
+        if !plan.touched_users.is_empty() || !plan.touched_uids.is_empty() {
+            cands = self.filter_touched::<T>(cands, plan)?;
+        }
         if !plan.ifs.is_empty() && !ifs_early {
             cands = self.filter_if::<T>(cands, &plan.ifs)?;
         }
-        cands.sort_by_key(|e| e.id());
-        cands.dedup_by_key(|e| e.id());
+        cands.sort_by_key(|e| e.set_key());
+        cands.dedup_by_key(|e| e.set_key());
         // filters above may have dropped most candidates; the set is kept
         cands.shrink_to_fit();
         Ok(cands)
@@ -1091,8 +1130,15 @@ impl<'s, W: Write> Engine<'s, W> {
             };
             drop(members);
             // the relations are decoded once, by the plan below
-            let mut v = self.f.snap.relations_with_members(ElemType::Node, &node_ids)?;
-            v.extend(self.f.snap.relations_with_members(ElemType::Way, &way_ids)?);
+            let mut v = if self.f.time() == NOW {
+                let mut ids = self.f.snap.relations_with_members(crate::store::Index::Current, ElemType::Node, &node_ids)?;
+                ids.extend(self.f.snap.relations_with_members(crate::store::Index::Current, ElemType::Way, &way_ids)?);
+                ids
+            } else {
+                let mut ids: Vec<_> = self.f.rels_with_members(ElemType::Node, &node_ids)?.into_iter().map(|r| r.id).collect();
+                ids.extend(self.f.rels_with_members(ElemType::Way, &way_ids)?.into_iter().map(|r| r.id));
+                ids
+            };
             v.sort_unstable();
             v.dedup();
             ids = Some(match ids {
@@ -1681,7 +1727,10 @@ fn count_reads(stmts: &[Stmt], reads: &mut std::collections::HashMap<String, usi
                         | Filter::Poly(_)
                         | Filter::Newer(_)
                         | Filter::User(_)
-                        | Filter::Uid(_) => {}
+                        | Filter::Uid(_)
+                        | Filter::UidTouched(_)
+                        | Filter::UserTouched(_)
+                        | Filter::Changed { .. } => {}
                     }
                 }
             }
@@ -1721,7 +1770,18 @@ fn count_reads(stmts: &[Stmt], reads: &mut std::collections::HashMap<String, usi
                 read(input, reads);
                 entries(es, reads);
             }
-            StmtKind::Unsupported(_) => {}
+            StmtKind::Retro { date, body } => {
+                expr(date, reads);
+                count_reads(body, reads);
+            }
+            StmtKind::Compare { input, delta, body } => {
+                read(input, reads);
+                if let Some(delta) = delta {
+                    expr(delta, reads);
+                }
+                count_reads(body, reads);
+            }
+            StmtKind::Timeline { .. } | StmtKind::Unsupported(_) => {}
         }
     }
 }
@@ -5397,7 +5457,7 @@ mod rv_tests {
                             None => missing = true,
                         }
                     }
-                    let w = Way { id: k as Id, nodes, tags: Default::default(), bbox, idx: 0, missing };
+                    let w = Way { expires: crate::model::NOW, id: k as Id, nodes, tags: Default::default(), bbox, idx: 0, missing };
                     let geom = EGeom::Line(w.nodes.iter().map(|id| pos.get(id).copied()).collect());
                     plain.add(&geom);
                     if bbox.is_empty() {

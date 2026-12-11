@@ -373,7 +373,7 @@ mod rv_tests {
     /// sets far larger and far smaller than the ids and of the same size.
     #[test]
     fn split_known_matches_lookups() {
-        let node = |id: Id| Node { id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Default::default() };
+        let node = |id: Id| Node { expires: crate::model::NOW, id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Default::default() };
         let mut x = 0x2545_F491_4F6C_DD1Du64;
         let mut rnd = |n: u64| {
             x ^= x << 13;

@@ -6,6 +6,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use clap::{Parser, Subcommand};
 use overpass::import::{ImportOptions, ImportReport, import_file_with, set_base_timestamp};
 use overpass::exec::{RunError, RunOptions};
+use overpass::say;
 use overpass::store::Db;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -43,6 +44,19 @@ enum Cmd {
         /// Directory for temporary files (default: inside the database directory).
         #[arg(long)]
         tmp: Option<PathBuf>,
+        /// Keep the history of elements from now on (attic data): needed for
+        /// [date:], [diff:], [adiff:], retro, timeline and changed.
+        #[arg(long)]
+        attic: bool,
+        /// The file holds several versions of elements (.osh and .osh.pbf
+        /// files count as such anyway). Implies --attic.
+        #[arg(long)]
+        history: bool,
+        /// History file: keep the history from this date on (YYYY-MM-DD or
+        /// YYYY-MM-DDTHH:MM:SSZ). Of earlier versions, only the one in effect
+        /// then is kept. The C++ Overpass instances start at 2012-09-12.
+        #[arg(long, env = "OVERPASS_HISTORY_SINCE")]
+        since: Option<String>,
     },
     /// Apply OsmChange files in one transaction.
     Update {
@@ -142,29 +156,33 @@ fn main() -> Result<()> {
         overpass::exec::set_threads(n);
     }
     match cli.cmd {
-        Cmd::Import { files, timestamp, meta, memory, tmp } => {
+        Cmd::Import { files, timestamp, meta, memory, tmp, attic, history, since } => {
+            let since = match since.as_deref().filter(|s| !s.is_empty()) {
+                Some(s) => Some(overpass::model::parse_timestamp(s).ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?),
+                None => None,
+            };
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
             let start = Instant::now();
             let mut report = ImportReport::default();
-            let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes" };
+            let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
             for f in &files {
                 import_file_with(&db, f, &opts, &mut report)?;
             }
             set_base_timestamp(&db, timestamp.as_deref(), &report)?;
-            eprintln!("applied {} elements in {:.2?}", report.elements, start.elapsed());
+            say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
             // Chunks rewritten by later batches leave free pages behind.
             let (used, size) = db.usage()?;
-            if size - used > (used / 8).max(16 << 20) {
+            if size - used > (used / 8).max(16 << 20) && !db.used_by_others()? {
                 db.compact(&cli.db)?;
-                eprintln!("compacted {} MB to {} MB", size >> 20, used >> 20);
+                say!("compacted {} MB to {} MB", size >> 20, used >> 20);
             }
         }
         Cmd::Compact => {
             let db = Db::open(&cli.db)?;
             let (used, size) = db.usage()?;
             db.compact(&cli.db)?;
-            eprintln!("compacted {} MB to {} MB", size >> 20, used >> 20);
+            say!("compacted {} MB to {} MB", size >> 20, used >> 20);
         }
         Cmd::Update { files, timestamp } => {
             let db = Db::open(&cli.db)?;
@@ -172,7 +190,7 @@ fn main() -> Result<()> {
             let start = Instant::now();
             let mut report = ImportReport::default();
             overpass::import::update_files(&db, &files, timestamp.as_deref(), &mut report)?;
-            eprintln!("applied {} elements in {:.2?}", report.elements, start.elapsed());
+            say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
         }
         Cmd::Replicate { url, sequence, once, interval, batch, timeout } => {
             let db = Db::open(&cli.db)?;
@@ -183,7 +201,7 @@ fn main() -> Result<()> {
         Cmd::Info => {
             let db = Db::open_read(&cli.db, 8)?;
             let snap = db.snapshot()?;
-            for k in ["format", "osm_base", "area_base", "meta", "replication_url", "replication_sequence", "replication_timestamp"] {
+            for k in ["format", "osm_base", "area_base", "meta", "attic", "replication_url", "replication_sequence", "replication_timestamp"] {
                 if let Some(v) = snap.info(k)? {
                     println!("{k}: {v}");
                 }
@@ -216,9 +234,9 @@ fn main() -> Result<()> {
             let tmp = cli.db.join("areas-tmp");
             let r = overpass::update::areas::make_areas_with(&db, &tmp, memory << 20)?;
             for m in r.remarks.iter().filter(|_| !quiet) {
-                eprintln!("runtime remark: {m}");
+                say!("runtime remark: {m}");
             }
-            eprintln!("built {} of {} candidate areas in {:.2?} ({} kept from the last build)", r.created, r.candidates, start.elapsed(), r.kept);
+            say!("built {} of {} candidate areas in {:.2?} ({} kept from the last build)", r.created, r.candidates, start.elapsed(), r.kept);
         }
         Cmd::Serve { listen, max_concurrent, max_timeout, max_maxsize, max_space, max_query_size, spool_max } => {
             let mut cfg = overpass::server::ServerConfig { max_timeout: Some(max_timeout), max_maxsize: Some(max_maxsize), max_space, max_query_len: max_query_size, spool_max, ..Default::default() };

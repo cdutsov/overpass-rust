@@ -574,10 +574,10 @@ impl TagFilter {
         match self {
             TagFilter::HasKey(k) => get(tags, k).is_some(),
             TagFilter::NotKey(k) => get(tags, k).is_none(),
-            TagFilter::Eq(k, v) => get(tags, k) == Some(v.as_str()),
-            TagFilter::Ne(k, v) => get(tags, k) != Some(v.as_str()),
+            TagFilter::Eq(k, v) => tags.values(k).any(|x| x == v),
+            TagFilter::Ne(k, v) => !tags.values(k).any(|x| x == v),
             TagFilter::Regex { key, re, neg, .. } => {
-                let m = get(tags, key).is_some_and(|v| re.is_match(v));
+                let m = tags.values(key).any(|v| re.is_match(v));
                 m != *neg
             }
             TagFilter::KeyRegex { key, value, .. } => tags.iter().any(|(k, v)| key.is_match(k) && value.is_match(v)),

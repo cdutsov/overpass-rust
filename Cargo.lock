@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "overpass"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -837,6 +837,7 @@ dependencies = [
  "form_urlencoded",
  "futures-core",
  "heed",
+ "libc",
  "lz4_flex",
  "memmap2 0.9.12",
  "mimalloc",

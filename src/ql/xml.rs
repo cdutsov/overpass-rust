@@ -242,7 +242,15 @@ fn settings(s: &El) -> Result<String> {
                 "csv" => out.push_str(&format!("[out:csv({})]", s.attr("output-config").unwrap_or("::id"))),
                 other => return s.err(format!("Unknown output format: {other}")),
             },
-            "output-config" | "name" | "augmented" => {}
+            "output-config" | "name" => {}
+            "augmented" => {
+                if v != "deletions" && !v.is_empty() {
+                    return s.err("The only allowed values for \"augmented\" are an empty value or \"deletions\".");
+                }
+                if s.attr("from").is_none_or(str::is_empty) {
+                    return s.err("The attribute \"augmented\" can only be set if the attribute \"from\" is set.");
+                }
+            }
             "timeout" => out.push_str(&format!("[timeout:{}]", inum(v))),
             "element-limit" => out.push_str(&format!("[maxsize:{}]", inum(v))),
             "bbox" => {
@@ -491,11 +499,14 @@ fn criterion(c: &El) -> Result<String> {
             None => format!("(area.{})", c.set("from")),
         },
         "newer" => format!("(newer:{})", lit(c.attr("than").unwrap_or(""))),
-        "user" => match (c.attr("name"), c.attr("uid")) {
-            (Some(n), _) => format!("(user:{})", lit(n)),
-            (None, Some(u)) => format!("(uid:{})", inum(u)),
-            _ => return c.err("Element \"user\" needs \"name\" or \"uid\"."),
-        },
+        "user" => {
+            let touched = if c.attr("criterion") == Some("touched") { "_touched" } else { "" };
+            match (c.attr("name"), c.attr("uid")) {
+                (Some(n), _) => format!("(user{touched}:{})", lit(n)),
+                (None, Some(u)) => format!("(uid{touched}:{})", inum(u)),
+                _ => return c.err("Element \"user\" needs \"name\" or \"uid\"."),
+            }
+        }
         "pivot" => format!("(pivot.{})", c.set("from")),
         "recurse" => {
             let (_, word) = recurse_kind(c, c.attr("type").unwrap_or(""))?;

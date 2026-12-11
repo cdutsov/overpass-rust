@@ -1,6 +1,6 @@
 [package]
 name = "overpass"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 rust-version = "1.86"
 description = "Rust reimplementation of the Overpass API (OpenStreetMap query server)"
@@ -19,6 +19,7 @@ flate2 = "1"
 form_urlencoded = "1"
 futures-core = "0.3"
 heed = { version = "0.21", features = ["read-txn-no-tls"] }
+libc = "0.2"
 lz4_flex = "0.11"
 memmap2 = "0.9"
 osmpbf = "0.3"

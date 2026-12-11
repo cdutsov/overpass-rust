@@ -1,13 +1,14 @@
 //! Applying element changes (import and OSC diffs) to the store.
 
 pub mod areas;
+pub mod attic;
 pub mod check;
 pub mod osm_xml;
 pub mod pbf;
 
 use crate::geo::{Cell, Pt, Rect, anchor_cell, level_ranges, MAX_LEVEL};
 use crate::model::*;
-use crate::store::codec::{self, MetaRec, Pick};
+use crate::store::codec::{self, AtticBody, AtticRec, MetaRec, Pick};
 use crate::store::{ChunkKey, Kind, Table, WriteTxn, chunk_key};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -51,13 +52,42 @@ pub trait Stored: Chunked + crate::exec::fetch::MemSize {
     fn id(&self) -> Id;
     fn cell(&self) -> Cell;
     fn tags(&self) -> &Tags;
-    /// `decode` of the elements that pass `test`; the others need not be
-    /// decoded whole (see `codec::TagTest`).
     fn decode_where(value: &[u8], pick: Pick, test: codec::TagTest) -> Result<Vec<Self>>;
+    /// When this state ended; `NOW` for current data.
+    fn expires(&self) -> Stamp {
+        NOW
+    }
+    fn set_expires(&mut self, _at: Stamp) {}
+    fn set_tags(&mut self, _tags: Tags) {}
+    /// Position in a set: states of one element differ in `expires`.
+    fn set_key(&self) -> (Id, Stamp) {
+        (self.id(), self.expires())
+    }
+    /// Whether this element type has attic records.
+    fn has_history() -> bool {
+        false
+    }
+    /// The states at time `at` among the attic records of a chunk.
+    fn attic_states(_value: &[u8], _pick: Pick, _at: Stamp, _with_tags: bool) -> Result<Vec<(Self, Meta)>> {
+        Ok(Vec::new())
+    }
+    /// The meta data of all states and deletions in the attic records of a chunk.
+    fn attic_metas(_value: &[u8], _pick: Pick) -> Result<Vec<(Id, Meta)>> {
+        Ok(Vec::new())
+    }
+}
+
+/// `Stored::attic_states` of a type with history.
+fn states_at<T: Stored + AtticBody>(value: &[u8], pick: Pick, at: Stamp, with_tags: bool) -> Result<Vec<(T, Meta)>> {
+    let mut out = codec::decode_attic_at::<T>(value, pick, at, with_tags)?;
+    for (e, expires, _) in &mut out {
+        e.set_expires(*expires);
+    }
+    Ok(out.into_iter().map(|(e, _, m)| (e, m)).collect())
 }
 
 macro_rules! stored {
-    ($t:ty, $kind:expr, $enc:expr, $dec:expr, $dec_where:expr) => {
+    ($t:ty, $kind:expr, $enc:expr, $dec:expr, $dec_where:expr, $($expires:tt)*) => {
         impl Chunked for $t {
             fn key(&self) -> (Cell, Id) {
                 (<$t>::cell(self), self.id)
@@ -80,6 +110,7 @@ macro_rules! stored {
             fn tags(&self) -> &Tags {
                 &self.tags
             }
+            $($expires)*
             fn decode_where(value: &[u8], pick: Pick, test: codec::TagTest) -> Result<Vec<Self>> {
                 $dec_where(value, pick, test)
             }
@@ -87,10 +118,33 @@ macro_rules! stored {
     };
 }
 
-stored!(Node, Kind::Node, codec::encode_nodes, |v, p| codec::decode_nodes(v, p, true), codec::decode_nodes_where);
-stored!(Way, Kind::Way, codec::encode_ways, |v, p| codec::decode_ways(v, p, true), codec::decode_ways_where);
-stored!(Relation, Kind::Relation, codec::encode_relations, |v, p| codec::decode_relations(v, p, true), codec::decode_relations_where);
-stored!(Area, Kind::Area, codec::encode_areas, codec::decode_areas, codec::decode_areas_where);
+macro_rules! with_history {
+    () => {
+        fn expires(&self) -> Stamp {
+            self.expires
+        }
+        fn set_expires(&mut self, at: Stamp) {
+            self.expires = at;
+        }
+        fn set_tags(&mut self, tags: Tags) {
+            self.tags = tags;
+        }
+        fn has_history() -> bool {
+            true
+        }
+        fn attic_states(value: &[u8], pick: Pick, at: Stamp, with_tags: bool) -> Result<Vec<(Self, Meta)>> {
+            states_at(value, pick, at, with_tags)
+        }
+        fn attic_metas(value: &[u8], pick: Pick) -> Result<Vec<(Id, Meta)>> {
+            codec::decode_attic_metas::<Self>(value, pick)
+        }
+    };
+}
+
+stored!(Node, Kind::Node, codec::encode_nodes, |v, p| codec::decode_nodes(v, p, true), codec::decode_nodes_where, with_history!(););
+stored!(Way, Kind::Way, codec::encode_ways, |v, p| codec::decode_ways(v, p, true), codec::decode_ways_where, with_history!(););
+stored!(Relation, Kind::Relation, codec::encode_relations, |v, p| codec::decode_relations(v, p, true), codec::decode_relations_where, with_history!(););
+stored!(Area, Kind::Area, codec::encode_areas, codec::decode_areas, codec::decode_areas_where,);
 
 impl Chunked for MetaRec {
     fn key(&self) -> (Cell, Id) {
@@ -101,6 +155,18 @@ impl Chunked for MetaRec {
     }
     fn decode(value: &[u8], pick: Pick) -> Result<Vec<Self>> {
         codec::decode_meta(value, pick)
+    }
+}
+
+impl<T: AtticBody + Send + Sync> Chunked for AtticRec<T> {
+    fn key(&self) -> (Cell, Id) {
+        (self.cell, self.id)
+    }
+    fn encode(items: &[&Self]) -> Vec<u8> {
+        codec::encode_attic(items)
+    }
+    fn decode(value: &[u8], pick: Pick) -> Result<Vec<Self>> {
+        codec::decode_attic(value, pick)
     }
 }
 
@@ -151,6 +217,21 @@ impl<T: Chunked> ChunkEditor<T> {
         Ok(self.chunks[&lk].items.get(&(cell, id)).cloned())
     }
 
+    /// The record at a position, without a copy.
+    pub fn peek(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<&T>> {
+        let lk = self.locate(txn, (cell, id))?;
+        Ok(self.chunks[&lk].items.get(&(cell, id)))
+    }
+
+    /// Edit the record at (cell, id) in place, creating it with `new` first.
+    pub fn edit(&mut self, txn: &WriteTxn, cell: Cell, id: Id, new: impl FnOnce() -> T, f: impl FnOnce(&mut T)) -> Result<()> {
+        let lk = self.locate(txn, (cell, id))?;
+        let l = self.chunks.get_mut(&lk).unwrap();
+        f(l.items.entry((cell, id)).or_insert_with(new));
+        l.dirty = true;
+        Ok(())
+    }
+
     pub fn remove(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<T>> {
         let lk = self.locate(txn, (cell, id))?;
         let l = self.chunks.get_mut(&lk).unwrap();
@@ -169,27 +250,47 @@ impl<T: Chunked> ChunkEditor<T> {
     }
 
     pub fn flush(&mut self, txn: &mut WriteTxn) -> Result<()> {
+        let mut groups: Vec<Vec<Loaded<T>>> = Vec::new();
         let mut group: Vec<Loaded<T>> = Vec::new();
         for (_, l) in std::mem::take(&mut self.chunks) {
             let adjacent = group.last().is_some_and(|g| g.next.is_some() && g.next == l.stored);
             if !l.dirty || !adjacent {
-                self.write_group(txn, std::mem::take(&mut group))?;
+                groups.push(std::mem::take(&mut group));
             }
             if l.dirty {
                 group.push(l);
             }
         }
-        self.write_group(txn, group)
+        groups.push(group);
+        groups.retain(|g| !g.is_empty());
+        // Encoding is independent per group and takes most of the time of a
+        // flush; only the writes need the transaction.
+        let packed: Vec<Packed> = if groups.len() >= PAR_GROUPS {
+            use rayon::prelude::*;
+            groups.into_par_iter().map(Self::encode_group).collect()
+        } else {
+            groups.into_iter().map(Self::encode_group).collect()
+        };
+        for p in packed {
+            for (key, v) in &p.chunks {
+                txn.put_chunk(self.table, key, v)?;
+            }
+            for k in p.stored {
+                if !p.chunks.iter().any(|(w, _)| *w == k) {
+                    txn.delete_chunk(self.table, &k)?;
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// Write adjacent dirty chunks as chunks packed close to `CHUNK_MAX`.
-    fn write_group(&self, txn: &mut WriteTxn, group: Vec<Loaded<T>>) -> Result<()> {
-        let Some(first) = group.first() else { return Ok(()) };
-        let first = first.stored;
+    /// Adjacent dirty chunks as chunks packed close to `CHUNK_MAX`.
+    fn encode_group(group: Vec<Loaded<T>>) -> Packed {
+        let first = group[0].stored;
         let stored: Vec<ChunkKey> = group.iter().filter_map(|l| l.stored).collect();
         let items: Vec<T> = group.into_iter().flat_map(|l| l.items.into_values()).collect();
         let refs: Vec<&T> = items.iter().collect();
-        let mut written = Vec::new();
+        let mut chunks = Vec::new();
         for (i, (r, v)) in codec::pack(refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
             let key = match (first, i) {
                 (Some(k), 0) => k,
@@ -198,16 +299,19 @@ impl<T: Chunked> ChunkEditor<T> {
                     chunk_key(c, id)
                 }
             };
-            txn.put_chunk(self.table, &key, &v)?;
-            written.push(key);
+            chunks.push((key, v));
         }
-        for k in stored {
-            if !written.contains(&k) {
-                txn.delete_chunk(self.table, &k)?;
-            }
-        }
-        Ok(())
+        Packed { stored, chunks }
     }
+}
+
+/// Groups of dirty chunks below this count are encoded on the calling thread.
+const PAR_GROUPS: usize = 8;
+
+/// The encoded chunks of a group of dirty chunks, and what they replace.
+struct Packed {
+    stored: Vec<ChunkKey>,
+    chunks: Vec<(ChunkKey, Vec<u8>)>,
 }
 
 /// A chunk key for messages: level, cell code and first id.
@@ -238,6 +342,10 @@ impl<T: Stored> ElemEditor<T> {
 
     pub fn get(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<T>> {
         self.data.get(txn, cell, id)
+    }
+
+    pub fn get_meta(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<Meta>> {
+        Ok(self.meta.get(txn, cell, id)?.map(|r| r.meta))
     }
 
     pub fn remove(&mut self, txn: &mut WriteTxn, cell: Cell, id: Id) -> Result<Option<(T, Option<Meta>)>> {
@@ -362,12 +470,29 @@ pub fn check_coordinates(id: Id, lat: f64, lon: f64) -> Result<()> {
     Ok(())
 }
 
+/// Node versions of history files skipped for coordinates outside the WGS84
+/// range: the API accepted them until 2007; later versions are valid.
+pub static SKIPPED_POSITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// In a history file, a node version with invalid coordinates is left out
+/// (counted in SKIPPED_POSITIONS); the version before it stays in effect.
+pub fn skip_history_pos(lat: f64, lon: f64) -> bool {
+    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+        return false;
+    }
+    SKIPPED_POSITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
 pub fn checked_pos(id: Id, lat: f64, lon: f64) -> Result<crate::geo::Pt> {
     check_coordinates(id, lat, lon)?;
     Ok(crate::geo::Pt::from_ll(lat, lon))
 }
 
 pub fn apply(txn: &mut WriteTxn, changes: Vec<Change>) -> Result<Stats> {
+    if txn.has_attic()? {
+        return attic::apply(txn, changes);
+    }
     apply_with(txn, changes, &[])
 }
 
@@ -407,16 +532,28 @@ pub fn apply_with(txn: &mut WriteTxn, changes: Vec<Change>, rederive: &[Id]) -> 
     let nodes = last_wins(nodes);
     let ways = last_wins(ways);
     let rels = last_wins(rels);
-    stats.nodes = nodes.len();
-    stats.ways = ways.len();
-    stats.relations = rels.len();
+    let nodes_done = apply_nodes(txn, nodes, &mut stats, ElemEditor::new())?;
+    let mut touched_ways = ways_to_touch(txn, &nodes_done)?;
+    touched_ways.extend(rederive);
+    let changed_way_ids = apply_ways(txn, ways, touched_ways, &mut stats, ElemEditor::new())?;
+    let touched_rels = rels_to_touch(txn, &nodes_done, &changed_way_ids)?;
+    apply_rels(txn, rels, touched_rels, &mut stats, ElemEditor::new())?;
+    Ok(stats)
+}
 
-    // --- Nodes
+/// Nodes that moved, disappeared or appeared in a batch.
+struct NodesDone {
+    /// Old positions of moved or deleted nodes.
+    moved: Vec<(Id, Pt)>,
+    created: Vec<Id>,
+}
+
+fn apply_nodes(txn: &mut WriteTxn, nodes: Vec<Change>, stats: &mut Stats, mut node_ed: ElemEditor<Node>) -> Result<NodesDone> {
+    stats.nodes = nodes.len();
     let node_ids: Vec<Id> = nodes.iter().map(|c| c.elem.id()).collect();
     let old_cells = txn.cells_of(Kind::Node, &node_ids)?;
     let mut moved: Vec<(Id, Pt)> = Vec::new(); // old positions of moved or deleted nodes
     let mut created: Vec<Id> = Vec::new();
-    let mut node_ed: ElemEditor<Node> = ElemEditor::new();
     for c in nodes {
         let Elem::Node(n) = c.elem else { unreachable!() };
         let mut old_pos = None;
@@ -436,14 +573,17 @@ pub fn apply_with(txn: &mut WriteTxn, changes: Vec<Change>, rederive: &[Id]) -> 
         }
     }
     node_ed.flush(txn)?;
+    Ok(NodesDone { moved, created })
+}
 
-    // --- Ways: explicit changes plus ways using moved nodes.
-    let mut way_changes: BTreeMap<Id, Change> = ways.into_iter().map(|c| (c.elem.id(), c)).collect();
+/// Ways whose geometry changes with the nodes of a batch.
+fn ways_to_touch(txn: &WriteTxn, done: &NodesDone) -> Result<BTreeSet<Id>> {
+    let NodesDone { moved, created } = done;
     let mut touched_ways: BTreeSet<Id> = BTreeSet::new();
     if !moved.is_empty() {
         let moved_ids: HashSet<Id> = moved.iter().map(|(id, _)| *id).collect();
         let mut ranges = Vec::new();
-        for (_, p) in &moved {
+        for (_, p) in moved {
             for level in 0..=MAX_LEVEL {
                 ranges.extend(level_ranges(level, &Rect::point(*p), true));
             }
@@ -458,15 +598,21 @@ pub fn apply_with(txn: &mut WriteTxn, changes: Vec<Change>, rederive: &[Id]) -> 
         }
     }
     // Ways that waited for a node created now.
-    for id in &created {
+    for id in created {
         touched_ways.extend(txn.pending_ways(*id)?);
     }
-    touched_ways.extend(rederive);
+    Ok(touched_ways)
+}
+
+/// Apply explicit way changes and rebuild the `touched` ways. Returns the
+/// ways that changed.
+fn apply_ways(txn: &mut WriteTxn, ways: Vec<Change>, mut touched_ways: BTreeSet<Id>, stats: &mut Stats, mut way_ed: ElemEditor<Way>) -> Result<Vec<Id>> {
+    stats.ways = ways.len();
+    let mut way_changes: BTreeMap<Id, Change> = ways.into_iter().map(|c| (c.elem.id(), c)).collect();
     touched_ways.retain(|id| !way_changes.contains_key(id));
     stats.cascaded_ways = touched_ways.len();
     let all_way_ids: Vec<Id> = way_changes.keys().copied().chain(touched_ways.iter().copied()).collect();
     let old_way_cells = txn.cells_of(Kind::Way, &all_way_ids)?;
-    let mut way_ed: ElemEditor<Way> = ElemEditor::new();
     // Remove old versions, gather the new state.
     let mut new_ways: Vec<(Way, Option<Meta>)> = Vec::new();
     let mut changed_way_ids: Vec<Id> = Vec::new();
@@ -510,21 +656,29 @@ pub fn apply_with(txn: &mut WriteTxn, changes: Vec<Change>, rederive: &[Id]) -> 
         way_ed.insert(txn, w, m)?;
     }
     way_ed.flush(txn)?;
+    Ok(changed_way_ids)
+}
 
-    // --- Relations: explicit changes plus relations with changed members.
-    let mut rel_changes: BTreeMap<Id, Change> = rels.into_iter().map(|c| (c.elem.id(), c)).collect();
+/// Relations whose geometry changes with the nodes and ways of a batch.
+fn rels_to_touch(txn: &WriteTxn, done: &NodesDone, changed_way_ids: &[Id]) -> Result<BTreeSet<Id>> {
     let mut touched_rels: BTreeSet<Id> = BTreeSet::new();
-    for id in moved.iter().map(|(id, _)| id).chain(&created) {
+    for id in done.moved.iter().map(|(id, _)| id).chain(&done.created) {
         touched_rels.extend(txn.relations_with_member(ElemType::Node, *id)?);
     }
-    for id in &changed_way_ids {
+    for id in changed_way_ids {
         touched_rels.extend(txn.relations_with_member(ElemType::Way, *id)?);
     }
+    Ok(touched_rels)
+}
+
+/// Apply explicit relation changes and rebuild the `touched` relations.
+fn apply_rels(txn: &mut WriteTxn, rels: Vec<Change>, mut touched_rels: BTreeSet<Id>, stats: &mut Stats, mut rel_ed: ElemEditor<Relation>) -> Result<()> {
+    stats.relations = rels.len();
+    let mut rel_changes: BTreeMap<Id, Change> = rels.into_iter().map(|c| (c.elem.id(), c)).collect();
     touched_rels.retain(|id| !rel_changes.contains_key(id));
     stats.cascaded_relations = touched_rels.len();
     let all_rel_ids: Vec<Id> = rel_changes.keys().copied().chain(touched_rels.iter().copied()).collect();
     let old_rel_cells = txn.cells_of(Kind::Relation, &all_rel_ids)?;
-    let mut rel_ed: ElemEditor<Relation> = ElemEditor::new();
     let mut new_rels: Vec<(Relation, Option<Meta>)> = Vec::new();
     for id in &all_rel_ids {
         let old = match old_rel_cells.get(id) {
@@ -571,7 +725,7 @@ pub fn apply_with(txn: &mut WriteTxn, changes: Vec<Change>, rederive: &[Id]) -> 
         rel_ed.insert(txn, r, m)?;
     }
     rel_ed.flush(txn)?;
-    Ok(stats)
+    Ok(())
 }
 
 use std::collections::BTreeSet;

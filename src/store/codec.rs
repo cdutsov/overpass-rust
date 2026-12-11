@@ -14,7 +14,7 @@
 
 use crate::geo::{Cell, CodeRange, Pt, Rect, cell_in_ranges, morton, unmorton};
 use crate::model::*;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 
@@ -203,7 +203,7 @@ impl<'a> Reader<'a> {
     }
     /// Element count with a sanity bound: every element takes at least one
     /// byte, so a corrupt count cannot cause a huge allocation.
-    fn count(&mut self) -> Result<usize> {
+    pub fn count(&mut self) -> Result<usize> {
         let n = self.varint()? as usize;
         if n > self.remaining().saturating_mul(8) + 64 {
             bail!("corrupt block: count {n}");
@@ -252,6 +252,14 @@ pub enum Pick<'a> {
 }
 
 impl Pick<'_> {
+    fn test(&self, cell: Cell, id: Id) -> bool {
+        match self {
+            Pick::All => true,
+            Pick::Ids(ids) => ids.binary_search(&id).is_ok(),
+            Pick::Cells(ranges) => cell_in_ranges(cell, ranges),
+        }
+    }
+
     /// At most this many of the `n` elements of a chunk are picked, as far
     /// as the pick tells without its tests (`Cells`: all of them).
     fn bound(&self, n: usize) -> usize {
@@ -692,7 +700,7 @@ pub fn decode_nodes(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Nod
         let c = &coords[4 * i..4 * i + 4];
         let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
         let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
-        out.push(Node { id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags: Tags::new() });
+        out.push(Node { id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags: Tags::new(), expires: NOW });
     }
     if with_tags {
         read_tags(&mut r, head.len(), &picked, |k, t| out[k].tags = t)?;
@@ -784,7 +792,7 @@ pub fn decode_nodes_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
             let c = &coords[4 * i..4 * i + 4];
             let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
             let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
-            Node { id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags }
+            Node { expires: crate::model::NOW, id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags }
         })
         .collect())
 }
@@ -865,7 +873,7 @@ pub fn decode_ways(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Way>
                 pn = pn.wrapping_add(r.zigzag()?);
                 nodes.push(pn as u64);
             }
-            out.push(Way { id, nodes, tags: Tags::new(), bbox, idx: pidx as u32, missing });
+            out.push(Way { id, nodes, tags: Tags::new(), bbox, idx: pidx as u32, missing, expires: NOW });
             picked.push(i);
         } else {
             for _ in 0..nn {
@@ -906,7 +914,7 @@ pub fn decode_ways_using(value: &[u8], pick: Pick, boxed: impl Fn(&Rect) -> bool
                 nodes.push(pn as u64);
             }
             if keep(&nodes) {
-                out.push(Way { id, nodes: nodes.clone(), tags: Tags::new(), bbox, idx: pidx as u32, missing });
+                out.push(Way { expires: crate::model::NOW, id, nodes: nodes.clone(), tags: Tags::new(), bbox, idx: pidx as u32, missing });
                 picked.push(i);
             }
         } else {
@@ -967,7 +975,7 @@ pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<
                     pn = pn.wrapping_add(r.zigzag()?);
                     nodes.push(pn as u64);
                 }
-                out.push(Way { id, nodes, tags, bbox, idx: pidx as u32, missing });
+                out.push(Way { expires: crate::model::NOW, id, nodes, tags, bbox, idx: pidx as u32, missing });
             }
             None => {
                 for _ in 0..nn {
@@ -1051,7 +1059,7 @@ pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec
             }
         }
         if want {
-            out.push(Relation { id, members, tags: Tags::new(), bbox, idx: pidx as u32, spatial });
+            out.push(Relation { id, members, tags: Tags::new(), bbox, idx: pidx as u32, spatial, expires: NOW });
             picked.push(i);
         }
     }
@@ -1125,7 +1133,7 @@ pub fn decode_relations_where(value: &[u8], pick: Pick, test: TagTest) -> Result
             }
         }
         if let Some((_, tags)) = want {
-            out.push(Relation { id, members, tags, bbox, idx: pidx as u32, spatial });
+            out.push(Relation { expires: crate::model::NOW, id, members, tags, bbox, idx: pidx as u32, spatial });
         }
     }
     Ok(out)
@@ -1376,6 +1384,646 @@ pub fn decode_meta(value: &[u8], pick: Pick) -> Result<Vec<MetaRec>> {
     delta_column(&mut r, n, &at, |k, v| out[k].meta.timestamp = v)?;
     delta_column(&mut r, n, &at, |k, v| out[k].meta.changeset = v as u64)?;
     delta_column(&mut r, n, &at, |k, v| out[k].meta.uid = v as u32)?;
+    Ok(out)
+}
+
+/// Id and timestamp of the picked elements of a meta chunk: the two columns
+/// after it are not read.
+pub fn decode_meta_times(value: &[u8], pick: Pick) -> Result<Vec<(Id, i64)>> {
+    let data = payload(value)?;
+    let mut r = Reader::new(&data);
+    let head = read_head(&mut r)?;
+    for _ in 0..head.len() {
+        r.varint()?;
+    }
+    let mut out = Vec::with_capacity(head.len());
+    let mut p = 0i64;
+    for &(cell, id) in &head {
+        p = p.wrapping_add(r.zigzag()?);
+        if pick.test(cell, id) {
+            out.push((id, p));
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Attic records: the past states of an element in one cell. A chunk holds the
+// head, per record the state count, the byte length and the states, and
+// last the tags of all states.
+//
+// A state is coded against the state before it in the record: its start
+// against the end of that one, meta data and tags as "the same" where they
+// are (states that a node or member change splits off a version), the
+// timestamp as the start of the state where it is, positions and boxes as
+// differences, a node or member list as the same, as a change of the list
+// before (the items kept at its start and end, and the new middle), or in
+// full.
+
+/// A past state of an element, valid from `from` until before `expires`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtticState<T> {
+    pub from: Stamp,
+    pub expires: Stamp,
+    pub meta: Meta,
+    /// `None`: not a state but the deletion with this meta data, at time `from`.
+    pub elem: Option<T>,
+    /// Ways: geometry or node list change with the end of this state, so
+    /// that relations using the way get a new state too.
+    pub shape_ended: bool,
+}
+
+/// The attic states of an element in one cell, sorted by `from`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtticRec<T> {
+    pub cell: Cell,
+    pub id: Id,
+    pub states: Vec<AtticState<T>>,
+}
+
+impl<T> AtticRec<T> {
+    /// The state in effect at `at`.
+    pub fn state_at(&self, at: Stamp) -> Option<&AtticState<T>> {
+        self.states.iter().find(|s| s.elem.is_some() && s.from <= at && at < s.expires)
+    }
+}
+
+/// Flags of an attic state.
+const A_ELEM: u64 = 1;
+const A_SHAPE_ENDED: u64 = 2;
+/// Meta data as the state before.
+const A_SAME_META: u64 = 4;
+/// Tags as the state before with an element.
+const A_SAME_TAGS: u64 = 8;
+/// The meta timestamp is the start of the state.
+const A_TIME_AT_START: u64 = 16;
+
+/// Element columns of attic records, tags excepted, each coded against the
+/// element of the state before in the record (`prev`, `cur`).
+pub trait AtticBody: Clone {
+    fn write_body(&self, w: &mut Writer, prev: Option<&Self>);
+    /// Read the columns of the next state into `cur`, which holds the
+    /// element of the state before (or nothing): lists change in place.
+    fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Self>) -> Result<()>;
+    /// Step over a body without building it.
+    fn skip_body(r: &mut Reader) -> Result<()>;
+    fn body_tags(&self) -> &Tags;
+    fn set_body_tags(&mut self, t: Tags);
+}
+
+fn delta(w: &mut Writer, v: u32, prev: u32) {
+    w.zigzag(v as i64 - prev as i64);
+}
+
+fn undelta(r: &mut Reader, prev: u32) -> Result<u32> {
+    let v = prev as i64 + r.zigzag()?;
+    u32::try_from(v).map_err(|_| anyhow::anyhow!("corrupt attic record"))
+}
+
+fn write_rect_delta(w: &mut Writer, b: &Rect, p: &Rect) {
+    for (v, q) in [(b.y0, p.y0), (b.x0, p.x0), (b.y1, p.y1), (b.x1, p.x1)] {
+        delta(w, v, q);
+    }
+}
+
+fn read_rect_delta(r: &mut Reader, p: &Rect) -> Result<Rect> {
+    Ok(Rect { y0: undelta(r, p.y0)?, x0: undelta(r, p.x0)?, y1: undelta(r, p.y1)?, x1: undelta(r, p.x1)? })
+}
+
+/// A node or member list against the list before: 0 the same, 1 a change
+/// (items kept at the start, items kept at the end, the new middle), 2 in
+/// full. `put` writes an item, `get` reads one.
+fn write_list<I: PartialEq>(w: &mut Writer, list: &[I], prev: Option<&[I]>, mut put: impl FnMut(&mut Writer, &I)) {
+    let Some(p) = prev else {
+        w.varint(2);
+        w.varint(list.len() as u64);
+        list.iter().for_each(|i| put(w, i));
+        return;
+    };
+    if p == list {
+        w.varint(0);
+        return;
+    }
+    let start = p.iter().zip(list).take_while(|(a, b)| a == b).count();
+    let end = p[start..].iter().rev().zip(list[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    if start + end == 0 {
+        w.varint(2);
+        w.varint(list.len() as u64);
+        list.iter().for_each(|i| put(w, i));
+        return;
+    }
+    w.varint(1);
+    w.varint(start as u64);
+    w.varint(end as u64);
+    let middle = &list[start..list.len() - end];
+    w.varint(middle.len() as u64);
+    middle.iter().for_each(|i| put(w, i));
+}
+
+fn read_list<'a, I>(r: &mut Reader<'a>, cur: &mut Vec<I>, mut get: impl FnMut(&mut Reader<'a>) -> Result<I>) -> Result<()> {
+    match r.varint()? {
+        0 => {}
+        1 => {
+            let (start, end) = (r.varint()? as usize, r.varint()? as usize);
+            let n = r.count()?;
+            if start + end > cur.len() {
+                bail!("corrupt attic list change");
+            }
+            let mut middle = Vec::with_capacity(n);
+            for _ in 0..n {
+                middle.push(get(r)?);
+            }
+            let stop = cur.len() - end;
+            cur.splice(start..stop, middle);
+        }
+        2 => {
+            let n = r.count()?;
+            cur.clear();
+            cur.reserve(n);
+            for _ in 0..n {
+                cur.push(get(r)?);
+            }
+        }
+        _ => bail!("corrupt attic list"),
+    }
+    Ok(())
+}
+
+fn skip_list(r: &mut Reader, mut skip: impl FnMut(&mut Reader) -> Result<()>) -> Result<()> {
+    let n = match r.varint()? {
+        0 => 0,
+        1 => {
+            r.varint()?;
+            r.varint()?;
+            r.varint()?
+        }
+        2 => r.varint()?,
+        _ => bail!("corrupt attic list"),
+    };
+    for _ in 0..n {
+        skip(r)?;
+    }
+    Ok(())
+}
+
+impl AtticBody for Node {
+    fn write_body(&self, w: &mut Writer, prev: Option<&Self>) {
+        let p = prev.map_or(Pt { y: 0, x: 0 }, |p| p.pos);
+        delta(w, self.pos.y, p.y);
+        delta(w, self.pos.x, p.x);
+    }
+    fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Node>) -> Result<()> {
+        let p = cur.as_ref().map_or(Pt { y: 0, x: 0 }, |c| c.pos);
+        let pos = Pt { y: undelta(r, p.y)?, x: undelta(r, p.x)? };
+        *cur = Some(Node { id, pos, tags: Tags::new(), expires: NOW });
+        Ok(())
+    }
+    fn skip_body(r: &mut Reader) -> Result<()> {
+        r.varint()?;
+        r.varint()?;
+        Ok(())
+    }
+    fn body_tags(&self) -> &Tags {
+        &self.tags
+    }
+    fn set_body_tags(&mut self, t: Tags) {
+        self.tags = t;
+    }
+}
+
+impl AtticBody for Way {
+    fn write_body(&self, w: &mut Writer, prev: Option<&Self>) {
+        write_rect_delta(w, &self.bbox, prev.map_or(&Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, |p| &p.bbox));
+        delta(w, self.idx, prev.map_or(0, |p| p.idx));
+        w.varint(self.missing as u64);
+        let mut last = 0i64;
+        write_list(w, &self.nodes, prev.map(|p| p.nodes.as_slice()), |w, &n| {
+            w.zigzag((n as i64).wrapping_sub(last));
+            last = n as i64;
+        });
+    }
+    fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Way>) -> Result<()> {
+        let w = cur.get_or_insert_with(|| Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, idx: 0, missing: false, expires: NOW });
+        w.bbox = read_rect_delta(r, &w.bbox)?;
+        w.idx = undelta(r, w.idx)?;
+        w.missing = r.varint()? != 0;
+        let mut last = 0i64;
+        read_list(r, &mut w.nodes, |r| {
+            last = last.wrapping_add(r.zigzag()?);
+            Ok(last as u64)
+        })
+    }
+    fn skip_body(r: &mut Reader) -> Result<()> {
+        for _ in 0..6 {
+            r.varint()?;
+        }
+        skip_list(r, |r| r.varint().map(|_| ()))
+    }
+    fn body_tags(&self) -> &Tags {
+        &self.tags
+    }
+    fn set_body_tags(&mut self, t: Tags) {
+        self.tags = t;
+    }
+}
+
+impl AtticBody for Relation {
+    fn write_body(&self, w: &mut Writer, prev: Option<&Self>) {
+        write_rect_delta(w, &self.bbox, prev.map_or(&Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, |p| &p.bbox));
+        delta(w, self.idx, prev.map_or(0, |p| p.idx));
+        w.varint(self.spatial as u64);
+        let mut last = 0i64;
+        write_list(w, &self.members, prev.map(|p| p.members.as_slice()), |w, m| {
+            w.buf.push(m.mtype.code());
+            w.zigzag((m.id as i64).wrapping_sub(last));
+            last = m.id as i64;
+            w.str(&m.role);
+        });
+    }
+    fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Relation>) -> Result<()> {
+        let rel = cur.get_or_insert_with(|| Relation { id, members: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, idx: 0, spatial: false, expires: NOW });
+        rel.bbox = read_rect_delta(r, &rel.bbox)?;
+        rel.idx = undelta(r, rel.idx)?;
+        rel.spatial = r.varint()? != 0;
+        let mut last = 0i64;
+        let mut roles: FxHashMap<&str, std::sync::Arc<str>> = FxHashMap::default();
+        read_list(r, &mut rel.members, |r| {
+            let mtype = ElemType::from_code(r.byte()?);
+            last = last.wrapping_add(r.zigzag()?);
+            let role = r.str_ref()?;
+            let role = roles.entry(role).or_insert_with(|| role.into()).clone();
+            Ok(Member { mtype, id: last as u64, role })
+        })
+    }
+    fn skip_body(r: &mut Reader) -> Result<()> {
+        for _ in 0..6 {
+            r.varint()?;
+        }
+        skip_list(r, |r| {
+            r.byte()?;
+            r.varint()?;
+            r.str_ref()?;
+            Ok(())
+        })
+    }
+    fn body_tags(&self) -> &Tags {
+        &self.tags
+    }
+    fn set_body_tags(&mut self, t: Tags) {
+        self.tags = t;
+    }
+}
+
+/// The states of one record, coded against each other (see above); the
+/// tags go to `tags`, empty for states without own tags.
+fn write_states<'a, T: AtticBody>(b: &mut Writer, states: &'a [AtticState<T>], tags: &mut Vec<&'a Tags>, none: &'a Tags) {
+    let (mut end, mut meta) = (0u64, Meta::default());
+    let mut prev: Option<&T> = None;
+    for (i, s) in states.iter().enumerate() {
+        let same_meta = i > 0 && s.meta == meta;
+        let at_start = !same_meta && crate::model::unix_of(s.from) == Some(s.meta.timestamp);
+        let same_tags = matches!((&s.elem, prev), (Some(e), Some(p)) if e.body_tags() == p.body_tags());
+        let mut flags = s.shape_ended as u64 * A_SHAPE_ENDED | same_meta as u64 * A_SAME_META | at_start as u64 * A_TIME_AT_START;
+        if s.elem.is_some() {
+            flags |= A_ELEM | same_tags as u64 * A_SAME_TAGS;
+        }
+        b.varint(flags);
+        b.zigzag(s.from.wrapping_sub(end) as i64);
+        b.varint(s.expires.wrapping_sub(s.from));
+        if !same_meta {
+            b.zigzag(s.meta.version as i64 - meta.version as i64);
+            if !at_start {
+                b.zigzag(s.meta.timestamp.wrapping_sub(meta.timestamp));
+            }
+            b.zigzag((s.meta.changeset as i64).wrapping_sub(meta.changeset as i64));
+            b.varint(s.meta.uid as u64);
+        }
+        match &s.elem {
+            Some(e) => {
+                e.write_body(b, prev);
+                prev = Some(e);
+                tags.push(if same_tags { none } else { e.body_tags() });
+            }
+            None => tags.push(none),
+        }
+        (end, meta) = (s.expires, s.meta);
+    }
+}
+
+/// Reads the states of one record in order; `next` gives each with its
+/// flags, the element of a state with one being in `cur`.
+struct StateReader<'a, T> {
+    b: Reader<'a>,
+    id: Id,
+    end: Stamp,
+    meta: Meta,
+    cur: Option<T>,
+}
+
+impl<'a, T: AtticBody> StateReader<'a, T> {
+    fn new(body: &'a [u8], id: Id) -> Self {
+        StateReader { b: Reader::new(body), id, end: 0, meta: Meta::default(), cur: None }
+    }
+
+    /// (flags, from, expires, meta) of the next state; with `body`, the
+    /// element goes to `cur`, else it is skipped.
+    fn head(&mut self) -> Result<(u64, Stamp, Stamp, Meta)> {
+        let b = &mut self.b;
+        let flags = b.varint()?;
+        let from = self.end.wrapping_add(b.zigzag()? as u64);
+        let expires = from.wrapping_add(b.varint()?);
+        if flags & A_SAME_META == 0 {
+            let version = (self.meta.version as i64 + b.zigzag()?) as u32;
+            let timestamp = if flags & A_TIME_AT_START != 0 { crate::model::unix_of(from).context("corrupt attic time")? } else { self.meta.timestamp.wrapping_add(b.zigzag()?) };
+            let changeset = (self.meta.changeset as i64).wrapping_add(b.zigzag()?) as u64;
+            self.meta = Meta { version, timestamp, changeset, uid: b.varint()? as u32 };
+        }
+        self.end = expires;
+        Ok((flags, from, expires, self.meta))
+    }
+
+    fn body(&mut self) -> Result<()> {
+        T::step_body(&mut self.b, self.id, &mut self.cur)
+    }
+}
+
+pub fn encode_attic<T: AtticBody>(recs: &[&AtticRec<T>]) -> Vec<u8> {
+    let mut w = Writer::new();
+    let keys: Vec<(Cell, Id)> = recs.iter().map(|r| (r.cell, r.id)).collect();
+    write_head(&mut w, &keys);
+    let none = Tags::new();
+    let mut tags = Vec::new();
+    for r in recs {
+        let mut b = Writer::new();
+        write_states(&mut b, &r.states, &mut tags, &none);
+        w.varint(r.states.len() as u64);
+        w.varint(b.buf.len() as u64);
+        w.buf.extend_from_slice(&b.buf);
+    }
+    write_tags(&mut w, tags.into_iter());
+    w.finish()
+}
+
+pub fn decode_attic<T: AtticBody>(value: &[u8], pick: Pick) -> Result<Vec<AtticRec<T>>> {
+    decode_attic_with(value, pick, true)
+}
+
+/// `decode_attic`, with the tags of the states only if `with_tags`.
+pub fn decode_attic_with<T: AtticBody>(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<AtticRec<T>>> {
+    let data = payload(value)?;
+    let mut r = Reader::new(&data);
+    let head = read_head(&mut r)?;
+    let mut out: Vec<AtticRec<T>> = Vec::new();
+    // States with tags of their own among all states of the chunk, with
+    // their record and state; and states with the tags of the one before.
+    let mut picked = Vec::new();
+    let mut slots = Vec::new();
+    let mut same = Vec::new();
+    let mut total = 0usize;
+    for &(cell, id) in &head {
+        let n = r.count()?;
+        let body = r.bytes_ref()?;
+        if pick.test(cell, id) {
+            let mut sr = StateReader::<T>::new(body, id);
+            let mut states = Vec::with_capacity(n);
+            for i in 0..n {
+                let (flags, from, expires, meta) = sr.head()?;
+                let elem = if flags & A_ELEM != 0 {
+                    sr.body()?;
+                    if flags & A_SAME_TAGS != 0 {
+                        same.push((out.len(), i));
+                    } else {
+                        picked.push(total + i);
+                        slots.push((out.len(), i));
+                    }
+                    sr.cur.clone()
+                } else {
+                    None
+                };
+                states.push(AtticState { from, expires, meta, elem, shape_ended: flags & A_SHAPE_ENDED != 0 });
+            }
+            out.push(AtticRec { cell, id, states });
+        }
+        total += n;
+    }
+    if with_tags {
+        read_tags(&mut r, total, &picked, |k, t| {
+            let (rec, i) = slots[k];
+            if let Some(e) = &mut out[rec].states[i].elem {
+                e.set_body_tags(t);
+            }
+        })?;
+        // In record order, so that a chain of "the same" ends at tags of its own.
+        for (rec, i) in same {
+            let states = &mut out[rec].states;
+            let t = states[..i].iter().rev().find_map(|s| s.elem.as_ref()).map(|e| e.body_tags().clone()).unwrap_or_default();
+            if let Some(e) = &mut states[i].elem {
+                e.set_body_tags(t);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The state in effect at `at` of each picked record, with its `expires`.
+/// Only that state is built; `AtticRec::state_at` on `decode_attic` gives the
+/// same, at the price of every state of every record with its tags.
+pub fn decode_attic_at<T: AtticBody>(value: &[u8], pick: Pick, at: Stamp, with_tags: bool) -> Result<Vec<(T, Stamp, Meta)>> {
+    let data = payload(value)?;
+    let mut r = Reader::new(&data);
+    let head = read_head(&mut r)?;
+    let mut out: Vec<(T, Stamp, Meta)> = Vec::new();
+    let mut picked = Vec::new();
+    let mut total = 0usize;
+    for &(cell, id) in &head {
+        let n = r.count()?;
+        let body = r.bytes_ref()?;
+        if pick.test(cell, id) {
+            let mut sr = StateReader::<T>::new(body, id);
+            // The last state with tags of its own.
+            let mut own = None;
+            for i in 0..n {
+                let (flags, from, expires, meta) = sr.head()?;
+                // States are sorted by `from`: none of the rest can apply.
+                if from > at {
+                    break;
+                }
+                if flags & A_ELEM == 0 {
+                    continue;
+                }
+                sr.body()?;
+                if flags & A_SAME_TAGS == 0 {
+                    own = Some(total + i);
+                }
+                if at < expires {
+                    out.push((sr.cur.take().context("attic state without element")?, expires, meta));
+                    picked.push(own.unwrap_or(total + i));
+                    break;
+                }
+            }
+        }
+        total += n;
+    }
+    if with_tags {
+        // Several results may take the tags of one state; read each once.
+        let mut order: Vec<usize> = (0..picked.len()).collect();
+        order.sort_by_key(|&k| picked[k]);
+        let mut uniq: Vec<usize> = order.iter().map(|&k| picked[k]).collect();
+        uniq.dedup();
+        let mut found: Vec<Tags> = Vec::with_capacity(uniq.len());
+        read_tags(&mut r, total, &uniq, |_, t| found.push(t))?;
+        for (k, res) in out.iter_mut().enumerate() {
+            let j = uniq.binary_search(&picked[k]).map_err(|_| anyhow::anyhow!("attic tags not found"))?;
+            res.0.set_body_tags(found[j].clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The meta data of all states and deletions of the picked records.
+pub fn decode_attic_metas<T: AtticBody>(value: &[u8], pick: Pick) -> Result<Vec<(Id, Meta)>> {
+    let data = payload(value)?;
+    let mut r = Reader::new(&data);
+    let head = read_head(&mut r)?;
+    let mut out = Vec::new();
+    for &(cell, id) in &head {
+        let n = r.count()?;
+        let body = r.bytes_ref()?;
+        if pick.test(cell, id) {
+            let mut sr = StateReader::<T>::new(body, id);
+            for _ in 0..n {
+                let (flags, _, _, meta) = sr.head()?;
+                out.push((id, meta));
+                if flags & A_ELEM != 0 {
+                    T::skip_body(&mut sr.b)?;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Attic id index buckets: (id low bits, cell, latest `expires` in that cell),
+/// sorted; an id has one entry per cell with attic records. The entries are
+/// coded like id buckets, each followed by its time.
+pub fn encode_attic_ids(entries: &[(u16, Cell, Stamp)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    let (mut plo, mut prev) = (0u16, Cell::tile(0));
+    for &(lo, cell, last) in entries {
+        let t = if cell == prev { 0 } else if cell.level == prev.level { 1 } else { 2 };
+        w.varint(((lo - plo) as u64) << 2 | t);
+        if t == 2 {
+            w.buf.push(cell.level);
+        }
+        if t != 0 {
+            w.varint(cell_step(prev.code, cell.code));
+        }
+        w.varint(last);
+        (plo, prev) = (lo, cell);
+    }
+    w.buf
+}
+
+pub fn decode_attic_ids(value: &[u8]) -> Result<Vec<(u16, Cell, Stamp)>> {
+    let mut r = Reader::new(value);
+    let mut out = Vec::new();
+    let (mut plo, mut prev) = (0u64, Cell::tile(0));
+    while !r.at_end() {
+        let h = r.varint()?;
+        plo += h >> 2;
+        match h & 3 {
+            0 => {}
+            1 => prev.code = apply_step(prev.code, r.varint()?)?,
+            2 => {
+                prev.level = r.byte()?;
+                prev.code = apply_step(prev.code, r.varint()?)?;
+            }
+            _ => bail!("corrupt attic id bucket"),
+        }
+        if plo >= 1 << ID_BUCKET_BITS {
+            bail!("corrupt attic id bucket");
+        }
+        out.push((plo as u16, prev, r.varint()?));
+    }
+    Ok(out)
+}
+
+/// A sorted list of ids (changelog entries).
+pub fn encode_ids(ids: &[Id]) -> Vec<u8> {
+    let mut w = Writer::new();
+    let mut p = 0;
+    for &id in ids {
+        w.varint(id - p);
+        p = id;
+    }
+    w.buf
+}
+
+pub fn decode_ids(value: &[u8]) -> Result<Vec<Id>> {
+    let mut r = Reader::new(value);
+    let mut out = Vec::new();
+    let mut p = 0;
+    while !r.at_end() {
+        p += r.varint()?;
+        out.push(p);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Change log buckets: the ids changed at each second of one hour (the key is
+// the packed time of the hour). Per second: the second within the hour
+// (`stamp & CHANGE_SECONDS`) as delta, the id count, the first id as zigzag
+// delta to the first id of the second before, then id deltas.
+
+/// Bits of a packed time below the hour.
+pub const CHANGE_SECONDS: u64 = 0xfff;
+
+pub fn encode_change_bucket(groups: &[(u16, Vec<Id>)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    let (mut ps, mut pfirst) = (0u16, 0u64);
+    for (sec, ids) in groups {
+        w.varint((sec - ps) as u64);
+        ps = *sec;
+        w.varint(ids.len() as u64);
+        let mut prev = 0;
+        for (i, &id) in ids.iter().enumerate() {
+            if i == 0 {
+                w.zigzag(id.wrapping_sub(pfirst) as i64);
+                pfirst = id;
+            } else {
+                w.varint(id - prev);
+            }
+            prev = id;
+        }
+    }
+    w.buf
+}
+
+pub fn decode_change_bucket(value: &[u8]) -> Result<Vec<(u16, Vec<Id>)>> {
+    let mut r = Reader::new(value);
+    let mut out = Vec::new();
+    let (mut sec, mut pfirst) = (0u64, 0u64);
+    while !r.at_end() {
+        sec += r.varint()?;
+        if sec > CHANGE_SECONDS {
+            bail!("corrupt change bucket");
+        }
+        let n = r.count()?;
+        let mut ids = Vec::with_capacity(n);
+        let mut prev = 0u64;
+        for i in 0..n {
+            let id = if i == 0 {
+                pfirst = pfirst.wrapping_add(r.zigzag()? as u64);
+                pfirst
+            } else {
+                prev.wrapping_add(r.varint()?)
+            };
+            ids.push(id);
+            prev = id;
+        }
+        out.push((sec as u16, ids));
+    }
     Ok(out)
 }
 
@@ -1744,7 +2392,7 @@ mod tests {
             .map(|_| {
                 let tile = rnd() % 7;
                 let pos = Pt { y: (1000 + tile as u32) << 16 | (rnd() as u32 & 0xffff), x: (2000 + (tile as u32 * 3) % 5) << 16 | (rnd() as u32 & 0xffff) };
-                Node { id: rnd() % 20_000, pos, tags: if rnd() % 5 == 0 { Tags::from_pairs([("k", "v")]) } else { Tags::new() } }
+                Node { expires: crate::model::NOW, id: rnd() % 20_000, pos, tags: if rnd() % 5 == 0 { Tags::from_pairs([("k", "v")]) } else { Tags::new() } }
             })
             .collect();
         nodes.sort_by_key(|n| n.id);
@@ -1772,7 +2420,7 @@ mod tests {
     #[ignore]
     fn damaged_chunks_do_not_panic() {
         let mut r = Rnd(0x5eed_1234_abcd_ef01);
-        let nodes: Vec<Node> = (0..3000u64).map(|i| Node { id: i * 3 + 1, pos: Pt { y: 0x6000_0000 + r.n(1 << 16) as u32, x: 0x7000_0000 + r.n(1 << 16) as u32 }, tags: some_tags(&mut r) }).collect();
+        let nodes: Vec<Node> = (0..3000u64).map(|i| Node { expires: crate::model::NOW, id: i * 3 + 1, pos: Pt { y: 0x6000_0000 + r.n(1 << 16) as u32, x: 0x7000_0000 + r.n(1 << 16) as u32 }, tags: some_tags(&mut r) }).collect();
         let mut sorted: Vec<&Node> = nodes.iter().collect();
         sorted.sort_by_key(|n| (n.cell(), n.id));
         let enc = encode_nodes(&sorted);
@@ -1812,9 +2460,9 @@ mod tests {
         let p = Pt::from_ll(51.0125, 7.0125);
         let q = Pt::from_ll(-33.5, 151.2);
         let mut nodes = vec![
-            Node { id: 5, pos: p, tags: Tags::from_pairs([("a", "b")]) },
-            Node { id: 9, pos: Pt { y: p.y + 3, x: p.x + 7 }, tags: Tags::new() },
-            Node { id: 2, pos: q, tags: Tags::from_pairs([("a", "c"), ("x", "b")]) },
+            Node { id: 5, pos: p, tags: Tags::from_pairs([("a", "b")]), expires: NOW },
+            Node { id: 9, pos: Pt { y: p.y + 3, x: p.x + 7 }, tags: Tags::new(), expires: NOW },
+            Node { id: 2, pos: q, tags: Tags::from_pairs([("a", "c"), ("x", "b")]), expires: NOW },
         ];
         nodes.sort_by_key(|n| (n.cell(), n.id));
         let refs: Vec<&Node> = nodes.iter().collect();
@@ -1831,8 +2479,8 @@ mod tests {
     fn ways_and_relations_roundtrip() {
         let mut bbox = Rect::point(Pt::from_ll(51.0, 7.0));
         bbox.extend(Pt::from_ll(51.01, 7.02));
-        let way = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("highway".to_string(), "x".repeat(600))]), bbox, idx: 0x8000_0001, missing: true };
-        let empty = Way { id: 78, nodes: vec![1], tags: Tags::new(), bbox: Rect::EMPTY, idx: 0xfe, missing: true };
+        let way = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("highway".to_string(), "x".repeat(600))]), bbox, idx: 0x8000_0001, missing: true, expires: NOW };
+        let empty = Way { id: 78, nodes: vec![1], tags: Tags::new(), bbox: Rect::EMPTY, idx: 0xfe, missing: true, expires: NOW };
         let enc = encode_ways(&[&way, &empty]);
         assert_eq!(decode_ways(&enc, Pick::All, true).unwrap(), vec![way.clone(), empty.clone()]);
         assert_eq!(decode_ways(&enc, Pick::Ids(&[78]), true).unwrap(), vec![empty]);
@@ -1847,6 +2495,7 @@ mod tests {
             bbox,
             idx: 7,
             spatial: true,
+            expires: NOW,
         };
         assert_eq!(anchor_cell(&bbox), rel.cell());
         let enc = encode_relations(&[&rel]);
@@ -2082,13 +2731,13 @@ mod tests {
                 Rect { y0: y, x0: x, y1: y + r.skewed(4, 20) as u32, x1: x + r.skewed(4, 20) as u32 }
             };
             let mut ways: Vec<Way> = (0..n)
-                .map(|i| Way { id: i * 3 + r.n(3), nodes: (0..r.len(20, 2000, 30)).map(|_| r.n(1 << 40)).collect(), tags: some_tags(&mut r), bbox: rect(&mut r), idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 })
+                .map(|i| Way { expires: crate::model::NOW, id: i * 3 + r.n(3), nodes: (0..r.len(20, 2000, 30)).map(|_| r.n(1 << 40)).collect(), tags: some_tags(&mut r), bbox: rect(&mut r), idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 })
                 .collect();
             ways.sort_by_key(|w| (w.cell(), w.id));
             let roles = ["", "outer", "inner", "stop"];
             let types = [ElemType::Node, ElemType::Way, ElemType::Relation];
             let mut rels: Vec<Relation> = (0..n)
-                .map(|i| Relation {
+                .map(|i| Relation { expires: crate::model::NOW,
                     id: i * 2 + r.n(2),
                     members: (0..r.len(20, 1500, 12)).map(|_| Member { mtype: types[r.n(3) as usize], id: r.n(1 << 36), role: roles[r.n(4) as usize].into() }).collect(),
                     tags: some_tags(&mut r),
@@ -2107,7 +2756,7 @@ mod tests {
                 })
                 .collect();
             areas.sort_by_key(|a| (a.cell(), a.id));
-            let mut nodes: Vec<Node> = (0..n).map(|i| Node { id: i * 2 + r.n(2), pos: Pt { y: 0x6000_0000 + r.n(1 << 24) as u32, x: 0x7000_0000 + r.n(1 << 24) as u32 }, tags: some_tags(&mut r) }).collect();
+            let mut nodes: Vec<Node> = (0..n).map(|i| Node { expires: crate::model::NOW, id: i * 2 + r.n(2), pos: Pt { y: 0x6000_0000 + r.n(1 << 24) as u32, x: 0x7000_0000 + r.n(1 << 24) as u32 }, tags: some_tags(&mut r) }).collect();
             nodes.sort_by_key(|n| (n.cell(), n.id));
             let enc_w = encode_ways(&ways.iter().collect::<Vec<_>>());
             let enc_r = encode_relations(&rels.iter().collect::<Vec<_>>());
@@ -2176,7 +2825,7 @@ mod tests {
                 let y0 = r.n(1 << 31) as u32;
                 let x0 = r.n(1 << 31) as u32;
                 let bbox = if r.n(10) == 0 { Rect::EMPTY } else { Rect { y0, x0, y1: y0 + r.skewed(4, 16) as u32, x1: x0 + r.skewed(4, 16) as u32 } };
-                ways.push(Way { id, nodes, tags: some_tags(&mut r), bbox, idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 });
+                ways.push(Way { expires: crate::model::NOW, id, nodes, tags: some_tags(&mut r), bbox, idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 });
             }
             ways.sort_by_key(|w| (w.cell(), w.id));
             let enc = encode_ways(&ways.iter().collect::<Vec<_>>());
@@ -2195,11 +2844,68 @@ mod tests {
 
     #[test]
     fn pack_fills_chunks() {
-        let nodes: Vec<Node> = (0..20000u64).map(|i| Node { id: i, pos: Pt { y: (i * 7919) as u32, x: (i * 104729) as u32 }, tags: Tags::new() }).collect();
+        let nodes: Vec<Node> = (0..20000u64).map(|i| Node { id: i, pos: Pt { y: (i * 7919) as u32, x: (i * 104729) as u32 }, tags: Tags::new(), expires: NOW }).collect();
         let parts = pack(nodes.len(), |r| encode_nodes(&nodes[r].iter().collect::<Vec<_>>()));
         assert_eq!(parts.iter().map(|(r, _)| r.len()).sum::<usize>(), nodes.len());
         assert!(parts.iter().all(|(_, v)| v.len() <= CHUNK_MAX));
         let full = parts[..parts.len() - 1].iter().filter(|(_, v)| v.len() * 10 >= CHUNK_MAX * 8).count();
         assert_eq!(full, parts.len() - 1);
+    }
+
+    #[test]
+    fn attic_records_roundtrip() {
+        let p = Pt::from_ll(50.0, 7.0);
+        let n1 = Node { id: 5, pos: p, tags: Tags::from_pairs([("a", "b")]), expires: NOW };
+        let n2 = Node { id: 5, pos: p, tags: Tags::new(), expires: NOW };
+        let meta = |version, timestamp| Meta { version, timestamp, changeset: 7, uid: 3 };
+        let a = AtticRec {
+            cell: n1.cell(),
+            id: 5,
+            states: vec![
+                AtticState { from: 10, expires: 20, meta: meta(1, 100), elem: Some(n1.clone()), shape_ended: true },
+                AtticState { from: 20, expires: 30, meta: meta(2, 200), elem: Some(n2.clone()), shape_ended: false },
+                AtticState { from: 30, expires: 30, meta: meta(3, 300), elem: None, shape_ended: false },
+            ],
+        };
+        let b = AtticRec { cell: n1.cell(), id: 9, states: vec![AtticState { from: 1, expires: 2, meta: meta(1, 10), elem: Some(Node { id: 9, ..n1.clone() }), shape_ended: false }] };
+        let enc = encode_attic(&[&a, &b]);
+        assert_eq!(decode_attic::<Node>(&enc, Pick::All).unwrap(), vec![a.clone(), b.clone()]);
+        assert_eq!(decode_attic::<Node>(&enc, Pick::Ids(&[9])).unwrap(), vec![b]);
+        assert_eq!(a.state_at(15).unwrap().meta.version, 1);
+        assert_eq!(a.state_at(20).unwrap().meta.version, 2);
+        assert!(a.state_at(9).is_none());
+        assert!(a.state_at(30).is_none());
+
+        let bbox = Rect { y0: 1, x0: 2, y1: 3, x1: 4 };
+        let w = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("k", "v")]), bbox, idx: 0x8000_0001, missing: true, expires: NOW };
+        let r = AtticRec { cell: Cell::tile(3), id: 77, states: vec![AtticState { from: 1, expires: 2, meta: meta(1, 10), elem: Some(w), shape_ended: false }] };
+        assert_eq!(decode_attic::<Way>(&encode_attic(&[&r]), Pick::All).unwrap(), vec![r]);
+        let rel = Relation {
+            id: 3,
+            members: vec![Member { mtype: ElemType::Way, id: 77, role: "outer".into() }, Member { mtype: ElemType::Node, id: 5, role: "".into() }],
+            tags: Tags::new(),
+            bbox,
+            idx: 7,
+            spatial: true,
+            expires: NOW,
+        };
+        let r = AtticRec { cell: Cell::tile(3), id: 3, states: vec![AtticState { from: 1, expires: 2, meta: meta(1, 10), elem: Some(rel), shape_ended: false }] };
+        assert_eq!(decode_attic::<Relation>(&encode_attic(&[&r]), Pick::All).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn change_buckets_round_trip() {
+        let g = vec![(0u16, vec![5u64, 9, 300]), (64, vec![2]), (CHANGE_SECONDS as u16, vec![u64::MAX >> 1, (u64::MAX >> 1) + 3])];
+        assert_eq!(decode_change_bucket(&encode_change_bucket(&g)).unwrap(), g);
+        assert!(decode_change_bucket(&encode_change_bucket(&[])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn attic_ids_roundtrip() {
+        let a = Cell::tile(70);
+        let b = Cell { level: 3, code: 9 };
+        let v = vec![(1, a, 100), (1, b, 90), (7, a, u64::MAX), (500, b, 1)];
+        assert_eq!(decode_attic_ids(&encode_attic_ids(&v)).unwrap(), v);
+        assert_eq!(decode_ids(&encode_ids(&[1, 5, 5_000_000_000])).unwrap(), vec![1, 5, 5_000_000_000]);
     }
 }

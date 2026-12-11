@@ -3,7 +3,7 @@
 use super::ast::*;
 use super::lexer::{Tok, Token, tokenize};
 use crate::geo::BBox;
-use crate::model::parse_timestamp;
+use crate::model::{ElemType, NOW, parse_stamp, parse_timestamp};
 use anyhow::{Result, anyhow, bail};
 
 pub fn parse(src: &str) -> Result<Script> {
@@ -72,6 +72,16 @@ enum Ty {
     Geom,
     /// A list of strings: only `keys()`, accepted only by `for (...)`.
     Container,
+}
+
+
+/// The date settings of a script, checked after all settings.
+#[derive(Default)]
+struct Dates {
+    date: Option<String>,
+    from: Option<String>,
+    augmented: bool,
+    line: usize,
 }
 
 impl Ty {
@@ -244,6 +254,16 @@ impl Parser {
         }
         bail!("line {}: parse error: {}", self.line(), msg)
     }
+    fn expected_either<T>(&self, a: &str, b: &str) -> Result<T> {
+        self.err(format!("'{a}' or '{b}' expected - '{}' found.", self.quoted_found()))
+    }
+    /// The next token as C++ shows it: strings with their quotes.
+    fn quoted_found(&self) -> String {
+        match self.peek() {
+            Tok::Str(s) => format!("\"{s}\""),
+            _ => self.found(),
+        }
+    }
     fn expected<T>(&self, what: &str) -> Result<T> {
         self.err(format!("'{what}' expected - '{}' found.", self.found()))
     }
@@ -342,10 +362,13 @@ impl Parser {
     fn script(&mut self) -> Result<Script> {
         let mut settings = Settings::default();
         if self.is_p("[") {
+            let mut dates = Dates::default();
             while self.is_p("[") {
-                self.setting(&mut settings)?;
+                self.setting(&mut settings, &mut dates)?;
             }
+            dates.line = self.line();
             self.expect_p(";")?;
+            self.apply_dates(&mut settings, dates)?;
         }
         self.global_bbox = settings.bbox.is_some();
         let mut stmts = Vec::new();
@@ -355,7 +378,32 @@ impl Parser {
         Ok(Script { settings, stmts })
     }
 
-    fn setting(&mut self, s: &mut Settings) -> Result<()> {
+    /// The checks of the C++ `osm-script` statement on its date attributes.
+    fn apply_dates(&self, s: &mut Settings, d: Dates) -> Result<()> {
+        let form = "must be empty or contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".";
+        if let Some(v) = d.date.as_deref().filter(|v| !v.is_empty()) {
+            s.date = parse_stamp(v);
+            if s.date == 0 {
+                return self.static_err(d.line, format!("The attribute \"date\" {form}"));
+            }
+        }
+        if let Some(v) = d.from.as_deref().filter(|v| !v.is_empty()) {
+            let from = parse_stamp(v);
+            if from == 0 {
+                return self.static_err(d.line, format!("The attribute \"from\" {form}"));
+            }
+            if !matches!(s.out, OutFormat::Xml) {
+                return self.static_err(d.line, "The selected output format does not support the diff or adiff mode.");
+            }
+            s.diff_from = Some(from);
+            s.augmented = d.augmented;
+        } else if d.augmented {
+            return self.static_err(d.line, "The attribute \"augmented\" can only be set if the attribute \"from\" is set.");
+        }
+        Ok(())
+    }
+
+    fn setting(&mut self, s: &mut Settings, dates: &mut Dates) -> Result<()> {
         self.expect_p("[")?;
         let line = self.line();
         let key = self.ident("Keyword")?;
@@ -415,8 +463,17 @@ impl Parser {
                 }
                 s.bbox = Some(b);
             }
-            "date" | "diff" | "adiff" => {
-                return self.static_err(line, format!("The setting [{key}:...] needs attic data, which this server does not support yet."));
+            "date" => {
+                dates.date = Some(self.text("Value")?);
+            }
+            "diff" | "adiff" => {
+                dates.from = Some(self.text("Value")?);
+                dates.augmented |= key == "adiff";
+                if self.eat_p(",") {
+                    dates.date = Some(self.text("Value")?);
+                } else if !self.is_p("]") {
+                    return self.expected_either(",", "]");
+                }
             }
             _ => {
                 self.text("Value")?;
@@ -448,12 +505,9 @@ impl Parser {
         let mut spec = CsvSpec { fields: Vec::new(), header: true, separator: "\t".into() };
         self.expect_p("(")?;
         loop {
-            if self.eat_p("::") {
-                let w = self.text("CSV format specification")?;
-                spec.fields.push(format!("::{w}"));
-            } else {
-                spec.fields.push(self.text("CSV format specification")?);
-            }
+            let special = self.eat_p("::");
+            let name = self.text("CSV format specification")?;
+            spec.fields.push(if special { CsvField::Special(name) } else { CsvField::Tag(name) });
             if !self.eat_p(",") {
                 break;
             }
@@ -498,7 +552,7 @@ impl Parser {
         } else if self.eat_p("(") {
             ")"
         } else {
-            return self.err(format!("'{{' or '(' expected - '{}' found.", self.found()));
+            return self.err(format!("'(' or '{{' expected - '{}' found.", self.found()));
         };
         let mut body = Vec::new();
         while !self.is_p(close) {
@@ -587,8 +641,47 @@ impl Parser {
                     self.eat_p(";");
                     return Ok(Stmt { kind: StmtKind::If { cond, then, els }, into: "_".into(), line });
                 }
-                "retro" | "timeline" => {
-                    return self.static_err(line, format!("The statement \"{w}\" needs attic data, which this server does not support yet."));
+                "retro" => {
+                    self.next();
+                    self.expect_p("(")?;
+                    if self.is_p(")") {
+                        return self.err("Evaluator expected, but empty token found.");
+                    }
+                    let date = self.typed(ECtx::Set, Ty::Str, "string")?;
+                    self.expect_p(")")?;
+                    let body = self.block(depth)?;
+                    self.eat_p(";");
+                    return Ok(Stmt { kind: StmtKind::Retro { date, body }, into: "_".into(), line });
+                }
+                "timeline" => {
+                    self.next();
+                    self.expect_p("(")?;
+                    let etype = self.text("OSM base type")?;
+                    self.expect_p(",")?;
+                    let id = self.text("OSM element id")?;
+                    let version = if self.eat_p(",") { Some(self.text("Number")?) } else { None };
+                    self.expect_p(")")?;
+                    let into = self.opt_into()?;
+                    self.end()?;
+                    let etype = match etype.as_str() {
+                        "node" => ElemType::Node,
+                        "way" => ElemType::Way,
+                        "rel" | "relation" => ElemType::Relation,
+                        _ => return self.static_err(line, "For the attribute \"type\" of the element \"timeline\" the only allowed values are \"node\", \"way\", or \"relation\"."),
+                    };
+                    let id = atoll(&id);
+                    if id == 0 {
+                        return self.static_err(line, "For the attribute \"ref\" of the element \"timeline\" the only allowed values are positive integers.");
+                    }
+                    let version = match version {
+                        None => 0,
+                        Some(v) if v.is_empty() => 0,
+                        Some(v) => match atoll(&v) {
+                            0 => return self.static_err(line, "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers."),
+                            n => n as u32,
+                        },
+                    };
+                    return Ok(Stmt { kind: StmtKind::Timeline { etype, id: id as u64, version }, into, line });
                 }
                 _ => {}
             }
@@ -662,6 +755,32 @@ impl Parser {
                         let kind = if w == "make" { StmtKind::Make { name, entries } } else { StmtKind::Convert { input: inp, name, entries } };
                         Ok(Stmt { kind, into, line })
                     }
+                    "compare" => {
+                        let mut delta = None;
+                        if self.eat_p("(") {
+                            if self.is_word("delta") {
+                                self.next();
+                                self.expect_p(":")?;
+                                if self.is_p(")") {
+                                    return self.err("Evaluator expected, but empty token found.");
+                                }
+                                delta = Some(self.typed(ECtx::Elem, Ty::Str, "string")?);
+                                if self.is_p(",") {
+                                    return self.err("\",\" cannot be used as binary operator");
+                                }
+                            }
+                            self.expect_p(")")?;
+                        }
+                        let into = self.opt_into()?;
+                        let mut body = Vec::new();
+                        if self.is_p("(") || self.is_p("{") {
+                            body = self.block(depth)?;
+                            self.eat_p(";");
+                        } else {
+                            self.end()?;
+                        }
+                        Ok(Stmt { kind: StmtKind::Compare { input: inp, delta, body }, into, line })
+                    }
                     _ => self.static_err(line, format!("The statement \"{w}\" is not supported by this server yet.")),
                 }
             }
@@ -703,6 +822,9 @@ impl Parser {
                 if matches!(m.kind, StmtKind::Out { .. }) {
                     return self.static_err(m.line, "Element \"print\" cannot be subelement of element \"difference\".");
                 }
+                if matches!(m.kind, StmtKind::Retro { .. }) {
+                    return self.static_err(m.line, "Element \"retro\" cannot be subelement of element \"difference\".");
+                }
                 minus = Some(m);
                 if !self.is_p(")") {
                     return self.err("difference always requires two operands");
@@ -714,6 +836,10 @@ impl Parser {
                 return self.static_err(s.line, "Element \"print\" cannot be subelement of element \"union\".");
             }
             items.push(s);
+        }
+        if let Some(s) = items.iter().find(|s| matches!(s.kind, StmtKind::Retro { .. })) {
+            let parent = if minus.is_some() { "difference" } else { "union" };
+            return self.static_err(s.line, format!("Element \"retro\" cannot be subelement of element \"{parent}\"."));
         }
         self.expect_p(")")?;
         let into = self.opt_into()?;
@@ -1030,8 +1156,78 @@ impl Parser {
                         }
                         Filter::Uid(ids)
                     }
-                    "user_touched" | "uid_touched" | "changed" => {
-                        return self.static_err(line, format!("The filter \"{w}\" needs attic data, which this server does not support yet."));
+                    "user_touched" | "uid_touched" => {
+                        // C++ reads everything up to the parenthesis, and
+                        // an empty name or an id of 0 is no user.
+                        let none = "Exactly one of the two attributes \"name\" and \"uid\" must be set.";
+                        let mut values = Vec::new();
+                        if self.eat_p(":") {
+                            loop {
+                                match self.peek().clone() {
+                                    Tok::P(")") => values.push((String::new(), false)),
+                                    Tok::Str(v) => {
+                                        self.next();
+                                        values.push((v, true));
+                                    }
+                                    Tok::Word(v) | Tok::Num(v) => {
+                                        self.next();
+                                        values.push((v, false));
+                                    }
+                                    _ => return self.err(format!("Value expected - '{}' found.", self.found())),
+                                }
+                                if !self.eat_p(",") {
+                                    break;
+                                }
+                            }
+                        }
+                        if w == "user_touched" {
+                            if values.is_empty() || values.iter().any(|v| v.0.is_empty()) {
+                                return self.static_err(line, none);
+                            }
+                            Filter::UserTouched(values.into_iter().map(|v| v.0).collect())
+                        } else {
+                            let ids: Vec<u32> = values.iter().map(|(v, quoted)| if *quoted { 0 } else { atoll(v) as u32 }).collect();
+                            if ids.is_empty() || ids.contains(&0) {
+                                return self.static_err(line, none);
+                            }
+                            Filter::UidTouched(ids)
+                        }
+                    }
+                    "changed" => {
+                        let (mut since, mut until) = (None, None);
+                        if self.is_p(",") {
+                            return self.err("Unexpected token \",\" after \"changed\"");
+                        }
+                        if !self.is_p(":") && !self.is_p(")") {
+                            return self.err(format!("Operator expected, but \"{}\"found.", self.found()));
+                        }
+                        if self.eat_p(":") {
+                            if self.is_p(")") {
+                                return self.err("Date required after \"changed\" with colon");
+                            }
+                            since = Some(self.text("Value")?);
+                            until = since.clone();
+                            if self.eat_p(",") {
+                                if self.is_p(")") {
+                                    return self.err("Unexpected token \",\" after \"changed\"");
+                                }
+                                until = Some(self.text("Value")?);
+                                if self.is_p(",") {
+                                    return self.err("Unexpected token \",\" after \"changed\"");
+                                }
+                            }
+                        }
+                        // A date of 19 characters or more, else `NOW`: the
+                        // error below then names it.
+                        let stamp = |v: &Option<String>| v.as_deref().map_or(NOW, |d| if d.len() >= 19 { parse_stamp(d) } else { NOW });
+                        let (s, u) = (stamp(&since), stamp(&until));
+                        if since.is_some() && (s == 0 || s == NOW) {
+                            return self.static_err(line, "The attribute \"since\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
+                        }
+                        if until.is_some() && (u == 0 || u == NOW) {
+                            return self.static_err(line, "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
+                        }
+                        Filter::Changed { since: s, until: u }
                     }
                     "area" => {
                         let set = if self.is_p(".") { self.set_name()? } else { "_".into() };

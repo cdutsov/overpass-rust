@@ -70,6 +70,19 @@ pub fn way_vertices<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<HashMap<Id,
         .collect())
 }
 
+/// `way_vertices` for sets that may hold several states of a way.
+pub fn way_vertices_by_state<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<HashMap<(Id, Stamp), Vec<Option<Pt>>>> {
+    let ids: Vec<Id> = ways.iter().flat_map(|w| w.borrow().nodes.iter().copied()).collect();
+    let pos = f.node_positions(&ids)?;
+    Ok(ways
+        .iter()
+        .map(|w| {
+            let w = w.borrow();
+            ((w.id, w.expires), w.nodes.iter().map(|n| pos.get(n).copied()).collect())
+        })
+        .collect())
+}
+
 pub fn way_geoms<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<Vec<EGeom>> {
     let ids: Vec<Id> = ways.iter().flat_map(|w| w.borrow().nodes.iter().copied()).collect();
     let pos = f.node_positions(&ids)?;
@@ -143,7 +156,7 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(f: &Fetch, rels: &[R], near: impl Fn(
     let mut tests = 0usize;
     let mut stored_near = |kind: Kind, ids: &[Id]| -> Result<Vec<(Cell, Id)>> {
         let mut out = Vec::new();
-        for (id, c) in f.snap.cells_of(kind, ids)? {
+        for (id, c) in f.candidate_cells(kind, ids)? {
             let hit = match tested.get(&c) {
                 Some(hit) => *hit,
                 None => {
@@ -201,12 +214,17 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[c
     for r in rels {
         way_ids.extend(r.borrow().members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id));
     }
-    // The cell contains the stored way box. A way in a distant cell can
-    // still reach the query across the antimeridian if the cell is wide.
-    let locs = f.snap.cells_of(Kind::Way, &way_ids)?.into_iter()
-        .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
-        .collect();
-    let ways = f.ways_untagged_at(locs)?;
+    let ways = if f.time() == NOW {
+        // The current cell contains the current way box. A wide cell can
+        // still reach the query across the antimeridian.
+        let locs = f.snap.cells_of(Kind::Way, &way_ids)?.into_iter()
+            .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
+            .collect();
+        f.ways_untagged_at(locs)?
+    } else {
+        // A way at a historical date may have moved or been deleted since.
+        f.ways_untagged(&way_ids)?
+    };
     #[cfg(test)]
     NEAR_WAYS_READ.set(ways.len());
     // Per way: Some(point inside the bbox), None = needs its nodes; ways
@@ -1509,7 +1527,7 @@ mod tests {
             for _ in 0..3000 {
                 let (la, lo) = (s + rnd() * size, w + rnd() * size);
                 let (dla, dlo) = (rnd() * size * 0.2, rnd() * size * 0.2);
-                let lo = if lo < -180.0 { lo + 360.0 } else { lo };
+                let lo = (lo + 180.0).rem_euclid(360.0) - 180.0;
                 let r = rect(la, lo, la + dla, (lo + dlo).min(180.0));
                 let p = test.rect_pos(&r);
                 counts[p as usize] += 1;

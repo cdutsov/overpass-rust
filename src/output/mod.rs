@@ -1,7 +1,7 @@
 //! XML, JSON and CSV serialization, byte-compatible with Overpass API 0.7.62.
 
 use crate::model::*;
-use crate::ql::ast::{CsvSpec, OutFormat};
+use crate::ql::ast::{CsvField, CsvSpec, OutFormat};
 use std::io::{self, Write};
 
 pub const GENERATOR: &str = concat!("Overpass API via overpass-rust v.", env!("CARGO_PKG_VERSION"));
@@ -498,11 +498,13 @@ pub struct Printer<W: Write> {
     pub area_level: bool,
     /// Close the JSON document with `);` for JSONP.
     pub jsonp: bool,
+    /// Type of the `<action>` around each element, in the block of `compare`.
+    pub action: Option<&'static str>,
 }
 
 impl<W: Write> Printer<W> {
     pub fn new(w: W, fmt: OutFormat) -> Printer<W> {
-        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false }
+        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None }
     }
 
     pub fn format(&self) -> &OutFormat {
@@ -555,9 +557,9 @@ impl<W: Write> Printer<W> {
                     let cols: Vec<String> = spec
                         .fields
                         .iter()
-                        .map(|f| match f.strip_prefix("::") {
-                            Some(x) => format!("@{}", escape_csv(x)),
-                            None => escape_csv(f),
+                        .map(|field| match field {
+                            CsvField::Special(name) => format!("@{}", escape_csv(name)),
+                            CsvField::Tag(key) => escape_csv(key),
                         })
                         .collect();
                     b.extend_from_slice(cols.join(&spec.separator).as_bytes());
@@ -610,7 +612,34 @@ impl<W: Write> Printer<W> {
                 self.buf.extend_from_slice(b",\n");
             }
         }
+        let action = self.action.filter(|_| matches!(self.fmt, OutFormat::Xml));
+        if let Some(a) = action {
+            w!(&mut self.buf, "<action type=\"{a}\">\n");
+        }
         Self::format_item(&self.fmt, &mut self.buf, item, fl, geom, meta);
+        if action.is_some() {
+            self.buf.extend_from_slice(b"</action>\n");
+        }
+        self.flush_if_big()
+    }
+
+    /// Text between elements: the `<action>` frame of a difference.
+    pub fn raw(&mut self, text: &str) {
+        self.buf.extend_from_slice(text.as_bytes());
+    }
+
+    /// The new side of a deleted element in `[adiff:]`.
+    pub fn deleted_item(&mut self, name: &str, id: Id, visible: bool, fl: u32, meta: &MetaOut) -> io::Result<()> {
+        let b = &mut self.buf;
+        w!(b, "  <{name}");
+        if fl & ID != 0 {
+            w!(b, " id=\"{id}\"");
+        }
+        w!(b, " visible=\"{visible}\"");
+        if fl & META != 0 {
+            write_meta(b, meta);
+        }
+        b.extend_from_slice(b"/>\n");
         self.flush_if_big()
     }
 
@@ -626,7 +655,7 @@ impl<W: Write> Printer<W> {
     /// chunks of CHUNK elements (`exec::par_map`).
     pub fn items(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32) -> io::Result<()> {
         const CHUNK: usize = 512;
-        if list.len() < 4 * CHUNK {
+        if list.len() < 4 * CHUNK || self.action.is_some() {
             for (it, g, m) in list {
                 self.item(it, fl, g, m.as_ref())?;
             }
@@ -1012,16 +1041,16 @@ impl<W: Write> Printer<W> {
         let is_count = tname == "count" && matches!(item, Item::Derived { .. });
         let lookup = |k: &str| tags.get(k);
         let mut cols = Vec::with_capacity(spec.fields.len());
-        for f in &spec.fields {
-            let v = match f.strip_prefix("::") {
-                None => {
+        for field in &spec.fields {
+            let v = match field {
+                CsvField::Tag(key) => {
                     if fl & TAGS != 0 {
-                        lookup(f).map(escape_csv).unwrap_or_default()
+                        lookup(key).map(escape_csv).unwrap_or_default()
                     } else {
                         String::new()
                     }
                 }
-                Some(special) => match special {
+                CsvField::Special(special) => match special.as_str() {
                     "id" => {
                         if fl & ID != 0 {
                             id.to_string()
@@ -1039,7 +1068,7 @@ impl<W: Write> Printer<W> {
                     "lat" => center.map(|c| fmt7(c.0)).unwrap_or_default(),
                     "lon" => center.map(|c| fmt7(c.1)).unwrap_or_default(),
                     "version" | "timestamp" | "changeset" | "uid" | "user" => match (meta, fl & META != 0) {
-                        (Some(m), true) => match special {
+                        (Some(m), true) => match special.as_str() {
                             "version" => m.meta.version.to_string(),
                             "timestamp" => format_timestamp(m.meta.timestamp),
                             "changeset" => m.meta.changeset.to_string(),
@@ -1049,7 +1078,7 @@ impl<W: Write> Printer<W> {
                         _ => String::new(),
                     },
                     "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas" if is_count => {
-                        let key = match special {
+                        let key = match special.as_str() {
                             "count" => "total",
                             s => &s[6..],
                         };
@@ -1062,6 +1091,17 @@ impl<W: Write> Printer<W> {
         }
         b.extend_from_slice(cols.join(&spec.separator).as_bytes());
         b.push(b'\n');
+    }
+}
+
+fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
+    // C++ has no time for meta data it did not find.
+    let time = if m.meta.timestamp == 0 { "0000-00-00T00:00:00Z".to_string() } else { format_timestamp(m.meta.timestamp) };
+    w!(b, " version=\"{}\" timestamp=\"{time}\" changeset=\"{}\" uid=\"{}\"", m.meta.version, m.meta.changeset, m.meta.uid);
+    if let Some(u) = m.user {
+        b.extend_from_slice(b" user=\"");
+        escape_xml(u, b);
+        b.push(b'"');
     }
 }
 
@@ -1202,11 +1242,21 @@ mod tests {
         let nodes: Vec<Node> = (0..9000u64)
             .map(|i| {
                 let tags = if i % 3 == 0 { Tags::from_pairs([("name", format!("n\"{i}<&>,;"))]) } else { Tags::default() };
-                Node { id: i + 1, pos: Pt::from_ll(47.0 + i as f64 * 1e-5, 8.0 - i as f64 * 1e-5), tags }
+                Node { expires: crate::model::NOW, id: i + 1, pos: Pt::from_ll(47.0 + i as f64 * 1e-5, 8.0 - i as f64 * 1e-5), tags }
             })
             .collect();
         let metas: Vec<MetaOut> = (0..9000u32).map(|i| MetaOut { meta: Meta { version: i, timestamp: 1_600_000_000 + i as i64, changeset: i as u64 * 7, uid: i }, user: Some("u<\"x\">") }).collect();
-        let csv = OutFormat::Csv(CsvSpec { fields: vec!["::id".into(), "name".into(), "::lat".into(), "::lon".into(), "::version".into()], header: true, separator: ";".into() });
+        let csv = OutFormat::Csv(CsvSpec {
+            fields: vec![
+                CsvField::Special("id".into()),
+                CsvField::Tag("name".into()),
+                CsvField::Special("lat".into()),
+                CsvField::Special("lon".into()),
+                CsvField::Special("version".into()),
+            ],
+            header: true,
+            separator: ";".into(),
+        });
         let run = || {
             for fmt in [OutFormat::Json, OutFormat::Xml, csv.clone()] {
                 for len in [2047, 2048, 2049, 5000, 8192, 9000] {
@@ -1257,7 +1307,7 @@ mod tests {
     fn xml_node_matches_cpp() {
         let mut p = Printer::new(Vec::new(), OutFormat::Xml);
         p.header("mock-up-init", None);
-        let n = Node { id: 5, pos: Pt::from_ll(51.0125, 7.1125), tags: Tags::from_pairs([("node_key", "node_few")]) };
+        let n = Node { id: 5, pos: Pt::from_ll(51.0125, 7.1125), tags: Tags::from_pairs([("node_key", "node_few")]), expires: NOW };
         p.item(&Item::Node(&n), ID | COORDS | TAGS, &GeomOut::default(), None).unwrap();
         p.item(&Item::Node(&n), ID, &GeomOut::default(), None).unwrap();
         p.footer().unwrap();
@@ -1305,7 +1355,7 @@ mod tests {
             assert_eq!(String::from_utf8(jb).unwrap(), format!(",\n  \"bounds\": {{\n    \"minlat\": {},\n    \"minlon\": {},\n    \"maxlat\": {},\n    \"maxlon\": {}\n  }}", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3)));
             assert_eq!(String::from_utf8(jc).unwrap(), format!(",\n  \"center\": {{\n    \"lat\": {},\n    \"lon\": {}\n  }}", F7(c.0), F7(c.1)));
             let m = Meta { version: next() as u32, timestamp: (next() % 2_000_000_000) as i64, changeset: next() >> (next() % 64), uid: next() as u32 };
-            let n = Node { id: next() >> 20, pos: Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("k", "v")]) };
+            let n = Node { expires: crate::model::NOW, id: next() >> 20, pos: Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("k", "v")]) };
             let mo = MetaOut { meta: m, user: Some("u") };
             let mut b = Vec::new();
             Printer::<Vec<u8>>::xml_item(&mut b, &Item::Node(&n), ID | META | TAGS, &GeomOut::default(), Some(&mo));

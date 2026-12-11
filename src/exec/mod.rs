@@ -5,6 +5,8 @@
 
 pub mod area;
 pub mod areageom;
+pub mod attic;
+pub mod diff;
 pub mod eval;
 pub mod fetch;
 pub mod filter;
@@ -35,6 +37,8 @@ struct Slot {
     /// `size` plus derived elements, which C++ only meets through its
     /// address-space limit.
     bytes: u64,
+    /// The result of `compare`: the name holds no set then.
+    diff: Option<Rc<diff::DiffSet>>,
 }
 
 fn derived_bytes(s: &Set) -> u64 {
@@ -105,6 +109,13 @@ pub struct Engine<'s, W: Write> {
     held_bytes: u64,
     pub cli: bool,
     pub messages: Vec<String>,
+    /// What `out` and `compare` do in the current pass of a diff.
+    pub action: diff::Action,
+    /// The two times of a diff; equal otherwise.
+    pub diff_from: crate::model::Stamp,
+    pub diff_to: crate::model::Stamp,
+    /// State of `out` and `compare` statements between the passes of a diff.
+    comparisons: HashMap<usize, diff::Comparison>,
     /// The polygons of the last `(area)` clause, with its input set (weak:
     /// the set may go, the polygons then no longer match) and id
     /// (`Engine::shared_area_ctx`).
@@ -137,6 +148,9 @@ pub fn stmt_name(k: &StmtKind) -> &'static str {
         StmtKind::MapToArea { .. } => "map-to-area",
         StmtKind::Make { .. } => "make",
         StmtKind::Convert { .. } => "convert",
+        StmtKind::Retro { .. } => "retro",
+        StmtKind::Timeline { .. } => "timeline",
+        StmtKind::Compare { .. } => "compare",
         StmtKind::Unsupported(_) => "unsupported",
     }
 }
@@ -188,7 +202,7 @@ pub fn uses_areas(stmts: &[Stmt]) -> bool {
         StmtKind::Query { types, filters } => types.area || filters.iter().any(|f| matches!(f, Filter::Area { .. })),
         StmtKind::Union(v) => uses_areas(v),
         StmtKind::Difference(a, b) => uses_areas(std::slice::from_ref(a)) || uses_areas(std::slice::from_ref(b)),
-        StmtKind::Foreach { body, .. } | StmtKind::For { body, .. } | StmtKind::Complete { body, .. } => uses_areas(body),
+        StmtKind::Foreach { body, .. } | StmtKind::For { body, .. } | StmtKind::Complete { body, .. } | StmtKind::Retro { body, .. } | StmtKind::Compare { body, .. } => uses_areas(body),
         StmtKind::If { then, els, .. } => uses_areas(then) || uses_areas(els),
         _ => false,
     })
@@ -588,12 +602,17 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
         held_bytes: 0,
         cli: opts.cli,
         messages: Vec::new(),
+        action: diff::Action::Positive,
+        diff_from: crate::model::NOW,
+        diff_to: crate::model::NOW,
+        comparisons: HashMap::new(),
         area_ctx_last: None,
         area_ranges_last: Vec::new(),
         area_kept_bytes: 0,
         known: Vec::new(),
     };
-    let res = eng.exec_block(&script.stmts);
+    eng.f.set_time(eng.settings.date);
+    let res = eng.run_passes(&script.stmts);
     let mut err = None;
     if let Err(e) = res {
         let msg = match e.downcast_ref::<Abort>() {
@@ -621,6 +640,23 @@ fn memory_limit(maxsize: u64) -> u64 {
 }
 
 impl<'s, W: Write> Engine<'s, W> {
+    /// Run a script: once, or for a diff at the first date and then at the
+    /// second one, which is when output happens.
+    fn run_passes(&mut self, stmts: &[Stmt]) -> Result<()> {
+        if let Some(from) = self.settings.diff_from {
+            self.diff_to = self.settings.date;
+            self.diff_from = from;
+            self.action = diff::Action::CollectLhs;
+            self.f.set_time(from);
+            self.exec_block(stmts)?;
+            self.frames.last_mut().unwrap().clear();
+            self.set_keys.clear();
+            self.action = diff::Action::CollectRhs { deletions: self.settings.augmented };
+            self.f.set_time(self.diff_to);
+        }
+        self.exec_block(stmts)
+    }
+
     /// Non-fatal error or remark: embedded in the output (HTTP) or kept
     /// for stderr (CLI).
     pub fn report(&mut self, text: &str) {
@@ -633,7 +669,18 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Rc<Set>> {
-        self.frames.iter().rev().find_map(|f| f.get(name)).map(|s| &s.set)
+        self.frames.iter().rev().find_map(|f| f.get(name)).filter(|s| s.diff.is_none()).map(|s| &s.set)
+    }
+
+    /// The diff set stored under `name`.
+    fn lookup_diff(&self, name: &str) -> Option<Rc<diff::DiffSet>> {
+        self.frames.iter().rev().find_map(|f| f.get(name)).and_then(|s| s.diff.clone())
+    }
+
+    /// Store the result of `compare`.
+    fn set_diff(&mut self, name: &str, d: diff::DiffSet) {
+        self.set_keys.remove(name);
+        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: Rc::default(), size: 0, bytes: 0, diff: Some(Rc::new(d)) });
     }
 
     pub fn get(&self, name: &str) -> Rc<Set> {
@@ -641,7 +688,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn lookup_from(&self, depth: usize, name: &str) -> Option<&Rc<Set>> {
-        self.frames[..depth].iter().rev().find_map(|f| f.get(name)).map(|s| &s.set)
+        self.frames[..depth].iter().rev().find_map(|f| f.get(name)).filter(|s| s.diff.is_none()).map(|s| &s.set)
     }
 
     pub fn set(&mut self, name: &str, s: Set) {
@@ -655,7 +702,7 @@ impl<'s, W: Write> Engine<'s, W> {
         self.set_keys.remove(name);
         let size = s.counted_size();
         let bytes = size + derived_bytes(&s);
-        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: s, size, bytes });
+        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: s, size, bytes, diff: None });
     }
 
     /// Store a set that is already stored under another name (or in another
@@ -769,10 +816,16 @@ impl<'s, W: Write> Engine<'s, W> {
                 let r = self.recurse(*op, &inp)?;
                 self.set(&s.into, r);
             }
-            StmtKind::Out { input, opts } => {
-                let inp = self.get(input);
-                self.print(&inp, opts)?;
-            }
+            StmtKind::Out { input, opts } => match self.action {
+                diff::Action::CollectLhs | diff::Action::CollectRhs { .. } => self.print_comparison(s, input, opts)?,
+                action => {
+                    let inp = self.get(input);
+                    self.p.action = action.element_frame();
+                    let r = self.print(&inp, opts);
+                    self.p.action = None;
+                    r?;
+                }
+            },
             StmtKind::Foreach { input, var, body } => self.foreach(input, var.as_deref().unwrap_or("_"), body)?,
             StmtKind::Complete { input, var, limit, body } => self.complete(input, var.as_deref().unwrap_or("_"), limit.unwrap_or(4096), body)?,
             StmtKind::For { input, var, key, body } => self.for_loop(input, var.as_deref().unwrap_or("_"), key, body)?,
@@ -802,6 +855,12 @@ impl<'s, W: Write> Engine<'s, W> {
                 let r = self.map_to_area(&inp)?;
                 self.set(&s.into, r);
             }
+            StmtKind::Retro { date, body } => self.retro(date, body)?,
+            StmtKind::Timeline { etype, id, version } => {
+                let r = self.timeline(*etype, *id, *version)?;
+                self.set(&s.into, r);
+            }
+            StmtKind::Compare { input, delta, body } => self.compare(s, input, delta.as_ref(), body)?,
             StmtKind::Unsupported(name) => return Err(Abort(format!("The statement \"{name}\" is not supported.")).into()),
         }
         self.cur_stmt = (stmt_name(&s.kind), s.line);
@@ -828,6 +887,11 @@ impl<'s, W: Write> Engine<'s, W> {
         self.frames.push(HashMap::new());
     }
 
+    /// Leave a frame, dropping the sets made in it.
+    pub fn drop_frame(&mut self) {
+        self.frames.pop();
+    }
+
     pub fn pop_frame_leak(&mut self, except: Option<&str>) {
         self.pop_and_leak(except)
     }
@@ -836,7 +900,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let f = self.frames.pop().unwrap();
         let caller = self.frames.last_mut().unwrap();
         for (k, v) in f {
-            if Some(k.as_str()) != except {
+            // As in C++, only sets leave a block, not the results of `compare`.
+            if Some(k.as_str()) != except && v.diff.is_none() {
                 caller.insert(k, v);
             }
         }
@@ -871,7 +936,7 @@ impl<'s, W: Write> Engine<'s, W> {
             let off = KNOWN_OFF.get();
             #[cfg(not(test))]
             let off = false;
-            if !off && union_only_reads(st, stmts.get(i + 1), into) && !(parts.is_empty() && acc.is_none()) {
+            if !off && !self.f.has_read_history() && union_only_reads(st, stmts.get(i + 1), into) && !(parts.is_empty() && acc.is_none()) {
                 self.known = acc.iter().chain(&parts).cloned().collect();
             }
             let done = self.exec(st);
@@ -903,7 +968,7 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             let mut all: Vec<Rc<Set>> = acc.take().into_iter().collect();
             all.append(&mut parts);
-            let merged = Set::union_all(all);
+            let merged = Set::union_all(all, self.f.has_read_history());
             self.held_bytes -= acc_bytes + parts_bytes;
             let size = merged.counted_size();
             acc_len = merged.len();
@@ -927,7 +992,7 @@ impl<'s, W: Write> Engine<'s, W> {
             (a, _) => {
                 let mut all: Vec<Rc<Set>> = a.into_iter().collect();
                 all.append(&mut parts);
-                Set::union_all(all)
+                Set::union_all(all, self.f.has_read_history())
             }
         };
         self.held_bytes -= acc_bytes + parts_bytes;
@@ -942,7 +1007,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let bytes = size + if acc.derived.len() == derived_len { derived_size } else { derived_bytes(&acc) };
         #[cfg(test)]
         assert_eq!(bytes, size + derived_bytes(&acc));
-        self.set_slot(into, Slot { set: Rc::new(acc), size, bytes });
+        self.set_slot(into, Slot { diff: None, set: Rc::new(acc), size, bytes });
         Ok(())
     }
 
@@ -961,17 +1026,17 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn singletons(&self, src: &Set) -> Vec<Set> {
         let mut out = Vec::with_capacity(src.len());
         let mut nodes: Vec<&crate::model::Node> = src.nodes.iter().collect();
-        nodes.sort_by_key(|n| (crate::geo::tile_of(n.pos), n.id));
+        nodes.sort_by_key(|n| (n.expires != crate::model::NOW, crate::geo::tile_of(n.pos), n.id));
         for n in nodes {
             out.push(Set { nodes: vec![n.clone()], ..Default::default() });
         }
         let mut ways: Vec<&crate::model::Way> = src.ways.iter().collect();
-        ways.sort_by_key(|w| (crate::geo::cpp_index_order(w.idx), w.id));
+        ways.sort_by_key(|w| (w.expires != crate::model::NOW, crate::geo::cpp_index_order(w.idx), w.id));
         for w in ways {
             out.push(Set { ways: vec![w.clone()], ..Default::default() });
         }
         let mut rels: Vec<&crate::model::Relation> = src.rels.iter().collect();
-        rels.sort_by_key(|r| (crate::geo::cpp_index_order(r.idx), r.id));
+        rels.sort_by_key(|r| (r.expires != crate::model::NOW, crate::geo::cpp_index_order(r.idx), r.id));
         for r in rels {
             out.push(Set { rels: vec![r.clone()], ..Default::default() });
         }
@@ -1013,7 +1078,7 @@ impl<'s, W: Write> Engine<'s, W> {
             let grown = merged.len() > cur.len();
             let size = merged.counted_size();
             let bytes = size + derived_bytes(&merged);
-            self.frames[depth - 1].insert(input.to_string(), Slot { set: Rc::new(merged), size, bytes });
+            self.frames[depth - 1].insert(input.to_string(), Slot { set: Rc::new(merged), size, bytes, diff: None });
             cnt += 1;
             if !grown || cnt > limit {
                 break;

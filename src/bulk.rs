@@ -49,6 +49,8 @@ pub struct BulkOptions {
     pub memory: usize,
     /// Store meta data (version, timestamp, changeset, user).
     pub meta: bool,
+    /// Keep attic data from now on: this load fills the changelog.
+    pub attic: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +146,7 @@ pub fn write_ids(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result<
     while let Some((k, v)) = merged.next()? {
         let id = u64::from_be_bytes(k.try_into()?);
         if last == Some(id) {
-            bail!("{} {id} occurs twice; the import needs a file with one version per element", kind.elem_type().name());
+            bail!("{} {id} occurs twice; the import needs a file with one version per element, or --history for a file with several", kind.elem_type().name());
         }
         last = Some(id);
         let b = id >> codec::ID_BUCKET_BITS;
@@ -163,18 +165,18 @@ pub fn write_ids(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result<
     Ok(())
 }
 
-/// Tag index from records `key 0 value 0 cell(5) id(8)`.
-pub fn write_tags(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result<()> {
+/// Tag index (`Raw::Tags` or `Raw::AtticTags`) from records `key 0 value 0 cell(5) id(8)`.
+pub fn write_tags(app: &mut Appender, table: Raw, merged: &mut Merged) -> Result<()> {
     struct Part {
         p: Vec<u8>,
         groups: Vec<(Cell, Vec<Id>)>,
         size: usize,
     }
-    fn emit(app: &mut Appender, kind: Kind, part: &mut Part) -> Result<()> {
+    fn emit(app: &mut Appender, table: Raw, part: &mut Part) -> Result<()> {
         if let Some((first, _)) = part.groups.first() {
             let mut key = part.p.clone();
             key.extend_from_slice(&first.to_bytes());
-            app.append(Raw::Tags(kind), &key, &codec::encode_tag_entry(*first, &part.groups))?;
+            app.append(table, &key, &codec::encode_tag_entry(*first, &part.groups))?;
         }
         part.groups.clear();
         part.size = 0;
@@ -188,7 +190,7 @@ pub fn write_tags(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result
             ids.dedup();
             let g = codec::tag_group_size(&ids);
             if !part.groups.is_empty() && part.size + g > codec::ENTRY_MAX {
-                emit(app, kind, part)?;
+                emit(app, table, part)?;
             }
             part.size += g;
             part.groups.push((cell, ids));
@@ -204,7 +206,7 @@ pub fn write_tags(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result
         let id = u64::from_be_bytes(rest[5..].try_into()?);
         if p != part.p.as_slice() {
             close(app, &mut part, &mut cur)?;
-            emit(app, kind, &mut part)?;
+            emit(app, table, &mut part)?;
             part.p = p.to_vec();
         }
         match &mut cur {
@@ -216,11 +218,12 @@ pub fn write_tags(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result
         }
     }
     close(app, &mut part, &mut cur)?;
-    emit(app, kind, &mut part)
+    emit(app, table, &mut part)
 }
 
-/// Relation member index from records `mtype(1) bucket(8) low(1) rel(8)`.
-pub fn write_members(app: &mut Appender, merged: &mut Merged) -> Result<()> {
+/// Relation member index (`Raw::RelMembers` or `Raw::AtticRelMembers`)
+/// from records `mtype(1) bucket(8) low(1) rel(8)`.
+pub fn write_members(app: &mut Appender, table: Raw, merged: &mut Merged) -> Result<()> {
     let mut key: Vec<u8> = Vec::new();
     let mut entries: Vec<(u8, Id)> = Vec::new();
     while let Some((k, _)) = merged.next()? {
@@ -229,7 +232,7 @@ pub fn write_members(app: &mut Appender, merged: &mut Merged) -> Result<()> {
         }
         if k[..9] != key[..] {
             if !entries.is_empty() {
-                app.append(Raw::RelMembers, &key, &codec::encode_member_bucket(&entries))?;
+                app.append(table, &key, &codec::encode_member_bucket(&entries))?;
                 entries.clear();
             }
             key = k[..9].to_vec();
@@ -240,7 +243,7 @@ pub fn write_members(app: &mut Appender, merged: &mut Merged) -> Result<()> {
         }
     }
     if !entries.is_empty() {
-        app.append(Raw::RelMembers, &key, &codec::encode_member_bucket(&entries))?;
+        app.append(table, &key, &codec::encode_member_bucket(&entries))?;
     }
     Ok(())
 }
@@ -259,10 +262,45 @@ fn write_keys(app: &mut Appender, t: Raw, merged: &mut Merged) -> Result<()> {
     Ok(())
 }
 
+/// Write the changelog from sorted records: kind(1) stamp(8) id(8), in
+/// buckets of one hour (`codec::encode_change_bucket`).
+pub(crate) fn write_changes(app: &mut Appender, merged: &mut Merged) -> Result<()> {
+    // (kind, hour) of the bucket being collected, and its seconds.
+    let mut bucket: Option<(u8, Stamp)> = None;
+    let mut groups: Vec<(u16, Vec<Id>)> = Vec::new();
+    let flush = |app: &mut Appender, bucket: Option<(u8, Stamp)>, groups: &mut Vec<(u16, Vec<Id>)>| -> Result<()> {
+        if let (Some((kind, hour)), false) = (bucket, groups.is_empty()) {
+            app.append(Raw::Changes(Kind::ALL[kind as usize]), &hour.to_be_bytes(), &codec::encode_change_bucket(groups))?;
+            groups.clear();
+        }
+        Ok(())
+    };
+    while let Some((k, _)) = merged.next()? {
+        let kind = k[0];
+        let at = u64::from_be_bytes(k[1..9].try_into()?);
+        let id = u64::from_be_bytes(k[9..17].try_into()?);
+        let b = (kind, at & !codec::CHANGE_SECONDS);
+        if bucket != Some(b) {
+            flush(app, bucket, &mut groups)?;
+            bucket = Some(b);
+        }
+        let sec = (at & codec::CHANGE_SECONDS) as u16;
+        match groups.last_mut() {
+            Some((s, ids)) if *s == sec => {
+                if ids.last() != Some(&id) {
+                    ids.push(id);
+                }
+            }
+            _ => groups.push((sec, vec![id])),
+        }
+    }
+    flush(app, bucket, &mut groups)
+}
+
 // ---------------------------------------------------------------------------
 // Record encodings for the sorters (key: chunk key; value below).
 
-fn put_tags(w: &mut Writer, t: &Tags) {
+pub(crate) fn put_tags(w: &mut Writer, t: &Tags) {
     w.varint(t.len() as u64);
     for (k, v) in t.iter() {
         w.str(k);
@@ -270,7 +308,7 @@ fn put_tags(w: &mut Writer, t: &Tags) {
     }
 }
 
-fn get_tags(r: &mut Reader) -> Result<Tags> {
+pub(crate) fn get_tags(r: &mut Reader) -> Result<Tags> {
     let n = r.varint()? as usize;
     let mut t = Tags::with_capacity(n.min(r.remaining()), 0);
     for _ in 0..n {
@@ -295,14 +333,14 @@ fn get_rect(r: &mut Reader) -> Result<Rect> {
     Ok(Rect { y0: get_u32(r)?, x0: get_u32(r)?, y1: get_u32(r)?, x1: get_u32(r)? })
 }
 
-fn split_key(k: &[u8]) -> Result<(Cell, Id)> {
+pub(crate) fn split_key(k: &[u8]) -> Result<(Cell, Id)> {
     if k.len() != 13 {
         bail!("corrupt chunk record key");
     }
     Ok((Cell::from_bytes(&k[..5]), u64::from_be_bytes(k[5..].try_into()?)))
 }
 
-fn node_record(n: &Node) -> Vec<u8> {
+pub(crate) fn node_record(n: &Node) -> Vec<u8> {
     let mut w = Writer::new();
     w.buf.extend_from_slice(&n.pos.y.to_le_bytes());
     w.buf.extend_from_slice(&n.pos.x.to_le_bytes());
@@ -315,10 +353,10 @@ fn node_from(k: &[u8], v: &[u8]) -> Result<Node> {
     let mut r = Reader::new(v);
     let y = get_u32(&mut r)?;
     let x = get_u32(&mut r)?;
-    Ok(Node { id, pos: Pt { y, x }, tags: get_tags(&mut r)? })
+    Ok(Node { id, pos: Pt { y, x }, tags: get_tags(&mut r)?, expires: NOW })
 }
 
-fn way_record(w: &Way) -> Vec<u8> {
+pub(crate) fn way_record(w: &Way) -> Vec<u8> {
     let mut o = Writer::new();
     o.varint(w.idx as u64);
     o.varint(w.missing as u64 | (w.bbox.is_empty() as u64) << 1);
@@ -348,10 +386,10 @@ fn way_from(k: &[u8], v: &[u8]) -> Result<Way> {
         p = p.wrapping_add(r.zigzag()?);
         nodes.push(p as Id);
     }
-    Ok(Way { id, nodes, tags: get_tags(&mut r)?, bbox, idx, missing: flags & 1 != 0 })
+    Ok(Way { id, nodes, tags: get_tags(&mut r)?, bbox, idx, missing: flags & 1 != 0, expires: NOW })
 }
 
-fn rel_record(rel: &Relation) -> Vec<u8> {
+pub(crate) fn rel_record(rel: &Relation) -> Vec<u8> {
     let mut o = Writer::new();
     o.varint(rel.idx as u64);
     o.varint(rel.spatial as u64 | (rel.bbox.is_empty() as u64) << 1);
@@ -384,7 +422,7 @@ fn rel_from(k: &[u8], v: &[u8]) -> Result<Relation> {
         let mid = r.varint()?;
         members.push(Member { mtype: ElemType::from_code(t as u8), id: mid, role: r.str_ref()?.into() });
     }
-    Ok(Relation { id, members, tags: get_tags(&mut r)?, bbox, idx, spatial: flags & 1 != 0 })
+    Ok(Relation { id, members, tags: get_tags(&mut r)?, bbox, idx, spatial: flags & 1 != 0, expires: NOW })
 }
 
 pub fn area_record(a: &Area) -> Vec<u8> {
@@ -446,7 +484,7 @@ pub fn tag_record(k: &str, v: &str, cell: Cell, id: Id) -> Vec<u8> {
 const ID_BLOCK: u64 = 4096;
 
 /// Threads for batched lookups in the id tables (see `IdTable::get_many`).
-const LOOKUP_THREADS: usize = 8;
+pub(crate) const LOOKUP_THREADS: usize = 8;
 
 /// Values of one fixed width by element id, in a file of (id offset, value)
 /// records sorted by id, with an in-memory index of blocks (base id, first
@@ -454,7 +492,7 @@ const LOOKUP_THREADS: usize = 8;
 /// a region are spread over the whole id range). Ids are expected in
 /// ascending order, as in sorted OSM files; otherwise they are sorted on disk
 /// when the table is frozen.
-struct IdTable {
+pub(crate) struct IdTable {
     path: PathBuf,
     tmp: PathBuf,
     width: usize,
@@ -468,13 +506,13 @@ struct IdTable {
 }
 
 impl IdTable {
-    fn create(tmp: &Path, name: &str, width: usize) -> Result<IdTable> {
+    pub(crate) fn create(tmp: &Path, name: &str, width: usize) -> Result<IdTable> {
         let path = tmp.join(format!("{name}.bin"));
         let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         Ok(IdTable { path, tmp: tmp.to_path_buf(), width, out: Some(BufWriter::with_capacity(1 << 20, f)), records: 0, index: Vec::new(), block_len: 0, last: None, unsorted: None, map: None })
     }
 
-    fn push(&mut self, id: Id, value: &[u8]) -> Result<()> {
+    pub(crate) fn push(&mut self, id: Id, value: &[u8]) -> Result<()> {
         if let Some(s) = &mut self.unsorted {
             return s.push(&id.to_be_bytes(), value);
         }
@@ -507,7 +545,7 @@ impl IdTable {
     }
 
     /// Finish writing; lookups work from now on.
-    fn freeze(&mut self) -> Result<()> {
+    pub(crate) fn freeze(&mut self) -> Result<()> {
         let Some(out) = self.out.take() else { return Ok(()) };
         let file = out.into_inner().map_err(|e| e.into_error())?;
         if let Some(mut s) = self.unsorted.take() {
@@ -555,7 +593,7 @@ impl IdTable {
     /// ranges, so the reads go forward through the file: one at a time, each
     /// lookup in a table larger than memory is a random read (the planet node
     /// table is 130 GB).
-    fn get_many<T: Copy + Send>(&self, refs: Vec<(Id, u32)>, decode: impl Fn(&[u8]) -> T + Sync) -> Vec<Option<T>> {
+    pub(crate) fn get_many<T: Copy + Send>(&self, refs: Vec<(Id, u32)>, decode: impl Fn(&[u8]) -> T + Sync) -> Vec<Option<T>> {
         // The lookups mostly wait for the disk: more threads than the
         // default pool keep more reads in flight.
         static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
@@ -704,15 +742,17 @@ struct Phase {
 }
 
 pub struct Loader<'d> {
-    app: Appender<'d>,
+    pub(crate) app: Appender<'d>,
     opts: BulkOptions,
     /// 0 nodes, 1 ways, 2 relations.
     stage: usize,
     phase: Phase,
     locations: Locations,
     ways: WayBoxes,
-    pending: Sorter,
-    members: Sorter,
+    pub(crate) pending: Sorter,
+    pub(crate) members: Sorter,
+    /// Changelog records: kind(1) stamp(8) id(8).
+    pub(crate) changes: Sorter,
     /// Ways and relations waiting for their geometry, which is looked up for a
     /// whole batch at once (see `IdTable::get_many`).
     ways_batch: Vec<(Way, Option<Meta>, Option<String>)>,
@@ -740,6 +780,9 @@ impl<'d> Loader<'d> {
         if !opts.meta {
             txn.set_info("meta", "no")?;
         }
+        if opts.attic {
+            txn.enable_attic()?;
+        }
         let mut app = Appender::new(txn);
         // A crash from here on leaves a database marked as incomplete.
         app.checkpoint()?;
@@ -752,6 +795,7 @@ impl<'d> Loader<'d> {
             ways: WayBoxes(IdTable::create(&opts.tmp, "way-boxes", 24)?),
             pending: Sorter::new(&opts.tmp, "pending", small),
             members: Sorter::new(&opts.tmp, "members", small),
+            changes: Sorter::new(&opts.tmp, "changes", small),
             ways_batch: Vec::new(),
             rels_batch: Vec::new(),
             batch_refs: 0,
@@ -780,7 +824,7 @@ impl<'d> Loader<'d> {
     }
 
     /// Write the tables of the current kind and start the next one.
-    fn next_stage(&mut self) -> Result<()> {
+    pub(crate) fn next_stage(&mut self) -> Result<()> {
         // Positions are complete once the ways start, way boxes once the relations start.
         match self.stage {
             0 => self.locations.0.freeze()?,
@@ -798,7 +842,7 @@ impl<'d> Loader<'d> {
 
     fn write_phase(&mut self, ph: Phase) -> Result<()> {
         let kind = ph.kind;
-        eprintln!("import: {} elements read, writing {} tables ({:.0?})", self.elements, kind.elem_type().name(), self.start.elapsed());
+        crate::say!("import: {} elements read, writing {} tables ({:.0?})", self.elements, kind.elem_type().name(), self.start.elapsed());
         let app = &mut self.app;
         // Ids first: they reveal duplicate elements before anything else is written.
         write_ids(app, kind, &mut ph.ids.finish()?)?;
@@ -810,11 +854,11 @@ impl<'d> Loader<'d> {
         }
         drop(data);
         write_chunks(app, Table::Meta(kind), &mut ph.meta.finish()?, meta_from)?;
-        write_tags(app, kind, &mut ph.tags.finish()?)?;
+        write_tags(app, Raw::Tags(kind), &mut ph.tags.finish()?)?;
         app.checkpoint()
     }
 
-    fn add_common(&mut self, cell: Cell, id: Id, tags: &Tags, meta: Option<Meta>, user: Option<String>, record: Vec<u8>) -> Result<()> {
+    pub(crate) fn add_common(&mut self, cell: Cell, id: Id, tags: &Tags, meta: Option<Meta>, user: Option<String>, record: Vec<u8>) -> Result<()> {
         let key = chunk_key(cell, id);
         self.phase.data.push(&key, &record)?;
         self.phase.ids.push(&id.to_be_bytes(), &cell.to_bytes())?;
@@ -823,16 +867,16 @@ impl<'d> Loader<'d> {
         }
         if let Some(m) = meta {
             self.max_timestamp = self.max_timestamp.max(m.timestamp);
+            if self.opts.attic {
+                let mut k = Vec::with_capacity(17);
+                k.push(self.phase.kind as u8);
+                k.extend_from_slice(&stamp_of(m.timestamp).to_be_bytes());
+                k.extend_from_slice(&id.to_be_bytes());
+                self.changes.push(&k, &[])?;
+            }
             if self.opts.meta {
                 self.phase.meta.push(&key, &meta_record(&m))?;
-                let name = user.unwrap_or_default();
-                match self.users.get_mut(&m.uid) {
-                    Some(n) if *n != name => *n = name,
-                    Some(_) => {}
-                    None => {
-                        self.users.insert(m.uid, name);
-                    }
-                }
+                self.note_user(m.uid, user.as_deref().unwrap_or(""));
             }
         }
         Ok(())
@@ -855,7 +899,7 @@ impl<'d> Loader<'d> {
         }
         self.elements += 1;
         if self.elements % 50_000_000 == 0 {
-            eprintln!("import: {} elements read ({:.0?})", self.elements, self.start.elapsed());
+            crate::say!("import: {} elements read ({:.0?})", self.elements, self.start.elapsed());
         }
         match c.elem {
             Elem::Node(n) => {
@@ -946,8 +990,24 @@ impl<'d> Loader<'d> {
         Ok(())
     }
 
+    /// Note the user name of a uid; the last name seen wins.
+    pub(crate) fn note_user(&mut self, uid: u32, name: &str) {
+        match self.users.get_mut(&uid) {
+            Some(n) if n != name => *n = name.to_string(),
+            Some(_) => {}
+            None => {
+                self.users.insert(uid, name.to_string());
+            }
+        }
+    }
+
     /// Write the remaining tables and mark the import complete.
-    pub fn finish(mut self) -> Result<()> {
+    pub fn finish(self) -> Result<()> {
+        self.finish_with(|_| Ok(()))
+    }
+
+    /// `finish`, with more tables written by `extra` before the commit.
+    pub(crate) fn finish_with(mut self, extra: impl FnOnce(&mut Appender) -> Result<()>) -> Result<()> {
         while self.stage < 2 {
             self.next_stage()?;
         }
@@ -958,7 +1018,10 @@ impl<'d> Loader<'d> {
         let pending = std::mem::replace(&mut self.pending, Sorter::new(&self.opts.tmp, "x", 0));
         write_keys(&mut self.app, Raw::Pending, &mut pending.finish()?)?;
         let members = std::mem::replace(&mut self.members, Sorter::new(&self.opts.tmp, "x", 0));
-        write_members(&mut self.app, &mut members.finish()?)?;
+        write_members(&mut self.app, Raw::RelMembers, &mut members.finish()?)?;
+        let changes = std::mem::replace(&mut self.changes, Sorter::new(&self.opts.tmp, "x", 0));
+        write_changes(&mut self.app, &mut changes.finish()?)?;
+        extra(&mut self.app)?;
         let mut users: Vec<(u32, String)> = std::mem::take(&mut self.users).into_iter().collect();
         users.sort_unstable();
         for (uid, name) in users {

@@ -1,14 +1,14 @@
 //! The `out` statement (docs/spec/output.md §5–§7, §11).
 
 use super::Engine;
-use super::geom::way_vertices;
+use crate::store::Kind;
+use super::geom::{way_vertices, way_vertices_by_state};
 use super::set::Set;
 use crate::geo::{BBox, Pt, Rect, ilon_of_x, lat_of, lon_of};
 use crate::model::*;
 use crate::output::flags::*;
 use crate::output::{GeomOut, Item, TagList, LatLon, MemberGeom, MetaOut, calc_bounds, combine_bounds};
 use crate::ql::ast::{GeomMode, Order, OutMode, OutOpts};
-use crate::store::Kind;
 use anyhow::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::io::Write;
@@ -55,7 +55,7 @@ fn plain_minmax(pts: &[LatLon]) -> Option<(f64, f64, f64, f64)> {
     Some(b)
 }
 
-fn inside_clip(p: Pt, b: &BBox) -> bool {
+pub fn inside_clip(p: Pt, b: &BBox) -> bool {
     use crate::geo::{ilat, ilon};
     let (s, n, w, e) = (ilat(b.south), ilat(b.north), ilon(b.west), ilon(b.east));
     let lo = p.ilon();
@@ -75,16 +75,36 @@ pub(crate) fn cpp_keeps_partial_way(idx: u32) -> bool {
 /// Way positions as the C++ geometry store yields them: with a missing
 /// node, only ways whose C++ index stores geometry (compound, bit 0 clear)
 /// keep their other positions; others have no geometry at all.
-fn cpp_way_positions(v: Vec<Option<Pt>>, idx: u32) -> Vec<Option<Pt>> {
+pub fn cpp_way_positions(v: Vec<Option<Pt>>, idx: u32) -> Vec<Option<Pt>> {
     if v.iter().any(|p| p.is_none()) && !cpp_keeps_partial_way(idx) {
         return Vec::new();
     }
     v
 }
 
+/// Way positions inside a bbox, with the neighbours of segments that cross it.
+pub fn clip_way(v: &[Option<Pt>], b: &BBox) -> Vec<Option<Pt>> {
+    let n = v.len();
+    (0..n)
+        .map(|i| {
+            let p = v[i]?;
+            let seg = |a: Option<Pt>, c: Pt| a.is_some_and(|a| crate::geo::bbox_intersects(b, ll(a), ll(c)));
+            let keep = inside_clip(p, b) || (i > 0 && seg(v[i - 1], p)) || (i + 1 < n && v[i + 1].is_some_and(|nx| crate::geo::bbox_intersects(b, ll(p), ll(nx))));
+            keep.then_some(p)
+        })
+        .collect()
+}
+
+/// Positions of a relation's member way next to or inside a bbox.
+pub fn clip_member_way(v: &[Option<Pt>], b: &BBox) -> Vec<Option<Pt>> {
+    let n = v.len();
+    let inside = |p: Option<Pt>| p.is_some_and(|p| inside_clip(p, b));
+    (0..n).map(|i| (inside(v[i]) || (i > 0 && inside(v[i - 1])) || (i + 1 < n && inside(v[i + 1]))).then_some(v[i]).flatten()).collect()
+}
+
 /// Geometry of a way for printing. Missing nodes are invalid positions in
 /// `geom` and the C++ sentinel coordinate in `bb`/`center`.
-fn way_geom(v: &[Option<Pt>], fl: u32, clip: Option<&BBox>) -> GeomOut {
+pub fn way_geom(v: &[Option<Pt>], fl: u32, clip: Option<&BBox>) -> GeomOut {
     let mut g = GeomOut::default();
     if fl & GEOMETRY != 0 {
         if v.is_empty() {
@@ -92,17 +112,9 @@ fn way_geom(v: &[Option<Pt>], fl: u32, clip: Option<&BBox>) -> GeomOut {
             g.bounds = Some((100.0, 200.0, 100.0, 200.0));
             return g;
         }
-        let n = v.len();
         let pts: Vec<Option<LatLon>> = match clip {
             None => v.iter().map(|p| p.map(ll)).collect(),
-            Some(b) => (0..n)
-                .map(|i| {
-                    let p = v[i]?;
-                    let seg = |a: Option<Pt>, c: Pt| a.is_some_and(|a| crate::geo::bbox_intersects(b, ll(a), ll(c)));
-                    let keep = inside_clip(p, b) || (i > 0 && seg(v[i - 1], p)) || (i + 1 < n && v[i + 1].is_some_and(|nx| crate::geo::bbox_intersects(b, ll(p), ll(nx))));
-                    keep.then(|| ll(p))
-                })
-                .collect(),
+            Some(b) => clip_way(v, b).into_iter().map(|p| p.map(ll)).collect(),
         };
         let valid: Vec<LatLon> = pts.iter().flatten().copied().collect();
         g.bounds = calc_bounds(valid.iter());
@@ -198,11 +210,26 @@ impl<'s, W: Write> Engine<'s, W> {
         let qt = o.order == Order::Quadtile;
         let clip = o.geom_bbox.as_ref();
         let want_meta = fl & META != 0;
+        // At `NOW`, C++ prints attic elements of a set (left by `retro`)
+        // only without tags, and without geometry.
+        let now = self.f.time() == NOW;
+        let history = self.f.has_read_history();
+        let shown = |expires: Stamp| expires == NOW || !now || fl & TAGS == 0;
 
         // Nodes
-        let mut nodes: Vec<&Node> = s.nodes.iter().collect();
+        let mut nodes: Vec<&Node> = if history {
+            s.nodes.iter().filter(|n| shown(n.expires)).collect()
+        } else {
+            s.nodes.iter().collect()
+        };
         if qt {
-            nodes.sort_by_key(|n| (crate::geo::tile_of(n.pos), n.id));
+            if history {
+                nodes.sort_by_key(|n| (n.expires != NOW, crate::geo::tile_of(n.pos), n.id));
+            } else {
+                nodes.sort_by_key(|n| (crate::geo::tile_of(n.pos), n.id));
+            }
+        } else if history {
+            nodes.sort_by_key(|n| (n.id, n.expires != NOW));
         }
         let nodes: Vec<&Node> = nodes.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
         remaining -= nodes.len() as u64;
@@ -211,7 +238,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut metas: Vec<Option<Meta>> = Vec::new();
         for (i, win) in nodes.chunks(WINDOW).enumerate() {
             if want_meta && i % META_WINDOWS == 0 {
-                metas = self.f.meta_in_order(Kind::Node, &meta_span(&nodes, i).iter().map(|n| (n.cell(), n.id)).collect::<Vec<_>>())?;
+                metas = self.print_meta(meta_span(&nodes, i))?;
             }
             let mw = meta_window(&metas, i, win.len());
             let users = self.users_for(mw.iter().flatten())?;
@@ -225,9 +252,19 @@ impl<'s, W: Write> Engine<'s, W> {
         }
 
         // Ways
-        let mut ways: Vec<&Way> = s.ways.iter().collect();
+        let mut ways: Vec<&Way> = if history {
+            s.ways.iter().filter(|w| shown(w.expires)).collect()
+        } else {
+            s.ways.iter().collect()
+        };
         if qt {
-            ways.sort_by_key(|w| (crate::geo::cpp_index_order(w.idx), w.id));
+            if history {
+                ways.sort_by_key(|w| (w.expires != NOW, crate::geo::cpp_index_order(w.idx), w.id));
+            } else {
+                ways.sort_by_key(|w| (crate::geo::cpp_index_order(w.idx), w.id));
+            }
+        } else if history {
+            ways.sort_by_key(|w| (w.id, w.expires != NOW));
         }
         let ways: Vec<&Way> = ways.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
         remaining -= ways.len() as u64;
@@ -236,14 +273,21 @@ impl<'s, W: Write> Engine<'s, W> {
         let boxes = fl & GEOMETRY == 0;
         #[cfg(test)]
         let boxes = boxes && !BOXES_OFF.get();
-        let by_box = |w: &Way| boxes && !w.missing && !w.bbox.is_empty();
+        let by_box = |w: &Way| boxes && w.expires == NOW && !w.missing && !w.bbox.is_empty();
         let mut metas: Vec<Option<Meta>> = Vec::new();
         for (i, win) in ways.chunks(WINDOW).enumerate() {
             // the vertices of a window are dropped with it
             let _scope = self.f.limits.mem_scope();
-            let mut verts = if need_geom { way_vertices(&self.f, &win.iter().copied().filter(|w| !by_box(w)).collect::<Vec<&Way>>())? } else { HashMap::default() };
+            let needs_vertices: Vec<_> = if need_geom {
+                win.iter().copied().filter(|w| !by_box(w) && !(now && w.expires != NOW)).collect()
+            } else {
+                Vec::new()
+            };
+            let historical = history && needs_vertices.iter().any(|w| w.expires != NOW);
+            let mut attic_verts = if historical { way_vertices_by_state(&self.f, &needs_vertices)? } else { HashMap::default() };
+            let mut verts = if historical || needs_vertices.is_empty() { HashMap::default() } else { way_vertices(&self.f, &needs_vertices)? };
             if want_meta && i % META_WINDOWS == 0 {
-                metas = self.f.meta_in_order(Kind::Way, &meta_span(&ways, i).iter().map(|w| (w.cell(), w.id)).collect::<Vec<_>>())?;
+                metas = self.print_meta(meta_span(&ways, i))?;
             }
             let mw = meta_window(&metas, i, win.len());
             let users = self.users_for(mw.iter().flatten())?;
@@ -251,7 +295,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 .iter()
                 .enumerate()
                 .map(|(k, w)| {
-                    let g = match verts.remove(&w.id) {
+                    let g = match if historical { attic_verts.remove(&(w.id, w.expires)) } else { verts.remove(&w.id) } {
                         Some(v) => way_geom(&cpp_way_positions(v, w.idx), fl, clip),
                         None if need_geom && by_box(w) => box_geom(&w.bbox, fl),
                         None => GeomOut::default(),
@@ -264,9 +308,19 @@ impl<'s, W: Write> Engine<'s, W> {
         }
 
         // Relations
-        let mut rels: Vec<&Relation> = s.rels.iter().collect();
+        let mut rels: Vec<&Relation> = if history {
+            s.rels.iter().filter(|r| shown(r.expires)).collect()
+        } else {
+            s.rels.iter().collect()
+        };
         if qt {
-            rels.sort_by_key(|r| (crate::geo::cpp_index_order(r.idx), r.id));
+            if history {
+                rels.sort_by_key(|r| (r.expires != NOW, crate::geo::cpp_index_order(r.idx), r.id));
+            } else {
+                rels.sort_by_key(|r| (crate::geo::cpp_index_order(r.idx), r.id));
+            }
+        } else if history {
+            rels.sort_by_key(|r| (r.id, r.expires != NOW));
         }
         let rels: Vec<&Relation> = rels.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
         remaining -= rels.len() as u64;
@@ -274,12 +328,12 @@ impl<'s, W: Write> Engine<'s, W> {
         for (i, win) in rels.chunks(WINDOW).enumerate() {
             let _scope = self.f.limits.mem_scope();
             if want_meta && i % META_WINDOWS == 0 {
-                metas = self.f.meta_in_order(Kind::Relation, &meta_span(&rels, i).iter().map(|r| (r.cell(), r.id)).collect::<Vec<_>>())?;
+                metas = self.print_meta(meta_span(&rels, i))?;
             }
             let mw = meta_window(&metas, i, win.len());
             let users = self.users_for(mw.iter().flatten())?;
-            let boxed = if need_geom && boxes && clip.is_none() { self.rels_by_box(win)? } else { HashSet::default() };
-            let open: Vec<&Relation> = win.iter().copied().filter(|r| !boxed.contains(&r.id)).collect();
+            let boxed = if need_geom && boxes && clip.is_none() && (!history || win.iter().all(|r| r.expires == NOW)) { self.rels_by_box(win)? } else { HashSet::default() };
+            let open: Vec<&Relation> = win.iter().copied().filter(|r| !boxed.contains(&r.id) && !(now && r.expires != NOW)).collect();
             let (npos, wverts) = if need_geom { self.member_geometry(&open)? } else { (HashMap::default(), HashMap::default()) };
             let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
                 .iter()
@@ -287,7 +341,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 .map(|(k, r)| {
                     let g = if boxed.contains(&r.id) {
                         box_geom(&r.bbox, fl)
-                    } else if need_geom {
+                    } else if need_geom && !(now && r.expires != NOW) {
                         rel_geom(r, fl, clip, &npos, &wverts)
                     } else {
                         GeomOut::default()
@@ -320,6 +374,14 @@ impl<'s, W: Write> Engine<'s, W> {
             self.p.item(&Item::Derived { tname: &d.tname, id: d.id, tags: TagList::Pairs(&d.tags) }, fl, &g, None)?;
         }
         Ok(())
+    }
+
+    fn print_meta<T: crate::update::Stored>(&self, elems: &[&T]) -> Result<Vec<Option<Meta>>> {
+        if !self.f.has_read_history() || elems.iter().all(|e| e.expires() == NOW) {
+            return self.f.meta_in_order(T::KIND, &elems.iter().map(|e| (e.cell(), e.id())).collect::<Vec<_>>());
+        }
+        let metas = self.f.metas_of(elems)?;
+        Ok(elems.iter().map(|e| metas.get(&e.set_key()).copied()).collect())
     }
 
     fn users_for<'m>(&self, metas: impl Iterator<Item = &'m Meta>) -> Result<HashMap<u32, String>> {
@@ -374,7 +436,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     #[allow(clippy::type_complexity)]
-    fn member_geometry(&self, rels: &[&Relation]) -> Result<(HashMap<Id, Pt>, HashMap<Id, (u32, Vec<Option<Pt>>)>)> {
+    pub fn member_geometry(&self, rels: &[&Relation]) -> Result<(HashMap<Id, Pt>, HashMap<Id, (u32, Vec<Option<Pt>>)>)> {
         let mut nids = Vec::new();
         let mut wids = Vec::new();
         for r in rels {
@@ -428,18 +490,10 @@ fn rel_geom(r: &Relation, fl: u32, clip: Option<&BBox>, npos: &HashMap<Id, Pt>, 
                 }
                 ElemType::Way => {
                     let v = way_pts(m.id);
-                    let n = v.len();
-                    let inside = |p: Option<Pt>, b: &BBox| p.is_some_and(|p| inside_clip(p, b));
-                    let pts: Vec<Option<LatLon>> = (0..n)
-                        .map(|i| {
-                            let p = v[i]?;
-                            let keep = match clip {
-                                None => true,
-                                Some(b) => inside_clip(p, b) || (i > 0 && inside(v[i - 1], b)) || (i + 1 < n && inside(v[i + 1], b)),
-                            };
-                            keep.then(|| ll(p))
-                        })
-                        .collect();
+                    let pts: Vec<Option<LatLon>> = match clip {
+                        None => v.iter().map(|p| p.map(ll)).collect(),
+                        Some(b) => clip_member_way(&v, b).into_iter().map(|p| p.map(ll)).collect(),
+                    };
                     let valid: Vec<LatLon> = pts.iter().flatten().copied().collect();
                     if let Some(b) = calc_bounds(valid.iter()) {
                         parts.push(b);

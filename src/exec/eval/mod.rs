@@ -16,7 +16,6 @@ use crate::geo::cartesian;
 use crate::model::*;
 use crate::output::{DGeom, LatLon};
 use crate::ql::ast::*;
-use crate::store::Kind;
 use anyhow::Result;
 use num::{date, dbl, fix, g14, int, pdbl, truthy};
 use rustc_hash::FxHashMap;
@@ -53,6 +52,18 @@ pub enum El<'a> {
 }
 
 impl<'a> El<'a> {
+    /// `key` with the state of the element.
+    fn state_key(&self) -> (u8, Id, Stamp) {
+        let (kind, id) = self.key();
+        let expires = match self {
+            El::N(n) => n.expires,
+            El::W(w) => w.expires,
+            El::R(r) => r.expires,
+            _ => NOW,
+        };
+        (kind, id, expires)
+    }
+
     fn key(&self) -> (u8, Id) {
         match self {
             El::N(n) => (0, n.id),
@@ -109,13 +120,13 @@ pub struct Cx<'a> {
 pub fn ordered(s: &Set) -> Vec<El<'_>> {
     let mut out = Vec::with_capacity(s.len());
     let mut nodes: Vec<&Node> = s.nodes.iter().collect();
-    nodes.sort_by_key(|n| (crate::geo::tile_of(n.pos), n.id));
+    nodes.sort_by_key(|n| (n.expires != NOW, crate::geo::tile_of(n.pos), n.id));
     out.extend(nodes.into_iter().map(El::N));
     let mut ways: Vec<&Way> = s.ways.iter().collect();
-    ways.sort_by_key(|w| (crate::geo::cpp_index_order(w.idx), w.id));
+    ways.sort_by_key(|w| (w.expires != NOW, crate::geo::cpp_index_order(w.idx), w.id));
     out.extend(ways.into_iter().map(El::W));
     let mut rels: Vec<&Relation> = s.rels.iter().collect();
-    rels.sort_by_key(|r| (crate::geo::cpp_index_order(r.idx), r.id));
+    rels.sort_by_key(|r| (r.expires != NOW, crate::geo::cpp_index_order(r.idx), r.id));
     out.extend(rels.into_iter().map(El::R));
     let mut areas: Vec<&Area> = s.areas.iter().collect();
     areas.sort_by_key(|a| (crate::geo::cpp_index_order(a.idx), a.id));
@@ -151,8 +162,8 @@ const MULTIPLE: &str = "< multiple values found >";
 pub struct Evaluator<'e, 's, W: Write> {
     eng: &'e Engine<'s, W>,
     agg_cache: RefCell<FxHashMap<(usize, Option<String>), Option<V>>>,
-    meta_cache: RefCell<FxHashMap<(u8, Id), Option<Meta>>>,
-    geom_cache: RefCell<FxHashMap<(u8, Id), DGeom>>,
+    meta_cache: RefCell<FxHashMap<(u8, Id, Stamp), Option<Meta>>>,
+    geom_cache: RefCell<FxHashMap<(u8, Id, Stamp), DGeom>>,
     /// Member ways of relations, loaded by `prefetch`.
     way_cache: RefCell<FxHashMap<Id, Rc<Way>>>,
     /// Keys of the sets used by `S::=`, computed once per statement.
@@ -381,30 +392,36 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     pub fn prefetch_meta(&self, els: &[El]) -> Result<()> {
-        for (kind, code) in [(Kind::Node, 0u8), (Kind::Way, 1), (Kind::Relation, 2)] {
-            let ids: Vec<Id> = els.iter().filter(|e| e.key().0 == code).map(|e| e.key().1).collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let metas = self.eng.f.meta(kind, &ids)?;
-            let mut cache = self.meta_cache.borrow_mut();
-            for id in ids {
-                cache.insert((code, id), metas.get(&id).copied());
-            }
+        self.load_meta(0, els.iter().filter_map(|e| if let El::N(n) = e { Some(*n) } else { None }).collect())?;
+        self.load_meta(1, els.iter().filter_map(|e| if let El::W(w) = e { Some(*w) } else { None }).collect())?;
+        self.load_meta(2, els.iter().filter_map(|e| if let El::R(r) = e { Some(*r) } else { None }).collect())
+    }
+
+    fn load_meta<T: crate::update::Stored>(&self, code: u8, elems: Vec<&T>) -> Result<()> {
+        let metas = self.eng.f.metas_of(&elems)?;
+        let mut cache = self.meta_cache.borrow_mut();
+        for e in elems {
+            cache.insert((code, e.id(), e.expires()), metas.get(&e.set_key()).copied());
         }
         Ok(())
     }
 
     fn meta(&self, el: El) -> Result<Option<Meta>> {
-        let key = el.key();
-        if key.0 > 2 {
-            return Ok(None);
-        }
+        let key = match el {
+            El::N(n) => (0, n.id, n.expires),
+            El::W(w) => (1, w.id, w.expires),
+            El::R(r) => (2, r.id, r.expires),
+            _ => return Ok(None),
+        };
         if let Some(m) = self.meta_cache.borrow().get(&key) {
             return Ok(*m);
         }
-        let kind = [Kind::Node, Kind::Way, Kind::Relation][key.0 as usize];
-        let m = self.eng.f.meta(kind, &[key.1])?.get(&key.1).copied();
+        let m = match el {
+            El::N(n) => self.eng.f.metas_of(&[n])?.get(&(n.id, n.expires)).copied(),
+            El::W(w) => self.eng.f.metas_of(&[w])?.get(&(w.id, w.expires)).copied(),
+            El::R(r) => self.eng.f.metas_of(&[r])?.get(&(r.id, r.expires)).copied(),
+            _ => None,
+        };
         self.meta_cache.borrow_mut().insert(key, m);
         Ok(m)
     }
@@ -434,7 +451,7 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         if let El::N(n) = el {
             return Ok(DGeom::Point((n.pos.lat(), n.pos.lon())));
         }
-        let key = el.key();
+        let key = el.state_key();
         if let Some(g) = self.geom_cache.borrow().get(&key) {
             return Ok(g.clone());
         }
@@ -1238,6 +1255,21 @@ fn count_members(name: &str, args: &[Expr], el: Option<El>) -> usize {
 impl<'s, W: Write> Engine<'s, W> {
     pub fn eval_global(&mut self, e: &Expr) -> Result<String> {
         Evaluator::new(self).s(e, Cx::default())
+    }
+
+    /// The value of `e` for the nodes, ways and relations of a set.
+    pub fn eval_elements(&self, s: &Set, e: &Expr) -> Result<[Vec<(Id, String)>; 3]> {
+        let ev = Evaluator::new(self);
+        let els = ordered(s);
+        ev.prefetch(&els, [e])?;
+        let mut out = [Vec::new(), Vec::new(), Vec::new()];
+        for el in &els {
+            let (kind, id) = el.key();
+            if kind <= 2 {
+                out[kind as usize].push((id, ev.s(e, Cx { el: Some(*el), pos: None, key: None })?));
+            }
+        }
+        Ok(out)
     }
 
     pub fn filter_if<T: QElem>(&mut self, cands: Vec<T>, exprs: &[Expr]) -> Result<Vec<T>> {

@@ -86,7 +86,7 @@ fn cell(p: &P) -> u32 {
 
 const S_THRESHOLD: usize = 16;
 
-fn cpp_sort<T: Copy, F: Fn(&T, &T) -> bool>(v: &mut [T], lt: &F) {
+pub(crate) fn cpp_sort<T: Copy, F: Fn(&T, &T) -> bool>(v: &mut [T], lt: &F) {
     let n = v.len();
     if n == 0 {
         return;

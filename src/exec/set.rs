@@ -38,21 +38,47 @@ pub struct Set {
 
 pub trait HasId {
     fn id(&self) -> Id;
+    /// Identity in a set: the states of an element differ in `expires`.
+    fn key(&self) -> (Id, Stamp) {
+        (self.id(), NOW)
+    }
+    /// The C++ storage index.
+    fn storage_index(&self) -> u32 {
+        0
+    }
 }
 
 impl HasId for Node {
     fn id(&self) -> Id {
         self.id
     }
+    fn key(&self) -> (Id, Stamp) {
+        (self.id, self.expires)
+    }
+    fn storage_index(&self) -> u32 {
+        crate::geo::tile_of(self.pos)
+    }
 }
 impl HasId for Way {
     fn id(&self) -> Id {
         self.id
     }
+    fn key(&self) -> (Id, Stamp) {
+        (self.id, self.expires)
+    }
+    fn storage_index(&self) -> u32 {
+        self.idx
+    }
 }
 impl HasId for Relation {
     fn id(&self) -> Id {
         self.id
+    }
+    fn key(&self) -> (Id, Stamp) {
+        (self.id, self.expires)
+    }
+    fn storage_index(&self) -> u32 {
+        self.idx
     }
 }
 impl HasId for Area {
@@ -62,8 +88,8 @@ impl HasId for Area {
 }
 
 pub fn sort_dedup<T: HasId>(v: &mut Vec<T>) {
-    v.sort_by_key(|e| e.id());
-    v.dedup_by_key(|e| e.id());
+    v.sort_by_key(|e| e.key());
+    v.dedup_by_key(|e| e.key());
 }
 
 /// Merge two id-sorted vectors.
@@ -122,10 +148,32 @@ pub fn union_derived_into(mut acc: Vec<Derived>, add: &[Derived]) -> Vec<Derived
 }
 
 pub fn merge<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
+    let mut out = merge_keys(a, b);
+    one_attic_state_per_index(&mut out, b);
+    out
+}
+
+/// C++ unions compare elements of an index by id only: of two attic states of
+/// an element in the same storage index, only that of `later` stays.
+fn one_attic_state_per_index<T: HasId + Clone>(v: &mut Vec<T>, later: &[T]) {
+    let attic = |e: &T| e.key().1 != NOW;
+    let mut i = 0;
+    while i + 1 < v.len() {
+        let same = v[i].id() == v[i + 1].id() && attic(&v[i]) && attic(&v[i + 1]) && v[i].storage_index() == v[i + 1].storage_index();
+        if same {
+            let keep_first = later.binary_search_by_key(&v[i].key(), |e| e.key()).is_ok();
+            v.remove(if keep_first { i + 1 } else { i });
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn merge_keys<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
-        match a[i].id().cmp(&b[j].id()) {
+        match a[i].key().cmp(&b[j].key()) {
             std::cmp::Ordering::Less => {
                 out.push(a[i].clone());
                 i += 1;
@@ -158,6 +206,13 @@ impl<T: Clone> Part<'_, T> {
         match self {
             Part::Own(v) => v.len(),
             Part::Ref(v) => v.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Part::Own(v) => v,
+            Part::Ref(v) => v,
         }
     }
 
@@ -245,10 +300,10 @@ pub fn minus<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = Vec::with_capacity(a.len());
     let mut j = 0;
     for e in a {
-        while j < b.len() && b[j].id() < e.id() {
+        while j < b.len() && b[j].key() < e.key() {
             j += 1;
         }
-        if j < b.len() && b[j].id() == e.id() {
+        if j < b.len() && b[j].key() == e.key() {
             continue;
         }
         out.push(e.clone());
@@ -256,15 +311,15 @@ pub fn minus<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
     out
 }
 
-/// Elements of `a` whose id is in `b`.
+/// Elements of `a` that are in `b`.
 pub fn intersect<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = Vec::new();
     let mut j = 0;
     for e in a {
-        while j < b.len() && b[j].id() < e.id() {
+        while j < b.len() && b[j].key() < e.key() {
             j += 1;
         }
-        if j < b.len() && b[j].id() == e.id() {
+        if j < b.len() && b[j].key() == e.key() {
             out.push(e.clone());
         }
     }
@@ -272,7 +327,8 @@ pub fn intersect<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
 }
 
 pub fn contains_id<T: HasId>(v: &[T], id: Id) -> bool {
-    v.binary_search_by_key(&id, |e| e.id()).is_ok()
+    let i = v.partition_point(|e| e.id() < id);
+    v.get(i).is_some_and(|e| e.id() == id)
 }
 
 impl Set {
@@ -298,8 +354,8 @@ impl Set {
     /// of a part that nothing else holds are moved into the result, those
     /// of a stored set are copied: `(._; >;)` and `(node(...); way(...);)`
     /// copy nothing.
-    pub fn union_all(parts: Vec<std::rc::Rc<Set>>) -> Set {
-        fn cat<'a, T: HasId + Clone + 'static>(parts: &'a mut [Result<Set, std::rc::Rc<Set>>], own: impl Fn(&mut Set) -> &mut Vec<T>, shared: impl Fn(&'a Set) -> &'a Vec<T>) -> Vec<T> {
+    pub fn union_all(parts: Vec<std::rc::Rc<Set>>, historical: bool) -> Set {
+        fn cat<'a, T: HasId + Clone + 'static>(historical: bool, parts: &'a mut [Result<Set, std::rc::Rc<Set>>], own: impl Fn(&mut Set) -> &mut Vec<T>, shared: impl Fn(&'a Set) -> &'a Vec<T>) -> Vec<T> {
             let mut srcs: Vec<Part<'a, T>> = Vec::new();
             for p in parts.iter_mut() {
                 let src = match p {
@@ -309,6 +365,14 @@ impl Set {
                 if src.len() > 0 {
                     srcs.push(src);
                 }
+            }
+            if historical && srcs.len() > 1 && srcs.iter().any(|part| part.as_slice().iter().any(|e| e.key().1 != NOW)) {
+                let later = srcs.last().unwrap().as_slice();
+                let mut out: Vec<_> = srcs.iter().flat_map(|part| part.as_slice().iter().cloned()).collect();
+                out.sort_by_key(|e| e.key());
+                out.dedup_by_key(|e| e.key());
+                one_attic_state_per_index(&mut out, later);
+                return out;
             }
             match srcs.len() {
                 0 => Vec::new(),
@@ -348,10 +412,10 @@ impl Set {
             }
         }
         Set {
-            nodes: cat(&mut parts, |s| &mut s.nodes, |s| &s.nodes),
-            ways: cat(&mut parts, |s| &mut s.ways, |s| &s.ways),
-            rels: cat(&mut parts, |s| &mut s.rels, |s| &s.rels),
-            areas: cat(&mut parts, |s| &mut s.areas, |s| &s.areas),
+            nodes: cat(historical, &mut parts, |s| &mut s.nodes, |s| &s.nodes),
+            ways: cat(historical, &mut parts, |s| &mut s.ways, |s| &s.ways),
+            rels: cat(historical, &mut parts, |s| &mut s.rels, |s| &s.rels),
+            areas: cat(historical, &mut parts, |s| &mut s.areas, |s| &s.areas),
             derived,
         }
     }
@@ -422,7 +486,7 @@ mod tests {
     use std::rc::Rc;
 
     fn node(id: Id, v: &str) -> Node {
-        Node { id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("from", v)]) }
+        Node { expires: crate::model::NOW, id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("from", v)]) }
     }
 
     fn set(name: &str, ids: &[Id]) -> Set {
@@ -469,7 +533,7 @@ mod tests {
                     want = union_derived(&want, &p.derived);
                 }
             }
-            assert_eq!(Set::union_all(parts).derived, want, "{round}");
+            assert_eq!(Set::union_all(parts, false).derived, want, "{round}");
         }
     }
 
@@ -496,7 +560,7 @@ mod tests {
             let want = reference(&parts);
             MOVED.set(0);
             let owned = parts.iter().filter(|p| Rc::strong_count(p) == 1).count();
-            let got = Set::union_all(parts);
+            let got = Set::union_all(parts, false);
             assert_eq!(got.nodes, want, "{round}");
             assert_eq!(MOVED.get(), owned);
             assert_eq!(held.iter().map(|s| s.nodes.clone()).collect::<Vec<_>>(), before);
