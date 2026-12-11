@@ -12,10 +12,10 @@ serves the planet queries of [overpass.ch](https://overpass.ch).
 On the same hardware and full-planet data, the median response time was **5 ms with overpass-rust**
 and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#speed-on-the-planet).
 
-overpass-rust supports Overpass QL on current data, including areas and evaluators. Queries in the
-XML query language are translated to QL, except those with evaluator elements. History
-queries (`[date:]`, `[diff:]`, `[adiff:]` and the statements that go with them) are rejected with an
-error, and `out:popup`, `out:custom` and `local` are not implemented.
+overpass-rust supports Overpass QL, including areas and evaluators. Import a full-history
+file with `overpass import --history` to run `[date:]`, `[diff:]` and `[adiff:]`.
+XML input supports the date and diff settings. Use Overpass QL for timeline, retro, compare
+and changed. The `out:popup`, `out:custom` and `local` features are unavailable.
 
 ## Speed on the planet
 
