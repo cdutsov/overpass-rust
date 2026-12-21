@@ -160,6 +160,10 @@ $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
 
+Databases use storage format 2. A database written by an earlier version is refused with a hint;
+convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy). This
+also converts history (attic) data.
+
 For a server that stays up to date, run `serve` and `replicate` at the same time, and `make-areas`
 from time to time to rebuild the areas. `overpass <command> --help` lists the options of each
 command.

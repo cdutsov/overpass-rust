@@ -2,16 +2,18 @@
 //! `rules/areas.osm3s` with `osm3s_query --rules` (docs/spec/areas.md §3).
 
 use crate::exec::areageom::{self, Blocks, IC};
-use crate::exec::fetch::Fetch;
+use crate::exec::fetch::{Fetch, required_keys};
 use crate::exec::filter::TagFilter;
-use crate::geo::{Rect, cpp_calc_index, cpp_index_order};
+use crate::geo::{Cell, Pt, Rect, cpp_calc_index, cpp_index_order};
 use crate::model::*;
 use crate::bulk::Appender;
 use crate::sorter::Sorter;
-use crate::store::codec;
-use crate::store::{Db, Kind, Raw, Table};
+use crate::store::codec::{self, Pick, TagTest};
+use crate::store::{Db, Kind, Raw, Snapshot, Table};
 use anyhow::Result;
-use rustc_hash::FxHashSet;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::sync::Mutex;
 
 #[derive(Default, Debug)]
 pub struct AreaReport {
@@ -53,9 +55,21 @@ fn tiles_rect(used: &[u32]) -> Rect {
     r
 }
 
-/// Candidate relations handled per snapshot. Snapshots are renewed so that a
-/// long run does not pin old pages that concurrent updates have freed.
-const GROUP: usize = 2000;
+/// Most candidate relations whose areas are computed before they go to the
+/// sorters; they are read from short-lived snapshots (`build_group`), so that
+/// a long run does not pin old pages that concurrent updates have freed.
+const GROUP: usize = 4000;
+
+/// Most member ways of the candidates of a group, unless it is one
+/// candidate. A group holds its ways, their node positions and geometries
+/// and the records that wait for the sorters at once, and that memory is not
+/// part of the budget of the sorters; the first candidates in index order
+/// are the largest relations (countries and states), which would come 4000
+/// at once. A chunk that two groups need is read by both: on Germany, groups
+/// of 16000, 32000 and 64000 ways took 4.9, 4.2 and 3.8 s, with the anon
+/// peak of the process at 0.66-0.94 GB (0.46-0.49 GB when every part read
+/// its own ways and nodes, in 7.3 s).
+const GROUP_WAYS: usize = 32_000;
 
 /// Compute all areas from the current data and replace the stored ones
 /// (areas whose relation is deleted or no longer qualifies disappear; a
@@ -74,67 +88,43 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
     let mut ids_s = Sorter::new(tmp, "area-ids", memory / 10);
     let mut tags = Sorter::new(tmp, "area-tags", memory / 10);
     let mut blocks_s = Sorter::new(tmp, "area-blocks", memory * 4 / 10);
-    // Candidates in C++ order (index order, then id).
-    let (base, order) = {
-        let snap = db.snapshot()?;
-        let f = Fetch::new(&snap);
-        let mut ids: FxHashSet<Id> = FxHashSet::default();
-        for rule in rules() {
-            let pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
-            for chunk in pairs.chunks(50_000) {
-                for r in f.at::<Relation>(chunk.to_vec())? {
-                    if rule.iter().all(|t| t.matches(&r.tags)) {
-                        ids.insert(r.id);
-                    }
-                }
-            }
-        }
-        let mut ids: Vec<Id> = ids.into_iter().collect();
-        ids.sort_unstable();
-        let mut order: Vec<(u64, Id)> = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(50_000) {
-            for r in f.by_ids::<Relation>(chunk)? {
-                let (a, b) = cpp_index_order(r.idx);
-                order.push(((a as u64) << 32 | b as u64, r.id));
-            }
-        }
-        order.sort_unstable();
-        (snap.info("osm_base")?.unwrap_or_default(), order)
+    // The candidates are independent of each other: a group is computed on a
+    // pool of its own, as large as the pool of a query (`--threads`; the
+    // server answers queries meanwhile), and the results go to the sorters
+    // in candidate order. One thread: a group is computed on this thread.
+    // Each phase of a group (relations, ways, node positions, geometry) is
+    // spread over the pool, so that every chunk is read once per group and
+    // not once per part of it.
+    let threads = crate::exec::threads();
+    let pool = if threads > 1 { rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok() } else { None };
+    let threads = if pool.is_some() { threads } else { 1 };
+    let on_pool = |f: &(dyn Fn() -> Result<Vec<Built>> + Sync)| match &pool {
+        Some(pool) => pool.install(f),
+        None => f(),
     };
+    let (base, order) = match &pool {
+        Some(pool) => pool.install(|| consistent(threads, |n| candidates(db, n))),
+        None => consistent(1, |n| candidates(db, n)),
+    }?;
     report.candidates = order.len();
-    for group in order.chunks(GROUP) {
-        let snap = db.snapshot()?;
-        let f = Fetch::new(&snap);
-        let gids: Vec<Id> = group.iter().map(|(_, id)| *id).collect();
-        let mut by_id: rustc_hash::FxHashMap<Id, Relation> = f.by_ids::<Relation>(&gids)?.into_iter().map(|r| (r.id, r)).collect();
-        for id in gids {
-            // Deleted since the candidates were collected.
-            let Some(rel) = by_id.remove(&id) else { continue };
-            let (area, blocks) = match build(&f, rel, &mut report)? {
-                Some(built) => built,
-                None => match stored_area(&snap, &f, id)? {
-                    Some(old) => {
-                        report.kept += 1;
-                        old
-                    }
-                    None => continue,
-                },
-            };
+    for group in runs(&order, GROUP, GROUP_WAYS) {
+        let built = on_pool(&|| consistent(threads, |n| build_group(db, group, n)))?;
+        for b in built {
+            report.remarks.extend(b.remarks);
+            let Some(r) = b.recs else { continue };
+            report.kept += b.kept as usize;
             report.created += 1;
-            let cell = area.cell();
-            let key = crate::store::chunk_key(cell, area.id);
-            data.push(&key, &crate::bulk::area_record(&area))?;
-            ids_s.push(&area.id.to_be_bytes(), &cell.to_bytes())?;
-            for (k, v) in area.tags.iter() {
-                tags.push(&crate::bulk::tag_record(k, v, cell, area.id), &[])?;
+            data.push(&crate::store::chunk_key(r.cell, r.id), &r.data)?;
+            ids_s.push(&r.id.to_be_bytes(), &r.cell.to_bytes())?;
+            for t in &r.tags {
+                tags.push(t, &[])?;
             }
-            for (tile, bs) in &blocks {
-                let mut k = tile.to_be_bytes().to_vec();
-                k.extend_from_slice(&(area.id as u32).to_be_bytes());
-                blocks_s.push(&k, &codec::encode_area_blocks(bs))?;
+            for (k, v) in &r.blocks {
+                blocks_s.push(k, v)?;
             }
         }
     }
+    drop(pool);
     let mut txn = db.write()?;
     for t in [Raw::Chunks(Table::Data(Kind::Area)), Raw::Chunks(Table::Meta(Kind::Area)), Raw::Ids(Kind::Area), Raw::Tags(Kind::Area), Raw::AreaBlocks] {
         txn.clear(t)?;
@@ -155,6 +145,338 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
     Ok(report)
 }
 
+/// A candidate relation: its place in the C++ order (index order), its id
+/// and the number of its member ways.
+type Candidate = (u64, Id, usize);
+
+/// Most candidates of a part, the unit in which a group builds its areas
+/// once the ways and nodes are read.
+const PART: usize = 32;
+
+/// Most member ways of the candidates of a part, unless it is one candidate:
+/// the work for a candidate grows with them, and a group waits for its
+/// longest part.
+const PART_WAYS: usize = 512;
+
+/// `cands` cut into runs of at most `max` candidates with at most `max_ways`
+/// member ways; a candidate with more is a run of its own.
+fn runs(cands: &[Candidate], max: usize, max_ways: usize) -> Vec<&[Candidate]> {
+    let mut out = Vec::new();
+    let (mut start, mut ways) = (0, 0);
+    for (i, c) in cands.iter().enumerate() {
+        if i > start && (i - start >= max || ways + c.2 > max_ways) {
+            out.push(&cands[start..i]);
+            (start, ways) = (i, 0);
+        }
+        ways += c.2;
+    }
+    if start < cands.len() {
+        out.push(&cands[start..]);
+    }
+    out
+}
+
+/// What one candidate gives: its remarks and the records of its area.
+#[derive(Default)]
+struct Built {
+    remarks: Vec<String>,
+    /// The area is the stored one of the last build.
+    kept: bool,
+    recs: Option<Records>,
+}
+
+/// The records of an area for the sorters of the area tables.
+struct Records {
+    id: Id,
+    cell: crate::geo::Cell,
+    data: Vec<u8>,
+    tags: Vec<Vec<u8>>,
+    /// Key and value per block tile.
+    blocks: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+fn records(area: &Area, blocks: &Blocks) -> Records {
+    let cell = area.cell();
+    let tags = area.tags.iter().map(|(k, v)| crate::bulk::tag_record(k, v, cell, area.id)).collect();
+    let blocks = blocks
+        .iter()
+        .map(|(tile, bs)| {
+            let mut k = tile.to_be_bytes().to_vec();
+            k.extend_from_slice(&(area.id as u32).to_be_bytes());
+            (k, codec::encode_area_blocks(bs))
+        })
+        .collect();
+    Records { id: area.id, cell, data: crate::bulk::area_record(area), tags, blocks }
+}
+
+/// A commit came in while a group was read on several snapshots.
+#[derive(Debug)]
+struct Changed;
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the database changed while a group of areas was read")
+    }
+}
+
+impl std::error::Error for Changed {}
+
+/// Read snapshots for the threads of the pool that see the same data as
+/// the main snapshot of a group (the same number of commits, as
+/// `Snapshot::sibling` checks); opened as the threads ask for them and kept
+/// until the group is done. A transaction is used by one thread at a time.
+struct Readers<'e> {
+    db: &'e Db,
+    commits: Option<String>,
+    spare: Mutex<Vec<Snapshot<'e>>>,
+    /// Pieces of work run on the pool; else all of it on the main snapshot.
+    par: bool,
+    threads: usize,
+}
+
+impl<'e> Readers<'e> {
+    fn new(db: &'e Db, main: &Snapshot<'e>, threads: usize) -> Result<Readers<'e>> {
+        Ok(Readers { db, commits: main.info("commits")?, spare: Mutex::new(Vec::new()), par: threads > 1, threads })
+    }
+
+    /// `work` over `items` in pieces of about `piece`, on the pool, each on
+    /// a snapshot of its own; or at once on `main`.
+    fn each<T: Sync, U: Send>(&self, main: &Snapshot<'e>, items: &[T], piece: usize, work: impl Fn(&Snapshot<'e>, &[T]) -> Result<Vec<U>> + Sync) -> Result<Vec<U>> {
+        Ok(concat(self.pieces(main, items, piece, work)?))
+    }
+
+    /// `each` with the results of the pieces apart, so that the caller can
+    /// free the input before it joins them.
+    fn pieces<T: Sync, U: Send>(&self, main: &Snapshot<'e>, items: &[T], piece: usize, work: impl Fn(&Snapshot<'e>, &[T]) -> Result<Vec<U>> + Sync) -> Result<Vec<Vec<U>>> {
+        if !self.par || items.len() <= piece {
+            return Ok(vec![work(main, items)?]);
+        }
+        items
+            .par_chunks(piece)
+            .map(|c| {
+                let next = self.spare.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let snap = match next {
+                    Some(s) => s,
+                    None => {
+                        let s = self.db.snapshot()?;
+                        if s.info("commits")? != self.commits {
+                            return Err(Changed.into());
+                        }
+                        s
+                    }
+                };
+                let r = work(&snap, c);
+                self.spare.lock().unwrap_or_else(|e| e.into_inner()).push(snap);
+                r
+            })
+            .collect()
+    }
+
+    /// A piece size for `n` items: a few pieces per thread, not tiny ones.
+    fn piece(&self, n: usize) -> usize {
+        n.div_ceil(self.threads * 4).max(1024)
+    }
+
+    /// The elements of `kind` with the given ids (sorted, unique) as `decode`
+    /// gives them from a chunk and the ids wanted of it. The cells are looked
+    /// up in slices of ids, and the chunks in slices of (cell, id): a chunk
+    /// is read once, or twice where a slice ends in it. The results come in
+    /// pieces (`concat` joins them); each list is freed before the next one
+    /// is joined, which matters for the millions of nodes of a group.
+    fn read<T: Send>(&self, main: &Snapshot<'e>, kind: Kind, ids: Vec<Id>, decode: impl Fn(&[u8], &[Id]) -> Result<Vec<T>> + Sync) -> Result<Vec<Vec<T>>> {
+        let cells = self.pieces(main, &ids, self.piece(ids.len()), |s, ids| Ok(s.cells_of(kind, ids)?.into_iter().map(|(id, c)| (c, id)).collect()))?;
+        drop(ids);
+        let mut pairs: Vec<(Cell, Id)> = concat(cells);
+        if self.par {
+            pairs.par_sort_unstable();
+        } else {
+            pairs.sort_unstable();
+        }
+        self.pieces(main, &pairs, self.piece(pairs.len()), |s, pairs| {
+            let mut out = Vec::new();
+            for (v, want) in s.chunks_at(kind, pairs.to_vec())? {
+                out.extend(decode(v, &want)?);
+            }
+            Ok(out)
+        })
+    }
+}
+
+/// The lists of `parts` in one, each freed as soon as it is copied.
+fn concat<T>(parts: Vec<Vec<T>>) -> Vec<T> {
+    let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for p in parts {
+        out.extend(p);
+    }
+    out
+}
+
+/// `f` on `threads` threads of the current pool; once more when an update
+/// came in while it read on several snapshots (`Changed`), then on this
+/// thread alone, on one snapshot.
+fn consistent<T>(threads: usize, f: impl Fn(usize) -> Result<T>) -> Result<T> {
+    if threads > 1 {
+        for _ in 0..2 {
+            match f(threads) {
+                Err(e) if e.is::<Changed>() => {}
+                r => return r,
+            }
+        }
+    }
+    f(1)
+}
+
+/// The id of `osm_base` and the candidate relations in C++ order (index
+/// order, then id), each with the number of its member ways.
+fn candidates(db: &Db, threads: usize) -> Result<(String, Vec<Candidate>)> {
+    let snap = db.snapshot()?;
+    let readers = Readers::new(db, &snap, threads)?;
+    let f = Fetch::new(&snap);
+    // Per id: the place in the order and the number of member ways. The
+    // relations that fail a rule are not decoded whole (most multipolygons
+    // have no name).
+    let mut found: FxHashMap<Id, (u64, usize)> = FxHashMap::default();
+    let any = |_: &[u8]| true;
+    for rule in rules() {
+        let mut pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
+        pairs.sort_unstable();
+        let keep = |tags: &Tags| rule.iter().all(|t| t.matches(tags));
+        let keys = required_keys(rule.iter());
+        let test = TagTest { chunk: &any, keep: &keep, keys: &keys, key_tests: &[], refs: None };
+        let rels = readers.each(&snap, &pairs, readers.piece(pairs.len()), |s, pairs| {
+            let mut out = Vec::new();
+            for (v, want) in s.chunks_at(Kind::Relation, pairs.to_vec())? {
+                out.extend(codec::decode_relations_where(v, Pick::Ids(&want), test)?.into_iter().map(|r| {
+                    let (a, b) = cpp_index_order(r.idx);
+                    (r.id, ((a as u64) << 32 | b as u64, r.members.iter().filter(|m| m.mtype == ElemType::Way).count()))
+                }));
+            }
+            Ok(out)
+        })?;
+        found.extend(rels);
+    }
+    let mut order: Vec<Candidate> = found.into_iter().map(|(id, (at, ways))| (at, id, ways)).collect();
+    order.sort_unstable();
+    Ok((snap.info("osm_base")?.unwrap_or_default(), order))
+}
+
+/// Node positions by id: sorted, with the place of the first node of every
+/// block of 2^POS_BLOCK ids, so that a lookup searches a few nodes. Blocks
+/// are larger where the ids are spread far (ids go up to 2^63), so that
+/// there are not more blocks than nodes.
+struct Positions {
+    nodes: Vec<(Id, Pt)>,
+    /// Block size: 2^shift ids.
+    shift: u32,
+    /// The first block.
+    base: u64,
+    /// Per block from `base`, the place of its first node; one more at the end.
+    start: Vec<u32>,
+}
+
+const POS_BLOCK: u32 = 16;
+
+impl Positions {
+    fn new(mut nodes: Vec<(Id, Pt)>, par: bool) -> Positions {
+        if par {
+            nodes.par_sort_unstable_by_key(|n| n.0);
+        } else {
+            nodes.sort_unstable_by_key(|n| n.0);
+        }
+        let (first, last) = (nodes.first().map_or(0, |n| n.0), nodes.last().map_or(0, |n| n.0));
+        let mut shift = POS_BLOCK;
+        while shift < 63 && ((last - first) >> shift) as usize > nodes.len() {
+            shift += 1;
+        }
+        let (base, last) = (first >> shift, last >> shift);
+        let mut start = Vec::with_capacity((last - base + 2) as usize);
+        let mut i = 0;
+        for b in base..=last + 1 {
+            while i < nodes.len() && nodes[i].0 >> shift < b {
+                i += 1;
+            }
+            start.push(i as u32);
+        }
+        Positions { nodes, shift, base, start }
+    }
+
+    fn get(&self, id: Id) -> Option<Pt> {
+        let b = ((id >> self.shift).checked_sub(self.base)?) as usize;
+        let (from, to) = (*self.start.get(b)? as usize, *self.start.get(b + 1)? as usize);
+        let s = &self.nodes[from..to];
+        s.binary_search_by_key(&id, |n| n.0).ok().map(|i| s[i].1)
+    }
+}
+
+/// The areas of the candidates `group`, in their order, from one view of the
+/// data: on `threads` threads of the current pool with sibling snapshots, or
+/// on one snapshot on this thread.
+fn build_group(db: &Db, group: &[Candidate], threads: usize) -> Result<Vec<Built>> {
+    let snap = db.snapshot()?;
+    let readers = Readers::new(db, &snap, threads)?;
+    let mut ids: Vec<Id> = group.iter().map(|c| c.1).collect();
+    ids.sort_unstable();
+    let rels = concat(readers.read(&snap, Kind::Relation, ids, |v, want| codec::decode_relations(v, Pick::Ids(want), true))?);
+    let mut way_ids: Vec<Id> = rels.iter().flat_map(|r| r.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id)).collect();
+    way_ids.sort_unstable();
+    way_ids.dedup();
+    let mut ways = concat(readers.read(&snap, Kind::Way, way_ids, |v, want| codec::decode_ways(v, Pick::Ids(want), false))?);
+    ways.sort_unstable_by_key(|w| w.id);
+    ways.dedup_by_key(|w| w.id);
+    let mut node_ids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
+    if readers.par {
+        node_ids.par_sort_unstable();
+    } else {
+        node_ids.sort_unstable();
+    }
+    node_ids.dedup();
+    let found = concat(readers.read(&snap, Kind::Node, node_ids, codec::decode_node_positions)?);
+    let pos = Positions::new(found, readers.par);
+    // The geometry of every way once (a border is a member of several
+    // candidates); None when a node is missing.
+    let geom = |w: &Way| w.nodes.iter().map(|n| pos.get(*n).map(ic)).collect::<Option<Vec<IC>>>();
+    let geoms: Vec<Option<Vec<IC>>> = if readers.par { ways.par_iter().map(geom).collect() } else { ways.iter().map(geom).collect() };
+    drop(pos);
+    let mut by_id: FxHashMap<Id, Relation> = rels.into_iter().map(|r| (r.id, r)).collect();
+    // Per candidate in order: its relation (None: deleted since the
+    // candidates were collected).
+    let rels: Vec<Option<Relation>> = group.iter().map(|c| by_id.remove(&c.1)).collect();
+    let build_one = |rel: &Option<Relation>| -> (Built, bool) {
+        let mut b = Built::default();
+        let Some(rel) = rel else { return (b, false) };
+        match build(rel, &ways, &geoms, &mut b.remarks) {
+            Some((area, blocks)) => {
+                b.recs = Some(records(&area, &blocks));
+                (b, false)
+            }
+            None => (b, true),
+        }
+    };
+    let mut built: Vec<(Built, bool)> = if readers.par {
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for p in runs(group, PART, PART_WAYS) {
+            parts.push(&rels[at..at + p.len()]);
+            at += p.len();
+        }
+        parts.par_iter().with_max_len(1).flat_map_iter(|p| p.iter().map(build_one).collect::<Vec<_>>()).collect()
+    } else {
+        rels.iter().map(build_one).collect()
+    };
+    let f = Fetch::new(&snap);
+    let mut out = Vec::with_capacity(built.len());
+    for (c, (mut b, failed)) in group.iter().zip(built.drain(..)) {
+        if failed {
+            if let Some((area, blocks)) = stored_area(&snap, &f, c.1)? {
+                b.kept = true;
+                b.recs = Some(records(&area, &blocks));
+            }
+        }
+        out.push(b);
+    }
+    Ok(out)
+}
+
 /// The stored area of relation `rel_id` with its blocks. C++ replaces the area
 /// of a relation only when `make-area` succeeds: a relation whose rings are
 /// open at the time of the run keeps the area of the run before (2026-11-25:
@@ -172,13 +494,18 @@ fn stored_area(snap: &crate::store::Snapshot, f: &Fetch, rel_id: Id) -> Result<O
     Ok(Some((area, blocks)))
 }
 
-/// The area of one candidate relation (C++ `make-area` of the rules).
-fn build(f: &Fetch, rel: Relation, report: &mut AreaReport) -> Result<Option<(Area, Blocks)>> {
-    let way_ids: Vec<Id> = rel.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
-    let ways = f.ways_untagged(&way_ids)?;
+/// The area of one candidate relation (C++ `make-area` of the rules), from
+/// the ways of its group (sorted by id) and their geometries (None: a node
+/// is missing, the way is left out).
+fn build(rel: &Relation, ways: &[Way], geoms: &[Option<Vec<IC>>], remarks: &mut Vec<String>) -> Option<(Area, Blocks)> {
+    let mut way_ids: Vec<Id> = rel.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
+    way_ids.sort_unstable();
+    way_ids.dedup();
+    // places in `ways` of the member ways found
+    let mut found: Vec<usize> = way_ids.iter().filter_map(|id| ways.binary_search_by_key(id, |w| w.id).ok()).collect();
     // Parity check over all member ways (C++ check_node_parity).
     let mut odd: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
-    for w in &ways {
+    for w in found.iter().map(|&i| &ways[i]) {
         if w.nodes.len() < 2 {
             continue;
         }
@@ -190,28 +517,19 @@ fn build(f: &Fetch, rel: Relation, report: &mut AreaReport) -> Result<Option<(Ar
     }
     let id = (rel.id as u32).wrapping_add(3_600_000_000) as Id;
     if let Some(n) = odd.iter().next() {
-        report.remarks.push(format!("make-area: Node {n} is contained in an odd number of ways."));
-        return Ok(None);
+        remarks.push(format!("make-area: Node {n} is contained in an odd number of ways."));
+        return None;
     }
-    let nids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
-    let pos = f.node_positions(&nids)?;
-    let mut ways = ways;
-    ways.sort_by_key(|w| (cpp_index_order(w.idx), w.id));
-    let geoms: Vec<Vec<IC>> = ways
-        .iter()
-        .filter_map(|w| {
-            let g: Option<Vec<IC>> = w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
-            g
-        })
-        .collect();
-    let Some(blocks) = areageom::build_area(&geoms) else { return Ok(None) };
+    found.sort_by_key(|&i| (cpp_index_order(ways[i].idx), ways[i].id));
+    let rings: Vec<Vec<IC>> = found.iter().filter_map(|&i| geoms[i].clone()).collect();
+    let blocks = areageom::build_area(&rings)?;
     let used: Vec<u32> = blocks.keys().copied().collect();
     let idx = cpp_calc_index(&used);
     if idx == 0 {
-        return Ok(None);
+        return None;
     }
     let bbox = tiles_rect(&used);
-    Ok(Some((Area { id, tags: rel.tags, used, idx, bbox }, blocks)))
+    Some((Area { id, tags: rel.tags.clone(), used, idx, bbox }, blocks))
 }
 
 #[cfg(test)]
@@ -231,6 +549,67 @@ mod tests {
             }
         }
         (areas, blocks)
+    }
+
+    /// Runs hold every candidate once, in order and within both limits; a
+    /// candidate over the limit of ways is alone.
+    #[test]
+    fn runs_keep_order_and_limits() {
+        let c: Vec<Candidate> = [3, 1, 9, 2, 2, 2, 0, 20, 1].iter().enumerate().map(|(i, w)| (i as u64, i as Id, *w)).collect();
+        let r = runs(&c, 3, 6);
+        assert_eq!(r.concat(), c);
+        let ways: Vec<Vec<usize>> = r.iter().map(|p| p.iter().map(|c| c.2).collect()).collect();
+        assert_eq!(ways, vec![vec![3, 1], vec![9], vec![2, 2, 2], vec![0], vec![20], vec![1]]);
+        assert!(runs(&[], 3, 6).is_empty());
+    }
+
+    /// Positions find every node and no other id, also with ids spread up
+    /// to 2^63 (the table stays as small as the nodes) and with no nodes.
+    #[test]
+    fn positions_find_nodes_at_any_spread() {
+        let pt = |i: u64| Pt { y: i as u32, x: 7 * i as u32 };
+        for ids in [vec![1u64, 2, 70_000, 70_001, 1 << 20], vec![3, 1 << 40, (1 << 62) + 5, i64::MAX as u64], vec![]] {
+            let pos = Positions::new(ids.iter().rev().map(|&i| (i, pt(i % 1000))).collect(), false);
+            assert!(pos.start.len() <= ids.len() + 3, "{} blocks for {} nodes", pos.start.len(), ids.len());
+            for &i in &ids {
+                assert_eq!(pos.get(i), Some(pt(i % 1000)), "{i}");
+                assert_eq!(pos.get(i + 1).is_some(), ids.contains(&(i + 1)), "{}", i + 1);
+            }
+            assert_eq!(pos.get(0), None);
+            assert_eq!(pos.get(u64::MAX), None);
+        }
+    }
+
+    /// Pieces read on the pool see the data of the main snapshot; a commit
+    /// in between is reported as `Changed`, and `consistent` then retries
+    /// and ends on one thread.
+    #[test]
+    fn readers_report_a_commit_in_between() {
+        let dir = std::env::temp_dir().join(format!("areas-readers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        let node = |id: u32| format!(r#"<osmChange version="0.6"><create><node id="{id}" version="1" lat="47.0" lon="8.0"/></create></osmChange>"#);
+        change(&db, &node(1));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let items: Vec<u32> = (0..64).collect();
+        // a snapshot is not shared between threads: all of it on the pool
+        pool.install(|| {
+            let main = db.snapshot().unwrap();
+            let same = Readers::new(&db, &main, 4).unwrap();
+            assert_eq!(same.each(&main, &items, 1, |_, c| Ok(c.to_vec())).unwrap(), items);
+            change(&db, &node(2));
+            let late = Readers::new(&db, &main, 4).unwrap();
+            let err = late.each(&main, &items, 1, |_, c| Ok(c.to_vec())).unwrap_err();
+            assert!(err.is::<Changed>(), "{err}");
+        });
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let n = consistent(4, |n| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            if n > 1 { Err(Changed.into()) } else { Ok(n) }
+        });
+        assert_eq!((n.unwrap(), calls.load(Ordering::Relaxed)), (1, 3));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `area` with `(pivot)` or a recursion clause gives no areas (it read

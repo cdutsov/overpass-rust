@@ -265,11 +265,12 @@ impl<T: Chunked> ChunkEditor<T> {
         groups.retain(|g| !g.is_empty());
         // Encoding is independent per group and takes most of the time of a
         // flush; only the writes need the transaction.
+        let layout = codec::layout(self.table);
         let packed: Vec<Packed> = if groups.len() >= PAR_GROUPS {
             use rayon::prelude::*;
-            groups.into_par_iter().map(Self::encode_group).collect()
+            groups.into_par_iter().map(|g| Self::encode_group(layout, g)).collect()
         } else {
-            groups.into_iter().map(Self::encode_group).collect()
+            groups.into_iter().map(|g| Self::encode_group(layout, g)).collect()
         };
         for p in packed {
             for (key, v) in &p.chunks {
@@ -284,14 +285,15 @@ impl<T: Chunked> ChunkEditor<T> {
         Ok(())
     }
 
-    /// Adjacent dirty chunks as chunks packed close to `CHUNK_MAX`.
-    fn encode_group(group: Vec<Loaded<T>>) -> Packed {
+    /// Adjacent dirty chunks as chunks packed with the table's layout, as
+    /// the import packs them.
+    fn encode_group(layout: codec::Layout, group: Vec<Loaded<T>>) -> Packed {
         let first = group[0].stored;
         let stored: Vec<ChunkKey> = group.iter().filter_map(|l| l.stored).collect();
         let items: Vec<T> = group.into_iter().flat_map(|l| l.items.into_values()).collect();
         let refs: Vec<&T> = items.iter().collect();
         let mut chunks = Vec::new();
-        for (i, (r, v)) in codec::pack(refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
+        for (i, (r, v)) in codec::pack(layout, refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
             let key = match (first, i) {
                 (Some(k), 0) => k,
                 _ => {
@@ -322,11 +324,25 @@ pub fn chunk_name(k: Option<&ChunkKey>) -> String {
     }
 }
 
+/// A data chunk loaded for editing, with the meta data of its elements
+/// (the meta chunk with the same key).
+struct LoadedElems<T> {
+    /// Its key in the data table; `None` for the range before the first chunk.
+    stored: Option<ChunkKey>,
+    /// Key of the following data chunk.
+    next: Option<ChunkKey>,
+    items: BTreeMap<(Cell, Id), (T, Option<Meta>)>,
+    dirty: bool,
+}
+
 /// Edits elements of one kind with their meta data, keeping the id and tag
-/// indexes up to date.
+/// indexes up to date. A data chunk and its meta chunk (the same key) are
+/// loaded together and repacked together: the meta chunk with key K holds
+/// the meta data of the elements of the data chunk K, which `newer:` scans
+/// rely on (`Snapshot::chunks_in_ranges_newer`).
 pub struct ElemEditor<T: Stored> {
-    data: ChunkEditor<T>,
-    meta: ChunkEditor<MetaRec>,
+    /// By data chunk key (all zero for the range before the first chunk).
+    chunks: BTreeMap<ChunkKey, LoadedElems<T>>,
 }
 
 impl<T: Stored> Default for ElemEditor<T> {
@@ -337,24 +353,60 @@ impl<T: Stored> Default for ElemEditor<T> {
 
 impl<T: Stored> ElemEditor<T> {
     pub fn new() -> Self {
-        ElemEditor { data: ChunkEditor::new(Table::Data(T::KIND)), meta: ChunkEditor::new(Table::Meta(T::KIND)) }
+        ElemEditor { chunks: BTreeMap::new() }
+    }
+
+    /// Load the data chunk holding position `pos` and its meta chunk;
+    /// returns its map key.
+    fn locate(&mut self, txn: &WriteTxn, pos: (Cell, Id)) -> Result<ChunkKey> {
+        let k = chunk_key(pos.0, pos.1);
+        if let Some((lk, l)) = self.chunks.range(..=k).next_back() {
+            if l.next.is_none_or(|n| k < n) {
+                return Ok(*lk);
+            }
+        }
+        let data = Table::Data(T::KIND);
+        let span = txn.chunk_span(data, &k)?;
+        let mut items: BTreeMap<(Cell, Id), (T, Option<Meta>)> = BTreeMap::new();
+        if let Some(v) = &span.value {
+            for e in T::decode(v, Pick::All).with_context(|| format!("decoding {data:?} chunk {}", chunk_name(span.key.as_ref())))? {
+                items.insert(e.key(), (e, None));
+            }
+        }
+        if let Some(sk) = &span.key {
+            if let Some(v) = txn.chunk_exact(Table::Meta(T::KIND), sk)? {
+                for m in codec::decode_meta(v, Pick::All).with_context(|| format!("decoding {:?} meta chunk {}", T::KIND, chunk_name(Some(sk))))? {
+                    match items.get_mut(&(m.cell, m.id)) {
+                        Some(e) => e.1 = Some(m.meta),
+                        None => anyhow::bail!("{:?} meta chunk {} holds {} {}, which its data chunk does not", T::KIND, chunk_name(Some(sk)), T::KIND.elem_type().name(), m.id),
+                    }
+                }
+            }
+        }
+        let lk = span.key.unwrap_or([0; 13]);
+        self.chunks.insert(lk, LoadedElems { stored: span.key, next: span.next, items, dirty: false });
+        Ok(lk)
     }
 
     pub fn get(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<T>> {
-        self.data.get(txn, cell, id)
+        let lk = self.locate(txn, (cell, id))?;
+        Ok(self.chunks[&lk].items.get(&(cell, id)).map(|e| e.0.clone()))
     }
 
     pub fn get_meta(&mut self, txn: &WriteTxn, cell: Cell, id: Id) -> Result<Option<Meta>> {
-        Ok(self.meta.get(txn, cell, id)?.map(|r| r.meta))
+        let lk = self.locate(txn, (cell, id))?;
+        Ok(self.chunks[&lk].items.get(&(cell, id)).and_then(|e| e.1))
     }
 
     pub fn remove(&mut self, txn: &mut WriteTxn, cell: Cell, id: Id) -> Result<Option<(T, Option<Meta>)>> {
-        let Some(e) = self.data.remove(txn, cell, id)? else { return Ok(None) };
+        let lk = self.locate(txn, (cell, id))?;
+        let l = self.chunks.get_mut(&lk).unwrap();
+        let Some((e, m)) = l.items.remove(&(cell, id)) else { return Ok(None) };
+        l.dirty = true;
         for (k, v) in e.tags() {
             txn.tag_remove(T::KIND, k, v, cell, id);
         }
         txn.set_cell(T::KIND, id, None);
-        let m = self.meta.remove(txn, cell, id)?.map(|r| r.meta);
         Ok(Some((e, m)))
     }
 
@@ -365,17 +417,84 @@ impl<T: Stored> ElemEditor<T> {
             txn.tag_add(T::KIND, k, v, cell, id);
         }
         txn.set_cell(T::KIND, id, Some(cell));
-        self.data.insert(txn, e)?;
-        if let Some(meta) = meta {
-            self.meta.insert(txn, MetaRec { cell, id, meta })?;
+        let lk = self.locate(txn, (cell, id))?;
+        let l = self.chunks.get_mut(&lk).unwrap();
+        l.items.insert((cell, id), (e, meta));
+        l.dirty = true;
+        Ok(())
+    }
+
+    /// Write the dirty chunks back, runs of adjacent ones repacked as the
+    /// import packs them, each data chunk with its meta chunk.
+    pub fn flush(&mut self, txn: &mut WriteTxn) -> Result<()> {
+        let mut groups: Vec<Vec<LoadedElems<T>>> = Vec::new();
+        let mut group: Vec<LoadedElems<T>> = Vec::new();
+        for (_, l) in std::mem::take(&mut self.chunks) {
+            let adjacent = group.last().is_some_and(|g| g.next.is_some() && g.next == l.stored);
+            if !l.dirty || !adjacent {
+                groups.push(std::mem::take(&mut group));
+            }
+            if l.dirty {
+                group.push(l);
+            }
+        }
+        groups.push(group);
+        groups.retain(|g| !g.is_empty());
+        let layout = codec::layout(Table::Data(T::KIND));
+        let packed: Vec<PackedElems> = if groups.len() >= PAR_GROUPS {
+            use rayon::prelude::*;
+            groups.into_par_iter().map(|g| Self::encode_group(layout, g)).collect()
+        } else {
+            groups.into_iter().map(|g| Self::encode_group(layout, g)).collect()
+        };
+        let (data, meta) = (Table::Data(T::KIND), Table::Meta(T::KIND));
+        for p in packed {
+            for (key, v, m) in &p.chunks {
+                txn.put_chunk(data, key, v)?;
+                match m {
+                    Some(m) => txn.put_chunk(meta, key, m)?,
+                    None => txn.delete_chunk(meta, key)?,
+                }
+            }
+            for k in p.stored {
+                if !p.chunks.iter().any(|(w, ..)| *w == k) {
+                    txn.delete_chunk(data, &k)?;
+                    txn.delete_chunk(meta, &k)?;
+                }
+            }
         }
         Ok(())
     }
 
-    pub fn flush(&mut self, txn: &mut WriteTxn) -> Result<()> {
-        self.data.flush(txn)?;
-        self.meta.flush(txn)
+    /// Adjacent dirty chunks packed with the data table's layout, and the
+    /// meta chunk of each (None: none of its elements has meta data).
+    fn encode_group(layout: codec::Layout, group: Vec<LoadedElems<T>>) -> PackedElems {
+        let first = group[0].stored;
+        let stored: Vec<ChunkKey> = group.iter().filter_map(|l| l.stored).collect();
+        let items: Vec<(T, Option<Meta>)> = group.into_iter().flat_map(|l| l.items.into_values()).collect();
+        let refs: Vec<&T> = items.iter().map(|e| &e.0).collect();
+        let mut chunks = Vec::new();
+        for (i, (r, v)) in codec::pack(layout, refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
+            let key = match (first, i) {
+                (Some(k), 0) => k,
+                _ => {
+                    let (c, id) = items[r.start].0.key();
+                    chunk_key(c, id)
+                }
+            };
+            let metas: Vec<MetaRec> = items[r].iter().filter_map(|(e, m)| m.map(|meta| { let (cell, id) = e.key(); MetaRec { cell, id, meta } })).collect();
+            let m = (!metas.is_empty()).then(|| codec::encode_meta(&metas.iter().collect::<Vec<_>>()));
+            chunks.push((key, v, m));
+        }
+        PackedElems { stored, chunks }
     }
+}
+
+/// The encoded data chunks of a group of dirty chunks with their meta
+/// chunks, and the data chunks they replace.
+struct PackedElems {
+    stored: Vec<ChunkKey>,
+    chunks: Vec<(ChunkKey, Vec<u8>, Option<Vec<u8>>)>,
 }
 
 /// Summary of an applied batch.
