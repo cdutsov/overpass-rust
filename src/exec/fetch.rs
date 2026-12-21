@@ -488,10 +488,6 @@ const PREFETCH_BATCH: usize = 64 << 20;
 /// batch overlap. Chunks less than 64 KiB apart are joined into one call;
 /// pages that are cached cost a page cache lookup.
 fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
-    unsafe extern "C" {
-        fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
-    }
-    const MADV_WILLNEED: i32 = 3;
     const PAGE: usize = 4096;
     const GAP: usize = 16 * PAGE;
     let mut spans: Vec<(usize, usize)> = slices.filter(|s| s.len() >= PAGE).map(|s| (s.as_ptr() as usize & !(PAGE - 1), s.as_ptr() as usize + s.len())).collect();
@@ -500,8 +496,10 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     }
     spans.sort_unstable();
     // The hint only starts reads: a failure changes nothing but the speed.
-    let flush = |(a, b): (usize, usize)| unsafe {
-        madvise(a as *mut std::ffi::c_void, b - a, MADV_WILLNEED);
+    let flush = |(a, b): (usize, usize)| {
+        // SAFETY: WILLNEED does not change what the memory holds, and the
+        // kernel answers with an error for addresses that are not mapped.
+        let _ = unsafe { rustix::mm::madvise(a as *mut std::ffi::c_void, b - a, rustix::mm::Advice::WillNeed) };
     };
     let mut cur = spans[0];
     for &(a, b) in &spans[1..] {

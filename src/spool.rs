@@ -39,14 +39,9 @@ const FREE_STEP: u64 = 1 << 20;
 /// Gives the disk space of `len` bytes at `offset` of the file back to the
 /// file system (a hole; the file keeps its length). False when the file
 /// system cannot do that.
-fn punch_hole(f: &File, offset: u64, len: u64) -> bool {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;
-    }
-    const FALLOC_FL_KEEP_SIZE: i32 = 1;
-    const FALLOC_FL_PUNCH_HOLE: i32 = 2;
-    unsafe { fallocate(f.as_raw_fd(), FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset as i64, len as i64) == 0 }
+pub(crate) fn punch_hole(f: &File, offset: u64, len: u64) -> bool {
+    use rustix::fs::{FallocateFlags, fallocate};
+    fallocate(f, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, offset, len).is_ok()
 }
 
 /// Bytes that spool files take on disk over all queries, against a maximum.
@@ -340,6 +335,29 @@ mod tests {
 
     fn far() -> Instant {
         Instant::now() + Duration::from_secs(60)
+    }
+
+    /// The hole reads as zeros and gives its blocks back; the bytes around
+    /// it and the file length stay.
+    #[test]
+    fn hole_frees_its_blocks_only() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!("spool-hole-{}", std::process::id()));
+        let f = File::options().read(true).write(true).create_new(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        f.write_all_at(&vec![7u8; 1 << 20], 0).unwrap();
+        f.sync_all().unwrap();
+        let before = f.metadata().unwrap().blocks();
+        assert!(punch_hole(&f, 4096, 512 << 10));
+        let m = f.metadata().unwrap();
+        assert_eq!(m.len(), 1 << 20);
+        assert!(m.blocks() < before, "{} of {before} blocks left", m.blocks());
+        let mut b = vec![0u8; 1 << 20];
+        f.read_exact_at(&mut b, 0).unwrap();
+        let (lo, hi) = (4096, 4096 + (512 << 10));
+        assert!(b[..lo].iter().chain(&b[hi..]).all(|&x| x == 7));
+        assert!(b[lo..hi].iter().all(|&x| x == 0));
+        assert!(!punch_hole(&f, 0, 0), "an empty hole is an error of the system call");
     }
 
     #[test]

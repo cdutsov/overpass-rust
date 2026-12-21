@@ -579,6 +579,7 @@ impl IdTable {
         drop(file);
         let f = File::open(&self.path)?;
         if self.records > 0 {
+            // SAFETY: a work file of this import, complete and not written again.
             self.map = Some(unsafe { Mmap::map(&f)? });
         }
         Ok(())

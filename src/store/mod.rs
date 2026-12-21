@@ -292,6 +292,8 @@ impl Db {
     /// make-areas).
     pub fn open(path: &Path) -> Result<Db> {
         std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+        // SAFETY: the file is changed through LMDB only, which locks against
+        // other writers; `compact` replaces it only when nobody else has it open.
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(map_size())
@@ -344,6 +346,7 @@ impl Db {
         if !path.join("data.mdb").exists() {
             anyhow::bail!("no database at {}; create one with `overpass import`", path.display());
         }
+        // SAFETY: as in `open`; the only flag set does not turn off locking.
         let env = unsafe {
             let mut o = EnvOpenOptions::new();
             o.map_size(map_size()).max_dbs(48).max_readers(readers.max(READERS));
@@ -590,20 +593,12 @@ impl Db {
     /// Whether another process has the database open: each one holds a
     /// shared lock on the first byte of `lock.mdb`.
     pub fn used_by_others(&self) -> Result<bool> {
-        use std::os::fd::AsRawFd;
+        use rustix::process::{Flock, FlockType, fcntl_getlk};
         let f = std::fs::File::open(self.path().join("lock.mdb"))?;
-        let mut l: libc::flock = unsafe { std::mem::zeroed() };
-        l.l_type = libc::F_WRLCK as _;
-        l.l_whence = libc::SEEK_SET as _;
-        l.l_len = 1;
-        let r = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) };
-        let err = std::io::Error::last_os_error();
+        let holder = fcntl_getlk(&f, &Flock { length: 1, ..Flock::from(FlockType::WriteLock) });
         // Closing any descriptor of the file would drop this process's own lock.
         std::mem::forget(f);
-        if r != 0 {
-            return Err(err.into());
-        }
-        Ok(l.l_type as i32 != libc::F_UNLCK)
+        Ok(holder?.is_some())
     }
 
     /// Rewrite the database file without free pages. Fails if another process
@@ -2136,6 +2131,45 @@ fn area_block_key(tile: u32, id: u32) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `used_by_others` sees another process with the database open, and not
+    /// this one. The other process is this test run again with STORE_HOLD set.
+    #[test]
+    fn used_by_another_process() {
+        use std::process::{Command, Stdio};
+        if let Some(dir) = std::env::var_os("STORE_HOLD") {
+            let dir = Path::new(&dir);
+            let _db = Db::open_read(dir, 1).unwrap();
+            std::fs::write(dir.join("held"), "").unwrap();
+            // until the parent closes the pipe
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("store-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir).unwrap();
+        assert!(!db.used_by_others().unwrap());
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::tests::used_by_another_process"])
+            .env("STORE_HOLD", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..1000 {
+            if dir.join("held").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(dir.join("held").exists(), "the other process did not open the database");
+        assert!(db.used_by_others().unwrap());
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
+        assert!(!db.used_by_others().unwrap());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The chunk lookup as it was before `walk_ranges`: two searches per range.
     fn chunks_in_ranges_plain<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange]) -> Vec<&'t [u8]> {

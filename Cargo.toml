@@ -19,13 +19,13 @@ flate2 = "1"
 form_urlencoded = "1"
 futures-core = "0.3"
 heed = { version = "0.21", features = ["read-txn-no-tls"] }
-libc = "0.2"
 lz4_flex = "0.11"
 memmap2 = "0.9"
 osmpbf = "0.3"
 quick-xml = "0.37"
 rayon = "1"
 rustc-hash = "2"
+rustix = { version = "1", features = ["fs", "mm", "process"] }
 mimalloc = { version = "0.1", default-features = false }
 regex = "1"
 regex-syntax = "0.8"

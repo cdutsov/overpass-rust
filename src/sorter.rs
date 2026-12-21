@@ -277,10 +277,9 @@ impl Read for Releasing {
         self.pos += n as u64;
         if self.pos - self.released >= RELEASE_BYTES {
             let end = self.pos & !4095;
-            // SAFETY: fallocate on an open file descriptor with a valid range.
-            let r = unsafe { libc::fallocate(std::os::fd::AsRawFd::as_raw_fd(&self.f), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, self.released as libc::off_t, (end - self.released) as libc::off_t) };
+            let punched = crate::spool::punch_hole(&self.f, self.released, end - self.released);
             // Without support, try again only after much more was read.
-            self.released = if r == 0 { end } else { self.pos };
+            self.released = if punched { end } else { self.pos };
         }
         Ok(n)
     }
