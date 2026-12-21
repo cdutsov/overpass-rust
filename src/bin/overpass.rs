@@ -156,6 +156,15 @@ enum Cmd {
     },
     /// Rewrite the database file without unused pages.
     Compact,
+    /// Convert a database of storage format 1 (written by overpass-rust
+    /// 0.3 and earlier) to storage format 2, attic data included.
+    Migrate {
+        /// Write the converted database into this new directory and keep
+        /// the old one (default: replace the database in place; that needs
+        /// free space for a second copy while it runs).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Serve the Overpass API over HTTP.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
@@ -228,6 +237,11 @@ fn main() -> Result<()> {
             let (used, size) = db.usage()?;
             db.compact(&cli.db)?;
             say!("compacted {} MB to {} MB", size >> 20, used >> 20);
+        }
+        Cmd::Migrate { out } => {
+            let start = Instant::now();
+            let r = overpass::migrate::migrate(&cli.db, out.as_deref())?;
+            say!("converted to storage format 2 in {:.2?}: {} records copied, {} meta records in {} chunks", start.elapsed(), r.copied, r.metas, r.meta_chunks);
         }
         Cmd::Update { files, timestamp } => {
             let db = Db::open(&cli.db)?;

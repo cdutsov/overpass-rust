@@ -4,7 +4,10 @@
 //! - `{k}_data`: element chunks. The key `cell(5) ++ id(8)` is the lower
 //!   bound of the chunk: it holds the elements whose (cell, id) lies between
 //!   its key and the next key, sorted, possibly from many cells.
-//! - `{k}_meta`: meta data chunks, keyed the same way with their own bounds.
+//! - `{k}_meta`: meta data chunks: the one with key K holds the meta data of
+//!   the elements of the data chunk K (none: no meta chunk), and the latest
+//!   timestamp among them in its header. Storage format 1 had meta chunks
+//!   with bounds of their own (`overpass migrate` converts it).
 //! - `{k}_ids`: `id >> 9` (8 bytes BE) -> delta-coded (id low bits, cell).
 //! - `{k}_tags`: `key 0 value 0 cell(5)` -> (cell, ids) groups of that tag
 //!   from the key's cell up to the next entry's cell.
@@ -38,13 +41,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 
-/// Version of the storage format, kept in `info` under `format`.
-const FORMAT: &str = "2";
+/// Version of the storage format, kept in `info` under `format`: storage
+/// format 2 (meta chunks aligned to the data chunks, with the latest
+/// timestamp in their header).
+const FORMAT: &str = "5";
 
-/// The same format with attic data: a program that only knows format 2 would
+/// The same format with attic data: a program that only knows format 5 would
 /// update such a database without keeping history, so it has to refuse it.
-/// (Format 3 was an earlier coding of attic records, never released.)
-const FORMAT_ATTIC: &str = "4";
+const FORMAT_ATTIC: &str = "6";
+
+/// Storage format 1, without and with attic data (`overpass migrate`
+/// converts it). Format 3 was an earlier coding of attic records, never
+/// released.
+const FORMAT_V1: &str = "2";
+const FORMAT_V1_ATTIC: &str = "4";
 
 /// Reader slots of the lock file. Whichever process opens the database first
 /// sets them, so writers ask for as many as a server may need.
@@ -445,6 +455,20 @@ impl Db {
     /// Open an existing database for queries, without taking the writer
     /// lock. `readers`: concurrent snapshots to allow.
     pub fn open_read(path: &Path, readers: u32) -> Result<Db> {
+        Self::open_read_with(path, readers, false)
+    }
+
+    /// `open_read` of a database of storage format 1 or 2, for `migrate`:
+    /// the storage format of the database (1 or 2).
+    pub fn open_read_any(path: &Path) -> Result<(Db, u32)> {
+        let db = Self::open_read_with(path, 8, true)?;
+        let txn = db.env.read_txn()?;
+        let v1 = matches!(db.info.get(&txn, "format".as_bytes())?, Some(f) if f == FORMAT_V1.as_bytes() || f == FORMAT_V1_ATTIC.as_bytes());
+        drop(txn);
+        Ok((db, if v1 { 1 } else { 2 }))
+    }
+
+    fn open_read_with(path: &Path, readers: u32, any_format: bool) -> Result<Db> {
         if !path.join("data.mdb").exists() {
             anyhow::bail!("no database at {}; create one with `overpass import`", path.display());
         }
@@ -463,7 +487,10 @@ impl Db {
             env.open_database::<Bytes, Bytes>(&rtxn, Some(name))?.with_context(|| format!("database at {} has no table {name}", path.display()))
         };
         let info = open("info")?;
-        check_format(path, info.get(&rtxn, "format".as_bytes())?)?;
+        match info.get(&rtxn, "format".as_bytes())? {
+            Some(f) if any_format && (f == FORMAT_V1.as_bytes() || f == FORMAT_V1_ATTIC.as_bytes()) => {}
+            f => check_format(path, f)?,
+        }
         if info.get(&rtxn, IMPORT_RUNNING.as_bytes())?.is_some() {
             bail!("the import into {} did not finish; delete the database and import again", path.display());
         }
@@ -499,6 +526,24 @@ impl Db {
             Table::Meta(k) => self.k(k).meta,
             Table::Attic(k) => self.k(k).attic.expect("attic table").data,
         }
+    }
+
+    /// The table of a `Raw`; an error for an attic table the database does
+    /// not have.
+    fn raw_db(&self, t: Raw) -> Result<Database<Bytes, Bytes>> {
+        Ok(match t {
+            Raw::Chunks(Table::Attic(k)) => self.a(k)?.data,
+            Raw::Chunks(t) => self.chunks(t),
+            Raw::Ids(k) => self.k(k).ids,
+            Raw::Tags(k) => self.k(k).tags,
+            Raw::RelMembers => self.relmembers,
+            Raw::Pending => self.pending,
+            Raw::AreaBlocks => self.area_blocks,
+            Raw::Changes(k) => self.a(k)?.changes,
+            Raw::AtticIds(k) => self.a(k)?.ids,
+            Raw::AtticTags(k) => self.a(k)?.tags,
+            Raw::AtticRelMembers => self.arelmembers.context("this database has no attic tables")?,
+        })
     }
 
     /// The tag index of a kind.
@@ -761,6 +806,9 @@ impl Db {
 fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
     match found {
         Some(f) if f == FORMAT.as_bytes() || f == FORMAT_ATTIC.as_bytes() => Ok(()),
+        Some(f) if f == FORMAT_V1.as_bytes() || f == FORMAT_V1_ATTIC.as_bytes() => {
+            bail!("database at {} has storage format 1, this version needs storage format 2; convert it with `overpass --db {} migrate`, or import the data again", path.display(), path.display())
+        }
         Some(f) => bail!("database at {} has storage format {}, this version needs {FORMAT}; import the data again", path.display(), String::from_utf8_lossy(f)),
         None => bail!("database at {} has an older storage format; import the data again", path.display()),
     }
@@ -1206,6 +1254,70 @@ impl<'e> Snapshot<'e> {
     /// and unique; the chunks take them in order, each a run of them.
     pub fn meta_chunks_at(&self, kind: Kind, pairs: &[(Cell, Id)]) -> Result<Vec<(&[u8], Vec<Id>)>> {
         Ok(chunks_for_pairs(self.db.k(kind).meta, &self.txn, pairs)?.into_iter().map(|(_, v, ids)| (v, ids)).collect())
+    }
+
+    /// `chunks_in_ranges` without the data chunks none of whose elements
+    /// has a timestamp at or after `since`: a meta chunk holds the meta
+    /// data of the data chunk with its key and the latest timestamp among
+    /// them in its header (a data chunk without a meta chunk has no meta
+    /// data, so none of its elements passes `newer:`). The meta chunks are
+    /// walked first, reading their headers only.
+    pub fn chunks_in_ranges_newer(&self, kind: Kind, ranges: &[CodeRange], since: i64) -> Result<Vec<&[u8]>> {
+        let mut recent: Vec<ChunkKey> = Vec::new();
+        let mut bad = None;
+        walk_chunks(self.db.k(kind).meta, &self.txn, ranges, |k, v| {
+            match codec::meta_max_time(v) {
+                Ok(Some(t)) if t < since => {}
+                Ok(_) => recent.push(k),
+                Err(e) => {
+                    bad = Some(e);
+                    return false;
+                }
+            }
+            true
+        })?;
+        if let Some(e) = bad {
+            return Err(e);
+        }
+        // both walks go in key order
+        let mut out = Vec::with_capacity(recent.len());
+        let mut at = 0;
+        walk_chunks(self.db.k(kind).data, &self.txn, ranges, |k, v| {
+            while at < recent.len() && recent[at] < k {
+                at += 1;
+            }
+            if recent.get(at) == Some(&k) {
+                out.push(v);
+            }
+            true
+        })?;
+        Ok(out)
+    }
+
+    /// Every record of a table, in key order (`migrate`).
+    pub fn raw_iter(&self, t: Raw) -> Result<impl Iterator<Item = Result<(&[u8], &[u8])>> + '_> {
+        Ok(self.db.raw_db(t)?.iter(&self.txn)?.map(|e| e.map_err(anyhow::Error::from)))
+    }
+
+    /// All entries of `info` and `users`, as (key, value) bytes (`migrate`).
+    pub fn info_and_users(&self) -> Result<(Vec<(Vec<u8>, Vec<u8>)>, Vec<(Vec<u8>, Vec<u8>)>)> {
+        let mut info = Vec::new();
+        for e in self.db.info.iter(&self.txn)? {
+            let (k, v) = e?;
+            info.push((k.to_vec(), v.to_vec()));
+        }
+        let mut users = Vec::new();
+        for e in self.db.users.iter(&self.txn)? {
+            let (k, v) = e?;
+            users.push((k.to_vec(), v.to_vec()));
+        }
+        Ok((info, users))
+    }
+
+    /// Whether the database has the attic tables (not whether it keeps
+    /// attic data: `has_attic`).
+    pub fn has_attic_tables(&self) -> bool {
+        self.db.k(Kind::Node).attic.is_some() && self.db.arelmembers.is_some()
     }
 
     /// Tag index entries of `key` (and `value`), optionally only in cells
@@ -2050,6 +2162,11 @@ impl<'e> WriteTxn<'e> {
         Ok(ChunkSpan { key: k, value, next })
     }
 
+    /// The chunk with exactly this key, if there is one.
+    pub fn chunk_exact(&self, t: Table, key: &ChunkKey) -> Result<Option<&[u8]>> {
+        Ok(self.db.chunks(t).get(&self.txn, key)?)
+    }
+
     pub fn put_chunk(&mut self, t: Table, key: &ChunkKey, value: &[u8]) -> Result<()> {
         self.db.chunks(t).put(&mut self.txn, key, value)?;
         Ok(())
@@ -2249,18 +2366,7 @@ impl<'e> WriteTxn<'e> {
     }
 
     fn raw(&self, t: Raw) -> Database<Bytes, Bytes> {
-        match t {
-            Raw::Chunks(t) => self.db.chunks(t),
-            Raw::Ids(k) => self.db.k(k).ids,
-            Raw::Tags(k) => self.db.k(k).tags,
-            Raw::RelMembers => self.db.relmembers,
-            Raw::Pending => self.db.pending,
-            Raw::AreaBlocks => self.db.area_blocks,
-            Raw::Changes(k) => self.db.k(k).attic.expect("attic table").changes,
-            Raw::AtticIds(k) => self.db.k(k).attic.expect("attic table").ids,
-            Raw::AtticTags(k) => self.db.k(k).attic.expect("attic table").tags,
-            Raw::AtticRelMembers => self.db.arelmembers.expect("attic table"),
-        }
+        self.db.raw_db(t).expect("attic table")
     }
 
     /// Append a record after the last key of a table (bulk loads write

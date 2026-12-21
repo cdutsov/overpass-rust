@@ -20,8 +20,19 @@ reproduces.
   Elements are written in 4 KiB chunks, dense node lookups read by region,
   tag filters are decided once per chunk dictionary, `newer`/`user`/`uid`
   over small regions read the meta columns first, and output is handed to
-  the HTTP body without a copy. Existing databases keep working; they get
-  the smaller chunks when they are imported again.
+  the HTTP body without a copy. Databases converted with `overpass
+  migrate` (see below) keep their chunks; they get the smaller chunks when
+  they are imported again.
+
+### Changed
+
+- Storage format 2 (breaking): the meta data of each chunk of elements is
+  stored in a chunk of its own under the same key, with the latest
+  timestamp in its header. A database written by an earlier version is
+  refused with a hint until it is converted once with `overpass --db DIR
+  migrate` (in place, or `--out NEWDIR` for a copy; history data
+  included) or imported again. Earlier versions cannot read a converted
+  database.
 
 ### Fixes
 

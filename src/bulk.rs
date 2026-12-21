@@ -529,6 +529,74 @@ impl<T: Chunked> Chunker<T> {
     }
 }
 
+/// Elements of a kind in key order with their meta data, packed into the
+/// chunks of the element table a window at a time as `Chunker` packs them;
+/// each element chunk goes with the chunk of the meta table holding the
+/// meta data of its elements, under the same key (none when no element of
+/// it has meta data).
+struct ElemChunker<T> {
+    kind: Kind,
+    items: Vec<T>,
+    metas: Vec<Option<MetaRec>>,
+    raw: usize,
+    upto: Vec<u64>,
+}
+
+impl<T: Chunked> ElemChunker<T> {
+    fn new(kind: Kind) -> Self {
+        ElemChunker { kind, items: Vec::new(), metas: Vec::new(), raw: 0, upto: vec![0] }
+    }
+
+    /// Add an element of `raw` record bytes with its meta data; chunks that
+    /// are full go to `app` (elements) and `meta_app` (meta data).
+    fn push(&mut self, app: &mut impl Append, meta_app: &mut impl Append, item: T, meta: Option<MetaRec>, raw: usize) -> Result<()> {
+        self.items.push(item);
+        self.metas.push(meta);
+        self.raw += raw;
+        self.upto.push(self.upto[self.upto.len() - 1] + raw as u64);
+        if self.raw >= WINDOW_BYTES {
+            let before = self.items.len();
+            self.flush(app, meta_app, false)?;
+            self.raw = self.raw * self.items.len() / before.max(1);
+        }
+        Ok(())
+    }
+
+    /// Pack what is left; the chunker is empty afterwards.
+    fn finish(&mut self, app: &mut impl Append, meta_app: &mut impl Append) -> Result<()> {
+        self.raw = 0;
+        self.flush(app, meta_app, true)
+    }
+
+    fn flush(&mut self, app: &mut impl Append, meta_app: &mut impl Append, last: bool) -> Result<()> {
+        if self.items.is_empty() {
+            return Ok(());
+        }
+        let (data, meta) = (Table::Data(self.kind), Table::Meta(self.kind));
+        let refs: Vec<&T> = self.items.iter().collect();
+        let upto = &self.upto;
+        let parts = codec::pack_sized(codec::layout(data), refs.len(), |i| upto[i], |r| T::encode(&refs[r]));
+        // Keep the last, partly filled chunk for the following records.
+        let n = if last { parts.len() } else { parts.len() - 1 };
+        let mut consumed = 0;
+        for (r, v) in &parts[..n] {
+            let (c, id) = self.items[r.start].key();
+            let key = chunk_key(c, id);
+            app.append(Raw::Chunks(data), &key, v)?;
+            let recs: Vec<&MetaRec> = self.metas[r.clone()].iter().flatten().collect();
+            if !recs.is_empty() {
+                meta_app.append(Raw::Chunks(meta), &key, &codec::encode_meta(&recs))?;
+            }
+            consumed = r.end;
+        }
+        drop(refs);
+        self.items.drain(..consumed);
+        self.metas.drain(..consumed);
+        self.upto.drain(..consumed);
+        Ok(())
+    }
+}
+
 fn flush_chunks<T: Chunked>(app: &mut impl Append, table: Table, items: &mut Vec<T>, upto: &mut Vec<u64>, last: bool) -> Result<()> {
     if items.is_empty() {
         return Ok(());
@@ -552,7 +620,9 @@ fn flush_chunks<T: Chunked>(app: &mut impl Append, table: Table, items: &mut Vec
 /// The chunks of the element table and of the meta table of a kind from
 /// records whose value holds the element and, behind it, its meta data if
 /// it has any (`Loader::add_common`): `decode` gives both. The two tables
-/// have the same keys, so one sort and one merge serve both. The records
+/// have the same keys, so one sort and one merge serve both, and each meta
+/// chunk holds the meta data of the element chunk with its key
+/// (`ElemChunker`). The records
 /// are decoded and packed by `workers` threads, each a stretch of about
 /// `stretch` bytes of records at a time, the stretches dealt out in turn
 /// and their chunks appended in that order (by the calling thread; one
@@ -569,21 +639,15 @@ fn write_chunks_par<T: Chunked>(app: &mut impl Append, kind: Kind, mut merged: M
     let (data, meta) = (Table::Data(kind), Table::Meta(kind));
     // A stretch packed: the chunks of the elements, then those of the meta
     // data, and the number of the former.
-    // The chunkers and the meta chunks are those of the worker, `out` an
+    // The chunker and the meta chunks are those of the worker, `out` an
     // empty part.
-    let pack = |records: &mut Part, (elems, metas, meta_out): &mut (Chunker<T>, Chunker<MetaRec>, Part), mut out: Part| -> Result<(Part, usize)> {
+    let pack = |records: &mut Part, (elems, meta_out): &mut (ElemChunker<T>, Part), mut out: Part| -> Result<(Part, usize)> {
         meta_out.clear();
         while let Some((k, v)) = records.next()? {
             let (e, m) = decode(k, v)?;
-            elems.push(&mut out, e, k.len() + v.len())?;
-            if let Some(m) = m {
-                // About the size of a meta record; it paces the packing
-                // window and, the same for all, sizes the tries like a count.
-                metas.push(meta_out, m, k.len() + 16)?;
-            }
+            elems.push(&mut out, meta_out, e, m, k.len() + v.len())?;
         }
-        elems.finish(&mut out)?;
-        metas.finish(meta_out)?;
+        elems.finish(&mut out, meta_out)?;
         let n = out.recs.len();
         out.data.extend_from_slice(&meta_out.data);
         out.recs.extend_from_slice(&meta_out.recs);
@@ -607,7 +671,7 @@ fn write_chunks_par<T: Chunked>(app: &mut impl Append, kind: Kind, mut merged: M
             // Named apart from the job thread, for thread profiles (as
             // `Scope::spawn`, a thread that cannot be started is a panic).
             std::thread::Builder::new().name("import pack".into()).spawn_scoped(s, move || {
-                let mut own = (Chunker::new(data), Chunker::new(meta), Part::default());
+                let mut own = (ElemChunker::new(kind), Part::default());
                 for mut records in in_rx {
                     let out = chunks_rx.lock().unwrap_or_else(|e| e.into_inner()).try_recv().unwrap_or_default();
                     let r = pack(&mut records, &mut own, out);
@@ -3125,9 +3189,12 @@ mod tests {
             }
             s.finish().unwrap()
         };
-        // The nodes and the meta data stored, each table in key order.
+        // The nodes and the meta data stored, each table in key order; a
+        // meta chunk holds meta data of the nodes of the node chunk with its
+        // key only.
         let read = |out: &Tables| {
             let (mut nodes, mut metas) = (Vec::new(), Vec::new());
+            let mut held: std::collections::HashMap<Vec<u8>, std::collections::HashSet<Id>> = std::collections::HashMap::new();
             for t in [Table::Data(Kind::Node), Table::Meta(Kind::Node)] {
                 let mut last = Vec::new();
                 for (_, k, v) in out.0.iter().filter(|(r, ..)| *r == Raw::Chunks(t)) {
@@ -3136,10 +3203,14 @@ mod tests {
                     if t == Table::Data(Kind::Node) {
                         let part = codec::decode_nodes(v, Pick::All, true).unwrap();
                         assert_eq!(chunk_key(part[0].cell(), part[0].id).as_slice(), k);
+                        held.insert(k.clone(), part.iter().map(|n| n.id).collect());
                         nodes.extend(part);
                     } else {
                         let part = codec::decode_meta(v, Pick::All).unwrap();
-                        assert_eq!(chunk_key(part[0].cell, part[0].id).as_slice(), k);
+                        assert!(!part.is_empty());
+                        let ids = &held[k];
+                        assert!(part.iter().all(|m| ids.contains(&m.id)));
+                        assert_eq!(codec::meta_max_time(v).unwrap(), part.iter().map(|m| m.meta.timestamp).max());
                         metas.extend(part.into_iter().map(|m| (m.id, m.meta)));
                     }
                 }

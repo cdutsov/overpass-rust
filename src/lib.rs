@@ -15,6 +15,7 @@ pub mod bulk_history;
 pub mod exec;
 pub mod geo;
 pub mod import;
+pub mod migrate;
 pub mod model;
 pub mod output;
 pub mod ql;

@@ -1689,8 +1689,16 @@ pub fn decode_area_blocks(value: &[u8]) -> Result<Vec<Vec<(u32, i32)>>> {
 }
 
 // ---------------------------------------------------------------------------
-// Meta chunks: own key ranges, columns version, timestamp, changeset, uid
-// (the last three as deltas to the previous element).
+// Meta chunks: the meta data of the elements of the data chunk with the same
+// key (format 2), columns version, timestamp, changeset, uid (the last three
+// as deltas to the previous element). The value starts with a header: the
+// flag (META_RAW or META_LZ4) and the latest timestamp of the chunk, so a
+// scan for `newer:` passes over a chunk without decompressing it. Values of
+// format 1 (flag 0 or 1, no header, own key ranges) are read for `migrate`.
+
+/// Flags of a meta chunk value with a header: the payload after it raw, lz4.
+const META_RAW: u8 = 2;
+const META_LZ4: u8 = 3;
 
 /// Meta data of one element, stored under the element's (cell, id).
 #[derive(Clone, Debug, PartialEq)]
@@ -1700,7 +1708,45 @@ pub struct MetaRec {
     pub meta: Meta,
 }
 
+/// The latest timestamp of a meta chunk value from its header, without
+/// decompressing it; None for a value of format 1 (no header).
+pub fn meta_max_time(value: &[u8]) -> Result<Option<i64>> {
+    match value.first() {
+        Some(&(META_RAW | META_LZ4)) => Ok(Some(Reader { buf: value, pos: 1 }.zigzag()?)),
+        Some(0 | 1) => Ok(None),
+        _ => bail!("unknown meta chunk encoding"),
+    }
+}
+
+/// The payload of a meta chunk value of either format.
+fn meta_payload(value: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    match value.first() {
+        Some(&f @ (META_RAW | META_LZ4)) => {
+            let mut r = Reader { buf: value, pos: 1 };
+            r.zigzag()?;
+            let rest = &value[r.pos..];
+            Ok(if f == META_RAW { std::borrow::Cow::Borrowed(rest) } else { std::borrow::Cow::Owned(lz4_flex::decompress_size_prepended(rest)?) })
+        }
+        _ => payload(value),
+    }
+}
+
 pub fn encode_meta(recs: &[&MetaRec]) -> Vec<u8> {
+    let block = encode_meta_block(recs);
+    let max = recs.iter().map(|m| m.meta.timestamp).max().unwrap_or(i64::MIN);
+    let mut head = Writer::new();
+    head.buf.push(block[0] + META_RAW);
+    head.zigzag(max);
+    head.buf.extend_from_slice(&block[1..]);
+    head.buf
+}
+
+/// A meta chunk value of format 1 (no header), for tests of `migrate`.
+pub fn encode_meta_v1(recs: &[&MetaRec]) -> Vec<u8> {
+    encode_meta_block(recs)
+}
+
+fn encode_meta_block(recs: &[&MetaRec]) -> Vec<u8> {
     let mut w = Writer::new();
     let keys: Vec<(Cell, Id)> = recs.iter().map(|m| (m.cell, m.id)).collect();
     write_head(&mut w, &keys);
@@ -1748,7 +1794,7 @@ fn delta_column(r: &mut Reader, n: usize, at: &[u32], mut set: impl FnMut(usize,
 /// columns are summed up to the last of them (`out meta` of a box takes a
 /// part of most meta chunks it reads, which hold some thousand elements).
 pub fn decode_meta(value: &[u8], pick: Pick) -> Result<Vec<MetaRec>> {
-    let data = payload(value)?;
+    let data = meta_payload(value)?;
     let mut r = Reader::new(&data);
     let n = r.count()?;
     let nruns = r.count()?;
@@ -1801,7 +1847,7 @@ pub fn decode_meta(value: &[u8], pick: Pick) -> Result<Vec<MetaRec>> {
 /// Id and timestamp of the picked elements of a meta chunk: the two columns
 /// after it are not read.
 pub fn decode_meta_times(value: &[u8], pick: Pick) -> Result<Vec<(Id, i64)>> {
-    let data = payload(value)?;
+    let data = meta_payload(value)?;
     let mut r = Reader::new(&data);
     let head = read_head(&mut r)?;
     for _ in 0..head.len() {
@@ -1824,7 +1870,7 @@ pub fn decode_meta_times(value: &[u8], pick: Pick) -> Result<Vec<(Id, i64)>> {
 /// 0): `node(newer:..)(bbox)` tests the meta data of a region before any
 /// element of it is decoded.
 pub fn decode_meta_keys_where(value: &[u8], pick: Pick, uids: bool, keep: impl Fn(i64, u32) -> bool) -> Result<Vec<(Cell, Id)>> {
-    let data = payload(value)?;
+    let data = meta_payload(value)?;
     let mut r = Reader::new(&data);
     let (n, found) = pick_all(&mut r, pick)?;
     if found.is_empty() {
@@ -3656,5 +3702,26 @@ mod tests {
         let v = vec![(1, a, 100), (1, b, 90), (7, a, u64::MAX), (500, b, 1)];
         assert_eq!(decode_attic_ids(&encode_attic_ids(&v)).unwrap(), v);
         assert_eq!(decode_ids(&encode_ids(&[1, 5, 5_000_000_000])).unwrap(), vec![1, 5, 5_000_000_000]);
+    }
+
+    /// Meta chunks of format 2 carry their latest timestamp in a header in
+    /// front of the (raw or lz4) payload; those of format 1 decode as well.
+    #[test]
+    fn meta_headers() {
+        let c = Cell::tile(77);
+        for n in [1usize, 5, 3000] {
+            let recs: Vec<MetaRec> = (0..n as u64).map(|i| MetaRec { cell: c, id: i * 2 + 1, meta: Meta { version: 1, timestamp: 1_500_000_000 + (i as i64 * 7919 % 1000) * 77, changeset: i, uid: 3 } }).collect();
+            let refs: Vec<&MetaRec> = recs.iter().collect();
+            let (v2, v1) = (encode_meta(&refs), encode_meta_v1(&refs));
+            assert!(v2[0] == META_RAW || v2[0] == META_LZ4);
+            assert_eq!(v2[0] == META_LZ4, v1[0] == 1, "n {n}");
+            assert_eq!(meta_max_time(&v2).unwrap(), recs.iter().map(|m| m.meta.timestamp).max());
+            assert_eq!(meta_max_time(&v1).unwrap(), None);
+            assert_eq!(decode_meta(&v2, Pick::All).unwrap(), recs);
+            assert_eq!(decode_meta(&v1, Pick::All).unwrap(), recs);
+            let times: Vec<(Id, i64)> = recs.iter().map(|m| (m.id, m.meta.timestamp)).collect();
+            assert_eq!(decode_meta_times(&v2, Pick::All).unwrap(), times);
+            assert!(meta_max_time(&[9, 1]).is_err());
+        }
     }
 }
