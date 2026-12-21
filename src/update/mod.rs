@@ -265,11 +265,12 @@ impl<T: Chunked> ChunkEditor<T> {
         groups.retain(|g| !g.is_empty());
         // Encoding is independent per group and takes most of the time of a
         // flush; only the writes need the transaction.
+        let layout = codec::layout(self.table);
         let packed: Vec<Packed> = if groups.len() >= PAR_GROUPS {
             use rayon::prelude::*;
-            groups.into_par_iter().map(Self::encode_group).collect()
+            groups.into_par_iter().map(|g| Self::encode_group(layout, g)).collect()
         } else {
-            groups.into_iter().map(Self::encode_group).collect()
+            groups.into_iter().map(|g| Self::encode_group(layout, g)).collect()
         };
         for p in packed {
             for (key, v) in &p.chunks {
@@ -284,14 +285,15 @@ impl<T: Chunked> ChunkEditor<T> {
         Ok(())
     }
 
-    /// Adjacent dirty chunks as chunks packed close to `CHUNK_MAX`.
-    fn encode_group(group: Vec<Loaded<T>>) -> Packed {
+    /// Adjacent dirty chunks as chunks packed with the table's layout, as
+    /// the import packs them.
+    fn encode_group(layout: codec::Layout, group: Vec<Loaded<T>>) -> Packed {
         let first = group[0].stored;
         let stored: Vec<ChunkKey> = group.iter().filter_map(|l| l.stored).collect();
         let items: Vec<T> = group.into_iter().flat_map(|l| l.items.into_values()).collect();
         let refs: Vec<&T> = items.iter().collect();
         let mut chunks = Vec::new();
-        for (i, (r, v)) in codec::pack(refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
+        for (i, (r, v)) in codec::pack(layout, refs.len(), |r| T::encode(&refs[r])).into_iter().enumerate() {
             let key = match (first, i) {
                 (Some(k), 0) => k,
                 _ => {

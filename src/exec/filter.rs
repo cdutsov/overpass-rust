@@ -2,6 +2,7 @@
 
 use crate::model::Tags;
 use crate::ql::ast::Filter;
+use crate::store::codec::{RefTest, StrTest};
 use anyhow::{Result, anyhow};
 use regex::{Regex, RegexBuilder};
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
@@ -402,20 +403,48 @@ fn translate_with(re: &str, ci: bool, words: bool) -> Option<(String, bool)> {
 pub struct Ere {
     re: Regex,
     words: bool,
+    /// Clones of `re` for the threads that test values with it, one per
+    /// slot of `thread_slot` (made on first use): each clone has a cache
+    /// pool of its own. On one shared regex, the threads of a tag index
+    /// scan took its cache from the pool and put it back per value: 15 %
+    /// of the CPU of `node[name~"x"]` over most of BW.
+    local: std::sync::Arc<[std::sync::OnceLock<Regex>; ERE_SLOTS]>,
+}
+
+/// Slots of `Ere::local`.
+const ERE_SLOTS: usize = 16;
+
+/// The slot of the current thread in `Ere::local` (threads numbered as
+/// they first ask, modulo the slots; two threads in one slot share a
+/// clone, which is safe).
+fn thread_slot() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SLOT: usize = NEXT.fetch_add(1, Relaxed) % ERE_SLOTS;
+    }
+    SLOT.with(|s| *s)
 }
 
 impl Ere {
     pub fn is_match(&self, s: &str) -> bool {
+        let re = self.local[thread_slot()].get_or_init(|| self.re.clone());
         if self.words && !s.is_ascii() && s.chars().any(|c| word_sub(c).is_some()) {
             let t: String = s.chars().map(|c| word_sub(c).unwrap_or(c)).collect();
-            return self.re.is_match(&t);
+            return re.is_match(&t);
         }
-        self.re.is_match(s)
+        re.is_match(s)
     }
 
     /// The translated pattern.
     pub fn as_str(&self) -> &str {
         self.re.as_str()
+    }
+}
+
+impl StrTest for Ere {
+    fn test(&self, s: &str) -> bool {
+        self.is_match(s)
     }
 }
 
@@ -437,7 +466,7 @@ pub fn compile_regex(re: &str, ci: bool) -> Result<Ere> {
         .dfa_size_limit(8 << 20)
         .build()
         .map_err(|_| err())?;
-    Ok(Ere { re, words })
+    Ok(Ere { re, words, local: Default::default() })
 }
 
 /// Value prefixes up to this many bytes are always kept whole in the tag
@@ -581,6 +610,19 @@ impl TagFilter {
                 m != *neg
             }
             TagFilter::KeyRegex { key, value, .. } => tags.iter().any(|(k, v)| key.is_match(k) && value.is_match(v)),
+        }
+    }
+
+    /// The filter as a test on the tag references of an element
+    /// (`codec::TagTest::refs`); it passes the same tags as `matches`.
+    pub fn ref_test(&self) -> RefTest<'_> {
+        match self {
+            TagFilter::HasKey(k) => RefTest::Has(k),
+            TagFilter::NotKey(k) => RefTest::Lacks(k),
+            TagFilter::Eq(k, v) => RefTest::Value { key: k, value: v, neg: false },
+            TagFilter::Ne(k, v) => RefTest::Value { key: k, value: v, neg: true },
+            TagFilter::Regex { key, re, neg, .. } => RefTest::Value { key, value: re, neg: *neg },
+            TagFilter::KeyRegex { key, value, .. } => RefTest::KeyValue { key, value },
         }
     }
 

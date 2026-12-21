@@ -99,11 +99,18 @@ impl<'s, W: Write> Engine<'s, W> {
         self.f.by_ids::<T>(&missing)
     }
 
-    fn nodes_of_ways<'a>(&self, ways: impl IntoIterator<Item = &'a Way>) -> Result<Vec<Node>> {
-        let mut ids: Vec<Id> = ways.into_iter().flat_map(|w| w.nodes.iter().copied()).collect();
+    /// The nodes of the ways and the nodes `more` (sorted, distinct), in one
+    /// read: the member nodes of routes lie in the chunks of their ways'
+    /// nodes. As a member of a union, only those it does not hold yet
+    /// (`by_ids_new`), unless `all`.
+    fn nodes_of_ways<'a>(&self, ways: impl IntoIterator<Item = &'a Way>, more: &[Id], all: bool) -> Result<Vec<Node>> {
+        let ways: Vec<&Way> = ways.into_iter().collect();
+        let mut ids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).chain(more.iter().copied()).collect();
         ids.sort_unstable();
         ids.dedup();
-        self.by_ids_new::<Node>(&ids)
+        let wanted = ids.len();
+        let missing = if all || self.known.is_empty() { ids } else { split_known::<Node>(&self.known, &ids).1 };
+        self.f.nodes_near(&missing, &ways, missing.len() == wanted)
     }
 
     fn ways_of_nodes(&self, nodes: &[Node]) -> Result<Vec<Way>> {
@@ -173,8 +180,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 let way_ids = member_ids(rels, ElemType::Way, None);
                 let (held, missing) = if known.is_empty() { (Vec::new(), way_ids) } else { split_known::<Way>(&known, &way_ids) };
                 let ways = self.f.by_ids::<Way>(&missing)?;
-                let mut nodes = self.nodes_of_ways(ways.iter().chain(held).chain(&s.ways))?;
-                nodes.extend(self.by_ids_new::<Node>(&member_ids(rels, ElemType::Node, None))?);
+                let mut nodes = self.nodes_of_ways(ways.iter().chain(held.iter().copied()).chain(&s.ways), &member_ids(rels, ElemType::Node, None), false)?;
                 sort_dedup(&mut nodes);
                 out.nodes = nodes;
                 out.ways = ways;
@@ -209,8 +215,7 @@ impl<'s, W: Write> Engine<'s, W> {
             RecurseOp::Down | RecurseOp::DownRel => {
                 let rels = if op == RecurseOp::DownRel { self.down_closure(&s.rels)? } else { s.rels.clone() };
                 let ways = self.f.by_ids::<Way>(&member_ids(&rels, ElemType::Way, None))?;
-                let mut nodes = self.nodes_of_ways(&ways)?;
-                nodes.extend(self.f.by_ids::<Node>(&member_ids(&rels, ElemType::Node, None))?);
+                let mut nodes = self.nodes_of_ways(&ways, &member_ids(&rels, ElemType::Node, None), true)?;
                 sort_dedup(&mut nodes);
                 out.nodes = nodes;
                 out.ways = ways;
@@ -304,7 +309,7 @@ impl<'s, W: Write> Engine<'s, W> {
                     ids.dedup();
                     out.nodes = self.by_ids_new::<Node>(&ids)?;
                 }
-                None => out.nodes = self.nodes_of_ways(&s.ways)?,
+                None => out.nodes = self.nodes_of_ways(&s.ways, &[], false)?,
             },
             (RecurseFilter::WayCnt | RecurseFilter::WayLink, ElemType::Node) => {
                 let (lower, upper) = count.unwrap_or((1, 0));

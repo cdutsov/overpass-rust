@@ -881,16 +881,41 @@ fn walk_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, upper: Bound<&[u8
 /// each once, in key order (`walk_ranges`).
 fn chunks_in_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange]) -> Result<Vec<&'t [u8]>> {
     let mut out = Vec::new();
+    walk_chunks(db, txn, ranges, |_, v| {
+        out.push(v);
+        true
+    })?;
+    Ok(out)
+}
+
+/// `chunks_in_ranges`, or None as soon as there are more than `max`.
+fn chunks_in_ranges_upto<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange], max: usize) -> Result<Option<Vec<&'t [u8]>>> {
+    let mut out = Vec::new();
+    let all = walk_chunks(db, txn, ranges, |_, v| {
+        out.push(v);
+        out.len() <= max
+    })?;
+    Ok(all.then_some(out))
+}
+
+/// `chunks_in_ranges` with the key of each chunk.
+fn chunks_in_ranges_keyed<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange]) -> Result<Vec<(ChunkKey, &'t [u8])>> {
+    let mut out = Vec::new();
+    walk_chunks(db, txn, ranges, |k, v| {
+        out.push((k, v));
+        true
+    })?;
+    Ok(out)
+}
+
+/// `f(key, value)` for each chunk of `chunks_in_ranges`, in key order,
+/// until `f` returns false (then false).
+fn walk_chunks<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange], mut f: impl FnMut(ChunkKey, &'t [u8]) -> bool) -> Result<bool> {
     let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
         k.clear();
         k.extend_from_slice(&if high { chunk_key(Cell { level: r.level, code: r.hi }, u64::MAX) } else { chunk_key(Cell { level: r.level, code: r.lo }, 0) });
     };
-    walk_ranges(db, txn, Bound::Unbounded, None, ranges, 0, key, |_| true, |k, v| {
-        to_chunk_key(k)?;
-        out.push(v);
-        Ok(true)
-    })?;
-    Ok(out)
+    walk_ranges(db, txn, Bound::Unbounded, None, ranges, 0, key, |_| true, |k, v| Ok(f(to_chunk_key(k)?, v)))
 }
 
 /// Chunks holding the given (cell, id) positions (sorted), with the ids
@@ -1101,6 +1126,26 @@ impl<'e> Snapshot<'e> {
     /// them with `Pick::Cells(ranges)`.
     pub fn chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
         chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
+    }
+
+    /// `chunks_in_ranges_upto` of the meta data table (stored under the
+    /// keys of the elements), with `max` a share of its chunks; decode them
+    /// with `Pick::Cells(ranges)`.
+    pub fn meta_chunks_in_ranges_upto(&self, kind: Kind, ranges: &[CodeRange], share: f64) -> Result<Option<Vec<&[u8]>>> {
+        let meta = self.db.k(kind).meta;
+        let max = (meta.len(&self.txn)? as f64 * share).ceil() as usize;
+        chunks_in_ranges_upto(meta, &self.txn, ranges, max)
+    }
+
+    /// `chunks_in_ranges`, or None as soon as there are more than `max`
+    /// (the walk stops there).
+    pub fn chunks_in_ranges_upto(&self, kind: Kind, ranges: &[CodeRange], max: usize) -> Result<Option<Vec<&[u8]>>> {
+        chunks_in_ranges_upto(self.db.k(kind).data, &self.txn, ranges, max)
+    }
+
+    /// `chunks_in_ranges` with the key of each chunk, in key order.
+    pub fn chunks_in_ranges_keyed(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<(ChunkKey, &[u8])>> {
+        chunks_in_ranges_keyed(self.db.k(kind).data, &self.txn, ranges)
     }
 
     /// Number of chunks of a kind (from the LMDB statistics, O(1)).

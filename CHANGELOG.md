@@ -14,6 +14,14 @@ reproduces.
   and chunk packing run in parallel, and temporary runs are
   zstd-compressed. `make-areas` runs on all threads (Germany: 30 s to 4 s).
   Chunks decode faster, which also speeds up queries.
+- Queries answer faster and a server handles more requests per second
+  (Germany, a public query mix replayed against one server: weighted
+  latency 11.4 to 9.0 ms, 32 clients 1,350 to 1,900 queries/s).
+  Elements are written in 4 KiB chunks, dense node lookups read by region,
+  tag filters are decided once per chunk dictionary, `newer`/`user`/`uid`
+  over small regions read the meta columns first, and output is handed to
+  the HTTP body without a copy. Existing databases keep working; they get
+  the smaller chunks when they are imported again.
 
 ### Fixes
 

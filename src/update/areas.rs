@@ -342,7 +342,7 @@ fn candidates(db: &Db, threads: usize) -> Result<(String, Vec<Candidate>)> {
         pairs.sort_unstable();
         let keep = |tags: &Tags| rule.iter().all(|t| t.matches(tags));
         let keys = required_keys(rule.iter());
-        let test = TagTest { chunk: &any, keep: &keep, keys: &keys, key_tests: &[] };
+        let test = TagTest { chunk: &any, keep: &keep, keys: &keys, key_tests: &[], refs: None };
         let rels = readers.each(&snap, &pairs, readers.piece(pairs.len()), |s, pairs| {
             let mut out = Vec::new();
             for (v, want) in s.chunks_at(Kind::Relation, pairs.to_vec())? {

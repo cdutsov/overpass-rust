@@ -498,20 +498,25 @@ struct Chunker<T> {
     items: Vec<T>,
     /// Record bytes of the items.
     raw: usize,
+    /// Record bytes of `items[..i]` at `i`, offset by the bytes of items
+    /// already packed: the size estimate `pack_sized` goes by.
+    upto: Vec<u64>,
 }
 
 impl<T: Chunked> Chunker<T> {
     fn new(table: Table) -> Self {
-        Chunker { table, items: Vec::new(), raw: 0 }
+        Chunker { table, items: Vec::new(), raw: 0, upto: vec![0] }
     }
 
-    /// Add an item of `raw` record bytes; chunks that are full go to `app`.
+    /// Add an item of `raw` record bytes (also its size estimate for
+    /// packing); chunks that are full go to `app`.
     fn push(&mut self, app: &mut impl Append, item: T, raw: usize) -> Result<()> {
         self.items.push(item);
         self.raw += raw;
+        self.upto.push(self.upto[self.upto.len() - 1] + raw as u64);
         if self.raw >= WINDOW_BYTES {
             let before = self.items.len();
-            flush_chunks(app, self.table, &mut self.items, false)?;
+            flush_chunks(app, self.table, &mut self.items, &mut self.upto, false)?;
             self.raw = self.raw * self.items.len() / before.max(1);
         }
         Ok(())
@@ -520,16 +525,16 @@ impl<T: Chunked> Chunker<T> {
     /// Pack what is left; the chunker is empty afterwards.
     fn finish(&mut self, app: &mut impl Append) -> Result<()> {
         self.raw = 0;
-        flush_chunks(app, self.table, &mut self.items, true)
+        flush_chunks(app, self.table, &mut self.items, &mut self.upto, true)
     }
 }
 
-fn flush_chunks<T: Chunked>(app: &mut impl Append, table: Table, items: &mut Vec<T>, last: bool) -> Result<()> {
+fn flush_chunks<T: Chunked>(app: &mut impl Append, table: Table, items: &mut Vec<T>, upto: &mut Vec<u64>, last: bool) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
     let refs: Vec<&T> = items.iter().collect();
-    let parts = codec::pack(refs.len(), |r| T::encode(&refs[r]));
+    let parts = codec::pack_sized(codec::layout(table), refs.len(), |i| upto[i], |r| T::encode(&refs[r]));
     // Keep the last, partly filled chunk for the following records.
     let n = if last { parts.len() } else { parts.len() - 1 };
     let mut consumed = 0;
@@ -540,6 +545,7 @@ fn flush_chunks<T: Chunked>(app: &mut impl Append, table: Table, items: &mut Vec
     }
     drop(refs);
     items.drain(..consumed);
+    upto.drain(..consumed);
     Ok(())
 }
 
@@ -571,7 +577,8 @@ fn write_chunks_par<T: Chunked>(app: &mut impl Append, kind: Kind, mut merged: M
             let (e, m) = decode(k, v)?;
             elems.push(&mut out, e, k.len() + v.len())?;
             if let Some(m) = m {
-                // About the size of a meta record; it only paces the packing window.
+                // About the size of a meta record; it paces the packing
+                // window and, the same for all, sizes the tries like a count.
                 metas.push(meta_out, m, k.len() + 16)?;
             }
         }

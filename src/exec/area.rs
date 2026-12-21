@@ -654,27 +654,34 @@ impl AreaCtx {
 }
 
 impl<'s, W: Write> Engine<'s, W> {
-    fn complete_geom(&self, w: &Way) -> Result<Option<Vec<IC>>> {
-        let pos = self.f.node_positions(&w.nodes)?;
-        Ok(w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect())
-    }
-
     /// Implicit areas of closed ways, with the rectangles that hold them.
+    /// The vertices of a group of ways (up to GROUP_NODES of them) are
+    /// looked up together: the closed ways around a point share node
+    /// chunks, which were decoded once per way.
     fn tilewise_of(&self, ways: &[&Way]) -> Result<(Tilewise, Vec<Rect>)> {
+        const GROUP_NODES: usize = 1 << 16;
+        let closed: Vec<&Way> = ways.iter().copied().filter(|w| is_closed(w)).collect();
         let mut input = Vec::new();
         let mut rects = Vec::new();
-        for (i, w) in ways.iter().enumerate() {
-            if !is_closed(w) {
-                continue;
+        let mut start = 0;
+        while start < closed.len() {
+            self.check()?;
+            let (mut end, mut n) = (start, 0);
+            while end < closed.len() && (end == start || n + closed[end].nodes.len() <= GROUP_NODES) {
+                n += closed[end].nodes.len();
+                end += 1;
             }
-            // the vertices of each way are looked up on their own
-            if i % 256 == 255 {
-                self.check()?;
+            let group = &closed[start..end];
+            let ids: Vec<Id> = group.iter().flat_map(|w| w.nodes.iter().copied()).collect();
+            let pos = self.f.node_positions(&ids)?;
+            for w in group {
+                let g: Option<Vec<IC>> = w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
+                if let Some(g) = g {
+                    rects.extend(ring_rects(&g));
+                    input.push((w.idx, w.id, g));
+                }
             }
-            if let Some(g) = self.complete_geom(w)? {
-                rects.extend(ring_rects(&g));
-                input.push((w.idx, w.id, g));
-            }
+            start = end;
         }
         Ok((Tilewise::build(&input), rects))
     }

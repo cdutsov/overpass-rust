@@ -134,6 +134,18 @@ impl Tags {
         TagIter { t: self, i: 0 }
     }
 
+    /// Calls `f` with each key and value as bytes, in order (the printers:
+    /// a plain loop, no char boundary checks).
+    #[inline]
+    pub fn for_each_bytes(&self, mut f: impl FnMut(&[u8], &[u8])) {
+        let d = self.data.as_bytes();
+        let mut start = 0;
+        for &(ke, ve) in &self.ends {
+            f(&d[start..ke as usize], &d[ke as usize..ve as usize]);
+            start = ve as usize;
+        }
+    }
+
     /// Position of the first tag with a key not before `key`.
     fn first_of(&self, key: &str) -> usize {
         let (mut lo, mut hi) = (0, self.ends.len());
