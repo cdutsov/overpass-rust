@@ -174,6 +174,7 @@ impl NodeHistory {
             let f = out.context("node history is frozen")?.into_inner().map_err(|e| e.into_error())?;
             drop(f);
             if len > 0 {
+                // SAFETY: a work file of this import, complete and not written again.
                 *map = Some(unsafe { Mmap::map(&File::open(path)?)? });
             }
         }
