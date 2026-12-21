@@ -154,11 +154,23 @@ cargo build --release
 B=target/release/overpass
 
 $B --db data/db import region.osm.pbf          # also .osm/.osc, .gz/.bz2; bulk load scales to the planet
-$B --db data/db make-areas                     # areas from multipolygon/boundary relations
+$B --db data/db make-areas                     # rebuild the areas (import builds them)
 $B --db data/db replicate                      # apply replication diffs, keep running
 $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
+
+Databases use storage format 2. A database written by an earlier version is refused with a hint;
+convert it once with `overpass --db data/db migrate` (in place, or `--out DIR` for a copy). This
+also converts history (attic) data.
+
+An import into an empty database builds the areas from multipolygon and boundary relations as
+well (`import --areas no` skips them; `make-areas` rebuilds them later). On Linux, a PBF file
+sorted by type and id (the planet and the usual extracts are) is imported in memory when
+`--memory` (in MiB) is at least 4096 and holds about twice the file plus a few GB; otherwise the
+import sorts through temporary files. For example, on a 96-thread server with 503 GB of RAM, the
+planet with `--memory 400000` was ready, areas included, in about 6 minutes, with 422 GB peak
+memory and 205 GB peak disk.
 
 For a server that stays up to date, run `serve` and `replicate` at the same time, and `make-areas`
 from time to time to rebuild the areas. `overpass <command> --help` lists the options of each

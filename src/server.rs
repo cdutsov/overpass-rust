@@ -155,24 +155,42 @@ fn error_page(status: StatusCode, messages: &[String]) -> Response {
     (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
 
-/// Writer that hands output chunks to the spool of the response. It waits for
-/// the client only when the spool budget is used up, and not past its deadline.
-struct ChannelWriter {
+/// Where the chunks of an answer go: the spool of the response. A push waits
+/// for the client only when the spool budget is used up, and not past the
+/// deadline.
+struct Outlet {
     spool: Arc<Spool>,
-    buf: Vec<u8>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
 }
 
+impl Outlet {
+    fn push(&self, chunk: Bytes) -> std::io::Result<()> {
+        let Err(e) = self.spool.push(chunk, self.deadline) else { return Ok(()) };
+        // The rest of the answer is not written: the client must not take
+        // what it has for all of it.
+        self.spool.give_up(&e.to_string());
+        self.cancel.store(true, Ordering::Relaxed);
+        Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))
+    }
+}
+
+/// Writer that hands output chunks to the spool of the response. The
+/// printer hands its buffers over without this writer (`Outlet::handoff`);
+/// what is written here (the JSONP opening, errors) comes before them.
+struct ChannelWriter {
+    out: Arc<Outlet>,
+    buf: Vec<u8>,
+}
+
 impl Write for ChannelWriter {
-    /// Small writes are gathered to pieces of 64 KiB; a large one (the
-    /// printer hands its output over in such pieces) becomes a chunk of its
-    /// own size, copied once.
+    /// Small writes are gathered to pieces of 64 KiB; a large one becomes a
+    /// chunk of its own size, copied once.
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         const PIECE: usize = 1 << 16;
         if data.len() >= PIECE / 2 {
             self.flush()?;
-            self.push(Bytes::copy_from_slice(data))?;
+            self.out.push(Bytes::copy_from_slice(data))?;
             return Ok(data.len());
         }
         if self.buf.capacity() == 0 {
@@ -189,18 +207,15 @@ impl Write for ChannelWriter {
             return Ok(());
         }
         let chunk = Bytes::from(std::mem::take(&mut self.buf));
-        self.push(chunk)
+        self.out.push(chunk)
     }
 }
 
-impl ChannelWriter {
-    fn push(&mut self, chunk: Bytes) -> std::io::Result<()> {
-        let Err(e) = self.spool.push(chunk, self.deadline) else { return Ok(()) };
-        // The rest of the answer is not written: the client must not take
-        // what it has for all of it.
-        self.spool.give_up(&e.to_string());
-        self.cancel.store(true, Ordering::Relaxed);
-        Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))
+impl Outlet {
+    /// The printer's finished buffers become chunks as they are (no copy).
+    fn handoff(self: &Arc<Self>) -> crate::output::Handoff {
+        let out = self.clone();
+        Box::new(move |v: Vec<u8>| if v.is_empty() { Ok(()) } else { out.push(Bytes::from(v)) })
     }
 }
 
@@ -208,9 +223,9 @@ impl Drop for ChannelWriter {
     fn drop(&mut self) {
         // Dropped by a panic of the query thread: the answer is cut.
         if std::thread::panicking() {
-            self.spool.give_up("the query failed");
+            self.out.spool.give_up("the query failed");
         }
-        self.spool.finish();
+        self.out.spool.finish();
     }
 }
 
@@ -327,7 +342,8 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         }
         st2.served.fetch_add(1, Ordering::Relaxed);
         let timeout = max_timeout.unwrap_or(u32::MAX).min(script.settings.timeout);
-        let mut w = ChannelWriter { spool: spool2, buf: Vec::new(), cancel: cancel2, deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace };
+        let out = Arc::new(Outlet { spool: spool2, cancel: cancel2, deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace });
+        let mut w = ChannelWriter { out: out.clone(), buf: Vec::new() };
         let jsonp = jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
         if let Some(j) = &jsonp {
             let _ = w.write_all(format!("{j}(").as_bytes());
@@ -340,6 +356,16 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
                 return;
             }
         };
+        // Taken back also on a panic before the printer took it: this pool
+        // thread runs other work later.
+        struct ClearHandoff;
+        impl Drop for ClearHandoff {
+            fn drop(&mut self) {
+                crate::output::set_next_handoff(None);
+            }
+        }
+        let _clear = ClearHandoff;
+        crate::output::set_next_handoff(Some(out.handoff()));
         let result = run_script(&snap, script, w, &opts, jsonp.is_some());
         let mut w = match result {
             Ok(p) => p.w,
@@ -429,7 +455,8 @@ mod tests {
         let spool = Spool::new(Budget::new(1 << 20), std::env::temp_dir());
         let s2 = spool.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let mut w = ChannelWriter { spool: s2, buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5) };
+            let out = Arc::new(Outlet { spool: s2, cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5) });
+            let mut w = ChannelWriter { out, buf: Vec::new() };
             w.write_all(b"<osm>").unwrap();
             w.flush().unwrap();
             panic!("a panic of the query thread, for the test");

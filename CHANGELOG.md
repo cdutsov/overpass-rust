@@ -6,6 +6,44 @@ reproduces.
 
 ## Unreleased
 
+### Faster
+
+- Bulk import is about 20 times faster (Germany extract with `--memory
+  1024` on a 96-thread server: 14:22 to about 45 s), with less memory and
+  disk at its peak (4.5 to about 3 GB, 18.5 to 12.9 GB). Sorting, merging
+  and chunk packing run in parallel, and temporary runs are
+  zstd-compressed. `make-areas` runs on all threads (Germany: 30 s to 4 s).
+  Chunks decode faster, which also speeds up queries.
+- With a memory budget of about twice the file, a PBF file sorted by type
+  and id is imported in memory on all threads (Linux only; other systems
+  and unsorted files use the import through temporary files). On a
+  96-thread server with 503 GB of RAM, the planet was ready in about 6
+  minutes, areas included (422 GB peak memory, 205 GB peak disk); Germany
+  took 22 s. The database is the same as with the import through
+  temporary files.
+- Queries answer faster and a server handles more requests per second
+  (Germany, a public query mix replayed against one server: weighted
+  latency 11.4 to 9.0 ms, 32 clients 1,350 to 1,900 queries/s).
+  Elements are written in 4 KiB chunks, dense node lookups read by region,
+  tag filters are decided once per chunk dictionary, `newer`/`user`/`uid`
+  over small regions read the meta columns first, and output is handed to
+  the HTTP body without a copy. Databases converted with `overpass
+  migrate` (see below) keep their chunks; they get the smaller chunks when
+  they are imported again.
+
+### Changed
+
+- Storage format 2 (breaking): the meta data of each chunk of elements is
+  stored in a chunk of its own under the same key, with the latest
+  timestamp in its header. A database written by an earlier version is
+  refused with a hint until it is converted once with `overpass --db DIR
+  migrate` (in place, or `--out NEWDIR` for a copy; history data
+  included) or imported again. Earlier versions cannot read a converted
+  database.
+- An import into an empty database builds the areas too; `import --areas
+  no` skips them. `make-areas` still rebuilds them later. Scripts that run
+  `make-areas` right after `import` can drop that step or pass `--areas no`.
+
 ### Fixes
 
 - `replicate` counts each read of a diff as progress. Before, a daily diff

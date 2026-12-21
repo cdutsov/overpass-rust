@@ -35,6 +35,10 @@ fn par_scan_values() -> usize {
 thread_local! {
     pub static PAR_SCAN_VALUES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub static PAR_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Node reads that took chunks by way boxes (`Fetch::dense_work`).
+    pub static DENSE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `Fetch::cells_near` reads the chunk heads whatever the counts.
+    pub static REGION_ALWAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Where `Fetch::bounded` reads: the elements stored in cell ranges, or
@@ -56,6 +60,10 @@ pub struct Fetch<'s> {
     read_history: TimeCell<bool>,
     /// Meta data of the attic states read so far.
     attic_meta: RefCell<FxHashMap<(Kind, Id, Stamp), Meta>>,
+    /// Cells of ways and relations from the id index (`Fetch::cells_of`).
+    cells: RefCell<FxHashMap<(Kind, Id), Cell>>,
+    /// Bytes the memory estimate holds for `cells` (`Fetch::cache_cells`).
+    cells_bytes: TimeCell<u64>,
 }
 
 /// The C++ error for a date on a database without attic data.
@@ -101,6 +109,8 @@ pub struct MemBudget {
     pub bytes: std::sync::atomic::AtomicU64,
     pub max_counted: std::sync::atomic::AtomicU64,
     pub max_bytes: std::sync::atomic::AtomicU64,
+    /// Bytes of the per-query caches (`keep`), part of `bytes` across resets.
+    pub kept: std::sync::atomic::AtomicU64,
 }
 
 impl MemBudget {
@@ -111,10 +121,50 @@ impl MemBudget {
         b
     }
 
-    /// Reset the base to the size of the stored sets.
+    /// Reset the base to the size of the stored sets (plus the caches).
     pub fn reset(&self, counted: u64, bytes: u64) {
-        self.counted.store(counted, std::sync::atomic::Ordering::Relaxed);
-        self.bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+        self.counted.store(counted, Relaxed);
+        self.bytes.store(bytes.saturating_add(self.kept.load(Relaxed)), Relaxed);
+    }
+
+    /// Count `bytes` more of a per-query cache, which stays counted until
+    /// `unkeep`, also across statements. False, and nothing counted, when
+    /// the estimate has no room for them: the cache then does not grow (a
+    /// cache never makes a query fail).
+    pub fn keep(&self, bytes: u64) -> bool {
+        if !self.has_room(bytes) {
+            return false;
+        }
+        self.rekeep(0, bytes);
+        true
+    }
+
+    /// Whether `bytes` more fit in the memory estimate.
+    pub fn has_room(&self, bytes: u64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.bytes.load(Relaxed).saturating_add(bytes) <= self.max_bytes.load(Relaxed)
+    }
+
+    /// A cache counted with `was` bytes now holds `now` (after `has_room`).
+    pub fn rekeep(&self, was: u64, now: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if now > was {
+            self.bytes.fetch_add(now - was, Relaxed);
+            self.kept.fetch_add(now - was, Relaxed);
+        } else if was > now {
+            self.unkeep(was - now);
+        }
+    }
+
+    /// A cache gave `bytes` back.
+    pub fn unkeep(&self, bytes: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut cur = self.kept.load(Relaxed);
+        while let Err(now) = self.kept.compare_exchange_weak(cur, cur.saturating_sub(bytes), Relaxed, Relaxed) {
+            cur = now;
+        }
+        self.release(bytes);
     }
 
     /// Account for newly decoded elements; fails when the memory estimate
@@ -177,6 +227,17 @@ impl MemSize for NodePos {
     }
 }
 
+/// The place of an element read from a chunk head (`Fetch::cells_near`).
+struct CellKey(Cell, Id);
+
+/// Not counted, as the id index lookup it stands for: the memory limit is
+/// then passed by the same queries on both paths.
+impl MemSize for CellKey {
+    fn mem_size(&self) -> (u64, u64) {
+        (0, 0)
+    }
+}
+
 impl MemSize for Way {
     fn mem_size(&self) -> (u64, u64) {
         (128, std::mem::size_of::<Way>() as u64 + 8 * self.nodes.len() as u64 + tags_bytes(&self.tags))
@@ -231,12 +292,16 @@ impl Limits {
 pub struct MemScope {
     mem: Option<std::sync::Arc<MemBudget>>,
     mark: u64,
+    /// `MemBudget::kept` at `mark`: what the caches took or gave back
+    /// within the scope stays counted.
+    kept: u64,
 }
 
 impl Drop for MemScope {
     fn drop(&mut self) {
         if let Some(m) = &self.mem {
-            m.bytes.fetch_min(self.mark, std::sync::atomic::Ordering::Relaxed);
+            use std::sync::atomic::Ordering::Relaxed;
+            m.bytes.fetch_min(self.mark.saturating_add(m.kept.load(Relaxed)).saturating_sub(self.kept), Relaxed);
         }
     }
 }
@@ -250,7 +315,33 @@ impl Limits {
     /// geometry of 3 x 10^6 ways runs out of the 2 GiB of the default
     /// `maxsize` while it holds a few MB.
     pub fn mem_scope(&self) -> MemScope {
-        MemScope { mark: self.mem.as_ref().map_or(0, |m| m.bytes.load(std::sync::atomic::Ordering::Relaxed)), mem: self.mem.clone() }
+        use std::sync::atomic::Ordering::Relaxed;
+        MemScope { mark: self.mem.as_ref().map_or(0, |m| m.bytes.load(Relaxed)), kept: self.mem.as_ref().map_or(0, |m| m.kept.load(Relaxed)), mem: self.mem.clone() }
+    }
+
+    /// Counts `bytes` of lists held while elements are read (the id lists
+    /// of a dense read) until the guard is dropped. None, and nothing
+    /// counted, when the estimate has no room for them: the caller takes a
+    /// path without the lists.
+    pub fn hold(&self, bytes: u64) -> Option<MemHold> {
+        match &self.mem {
+            Some(m) if !m.keep(bytes) => None,
+            m => Some(MemHold { mem: m.clone(), bytes }),
+        }
+    }
+}
+
+/// Bytes counted by `Limits::hold`, given back when dropped.
+pub struct MemHold {
+    mem: Option<std::sync::Arc<MemBudget>>,
+    bytes: u64,
+}
+
+impl Drop for MemHold {
+    fn drop(&mut self) {
+        if let Some(m) = &self.mem {
+            m.unkeep(self.bytes);
+        }
     }
 }
 
@@ -318,6 +409,32 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
 
 /// Entries kept in the node position cache before it is reset.
 const POS_CACHE_LIMIT: usize = 8_000_000;
+
+/// Entries of the cell cache above which it starts anew (`Fetch::cells_of`);
+/// a lookup of more ids is not kept.
+const CELL_CACHE_LIMIT: usize = 1_000_000;
+
+/// Id index buckets per chunk of the region from which `cells_near` reads
+/// the chunk heads of the region instead of the id index: a bucket search
+/// costs about a microsecond, a way chunk head of 4 KiB with its lz4 a few
+/// (16 on 16 KiB chunks; serial serve A/B on 4 KiB chunks: 8).
+const REGION_BUCKETS_PER_CHUNK: usize = 8;
+
+/// Fewer wanted nodes than this are read by the id index only (`nodes_near`).
+const DENSE_MIN: usize = 512;
+
+/// Ways whose box spans more level-16 tiles than this credit none of them
+/// (`dense_work`): their nodes lie along a line through few of them.
+const DENSE_TILES: u64 = 16;
+
+/// Wanted nodes per chunk from which a run of tiles is read whole (16 on
+/// 16 KiB chunks; on 4 KiB chunks 4-8 measured alike, 4 a little slower).
+const DENSE_PER_CHUNK: f32 = 6.0;
+
+/// Ways whose box spans more tiles than DENSE_TILES, up to this many, put
+/// their wanted nodes into the lists of the runs read whole that their box
+/// meets (`dense_work`).
+const LIST_TILES: u64 = 256;
 
 pub use crate::geo::cell_in_ranges;
 
@@ -664,6 +781,35 @@ fn by_cell(elems: &[(Cell, Id)]) -> Vec<u32> {
     order
 }
 
+/// The ids (sorted) that are not among `found` (ascending).
+/// Heap bytes of the table of the cell cache (`Fetch::cache_cells`) that
+/// holds `n` entries: a power of two of slots, 7/8 of them usable, each
+/// slot the entry and a control byte.
+fn cell_table_bytes(n: usize) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    (n * 8 / 7).max(4).next_power_of_two() as u64 * (std::mem::size_of::<((Kind, Id), Cell)>() as u64 + 1)
+}
+
+/// Heap bytes of the id lists of a dense read (`Fetch::dense_work`), for
+/// the memory estimate.
+fn lists_bytes(lists: &[Vec<Id>]) -> u64 {
+    lists.iter().map(|l| (std::mem::size_of::<Vec<Id>>() + l.capacity() * std::mem::size_of::<Id>()) as u64).sum()
+}
+
+fn not_found(ids: &[Id], found: impl Iterator<Item = Id>) -> Vec<Id> {
+    let mut found = found.peekable();
+    let mut rest = Vec::new();
+    for &id in ids {
+        while found.next_if(|f| *f < id).is_some() {}
+        if found.next_if_eq(&id).is_none() {
+            rest.push(id);
+        }
+    }
+    rest
+}
+
 /// Sort decoded elements by id. They come chunk by chunk in the order of
 /// their (cell, id): ascending ids per cell. For nodes, up to RUNS such
 /// runs are merged (the stable sort finds them: a box of a few tiles, the
@@ -671,11 +817,21 @@ fn by_cell(elems: &[(Cell, Id)]) -> Vec<u32> {
 /// of them, or more than 2^18 nodes (the merge takes a buffer of half of
 /// them, which the limits do not count), are sorted in place. Ways and
 /// relations are sorted in place: for elements of their size the merge
-/// was slower than the unstable sort from 8 runs on.
+/// was slower than the unstable sort from 8 runs on. A sort in place of
+/// more than CACHED elements sorts their ids with their places and then
+/// moves each element once (`sort_by_cached_key`, 16 bytes per element).
 fn sort_by_id<T: Stored>(v: &mut [T]) {
     const RUNS: usize = 64;
+    const CACHED: usize = 1 << 14;
+    let in_place = |v: &mut [T]| {
+        if v.len() > CACHED {
+            v.sort_by_cached_key(|e| e.id());
+        } else {
+            v.sort_unstable_by_key(|e| e.id());
+        }
+    };
     if T::KIND != Kind::Node {
-        v.sort_unstable_by_key(|e| e.id());
+        in_place(v);
         return;
     }
     let mut runs = 1;
@@ -697,7 +853,7 @@ fn sort_by_id<T: Stored>(v: &mut [T]) {
     if runs <= RUNS {
         v.sort_by_key(|e| e.id());
     } else {
-        v.sort_unstable_by_key(|e| e.id());
+        in_place(v);
     }
 }
 
@@ -712,6 +868,8 @@ impl<'s> Fetch<'s> {
             time: TimeCell::new(NOW),
             read_history: TimeCell::new(false),
             attic_meta: RefCell::new(FxHashMap::default()),
+            cells: RefCell::new(FxHashMap::default()),
+            cells_bytes: TimeCell::new(0),
         }
     }
 
@@ -852,7 +1010,7 @@ impl<'s> Fetch<'s> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let chunks = self.snap.chunks_with_ids(T::KIND, ids)?;
+        let chunks = self.snap.chunks_at(T::KIND, self.cells_of(T::KIND, ids)?.into_iter().map(|(id, c)| (c, id)).collect())?;
         let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| T::decode(v, Pick::Ids(want)))?;
         if self.in_attic::<T>()? {
             self.keep_current_at(&mut out)?;
@@ -863,12 +1021,203 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// `by_ids::<Node>` for ids (sorted, distinct) that are mostly nodes of
+    /// `ways` (`whole`: all nodes of the ways are among the ids). A way's
+    /// nodes lie in its stored box. Where the boxes put many of the ids into
+    /// few node chunks (`dense_work`), those chunks are read by their cells,
+    /// without the id index, each searched for the wanted nodes of the ways
+    /// around it: the nodes of the ways of a town are spread over all chunks
+    /// of its tiles anyway, and the index costs a bucket search per few ids.
+    /// The ids not found there are read by the index.
+    pub fn nodes_near(&self, ids: &[Id], ways: &[&Way], whole: bool) -> Result<Vec<Node>> {
+        if ids.len() < DENSE_MIN || self.in_attic::<Node>()? {
+            return self.by_ids::<Node>(ids);
+        }
+        let (work, lists) = self.dense_work(ids, ways, whole)?;
+        let held = self.limits.hold(lists_bytes(&lists));
+        if work.is_empty() || held.is_none() {
+            return self.by_ids::<Node>(ids);
+        }
+        // A node is stored once: whatever chunk holds an id holds its node.
+        let mut out = decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, l)| <Node as crate::update::Chunked>::decode(v, Pick::Ids(&lists[*l])))?;
+        sort_by_id(&mut out);
+        let rest = not_found(ids, out.iter().map(|n| n.id));
+        if !rest.is_empty() {
+            out.extend(self.by_ids::<Node>(&rest)?);
+            sort_by_id(&mut out);
+        }
+        Ok(out)
+    }
+
+    /// The node chunks worth reading whole for the wanted nodes `ids`
+    /// (sorted, distinct) of `ways` (`nodes_near`), each with the place of
+    /// its wanted ids in the lists returned with them.
+    ///
+    /// The wanted nodes of a way are credited evenly to the level-16 tiles
+    /// of its box; ways whose box spans more than DENSE_TILES tiles credit
+    /// none (a long road crosses few of the tiles of its box). Runs of tiles
+    /// with consecutive codes are read whole when they are credited at
+    /// least DENSE_PER_CHUNK wanted nodes per chunk: a chunk read for few
+    /// nodes costs more than the index lookups of those nodes, and a chunk
+    /// without any (a tile of a box that the way does not cross) is lost.
+    /// A chunk is searched for the wanted nodes of the ways whose boxes
+    /// meet the runs it meets, a short list of ids near its own (all ids:
+    /// 1-3 % more CPU on routes and road networks).
+    #[allow(clippy::type_complexity)]
+    fn dense_work(&self, ids: &[Id], ways: &[&Way], whole: bool) -> Result<(Vec<(&'s [u8], usize)>, Vec<Vec<Id>>)> {
+        // the ways that tell where their nodes lie, with the tiles of their
+        // boxes and their wanted nodes (all of them when `whole`)
+        let mut boxed: Vec<(&Way, [u32; 4], Vec<Id>)> = Vec::new();
+        let mut weight: FxHashMap<u32, f32> = FxHashMap::default();
+        for &w in ways {
+            let b = w.bbox;
+            if b.is_empty() || b.may_cross() {
+                continue;
+            }
+            let t = [b.y0 >> 16, b.x0 >> 16, b.y1 >> 16, b.x1 >> 16];
+            let tiles = (t[2] - t[0] + 1) as u64 * (t[3] - t[1] + 1) as u64;
+            if tiles > LIST_TILES {
+                continue;
+            }
+            let own: Vec<Id> = if whole { Vec::new() } else { w.nodes.iter().copied().filter(|n| ids.binary_search(n).is_ok()).collect() };
+            let n = if whole { w.nodes.len() } else { own.len() };
+            if n == 0 {
+                continue;
+            }
+            if tiles <= DENSE_TILES {
+                let share = n as f32 / tiles as f32;
+                for ty in t[0]..=t[2] {
+                    for tx in t[1]..=t[3] {
+                        *weight.entry(crate::geo::morton(ty, tx)).or_default() += share;
+                    }
+                }
+            }
+            boxed.push((w, t, own));
+        }
+        if weight.values().sum::<f32>() < DENSE_MIN as f32 {
+            return Ok(Default::default());
+        }
+        let mut tiles: Vec<(u32, f32)> = weight.into_iter().collect();
+        tiles.sort_unstable_by_key(|t| t.0);
+        let mut runs: Vec<(CodeRange, f32)> = Vec::new();
+        let mut run_of: FxHashMap<u32, usize> = FxHashMap::default();
+        for (t, w) in tiles {
+            match runs.last_mut() {
+                Some((r, rw)) if r.hi + 1 == t => {
+                    r.hi = t;
+                    *rw += w;
+                }
+                _ => runs.push((CodeRange { level: MAX_LEVEL, lo: t, hi: t }, w)),
+            }
+            run_of.insert(t, runs.len() - 1);
+        }
+        // A run credited fewer nodes than one chunk needs is never read
+        // whole: dropped before its chunks are looked up (the boundaries
+        // of a state cross thousands of tiles with a few nodes each).
+        let mut place = vec![usize::MAX; runs.len()];
+        let mut kept = Vec::new();
+        for (i, r) in runs.into_iter().enumerate() {
+            if r.1 >= DENSE_PER_CHUNK {
+                place[i] = kept.len();
+                kept.push(r);
+            }
+        }
+        let runs = kept;
+        if runs.is_empty() {
+            return Ok(Default::default());
+        }
+        run_of.retain(|_, r| {
+            *r = place[*r];
+            *r != usize::MAX
+        });
+        let ranges: Vec<CodeRange> = runs.iter().map(|r| r.0).collect();
+        let keyed = self.snap.chunks_in_ranges_keyed(Kind::Node, &ranges)?;
+        // the chunks of each run taken
+        let mut spans: Vec<Option<std::ops::Range<usize>>> = vec![None; runs.len()];
+        for (i, (r, w)) in runs.iter().enumerate() {
+            let lo = crate::store::chunk_key(Cell::tile(r.lo), 0);
+            let hi = crate::store::chunk_key(Cell::tile(r.hi), u64::MAX);
+            // the chunk that holds the low key, and those starting up to the high key
+            let first = keyed.partition_point(|(k, _)| *k <= lo).saturating_sub(1);
+            let end = keyed.partition_point(|(k, _)| *k <= hi);
+            if first < end && *w >= DENSE_PER_CHUNK * (end - first) as f32 {
+                spans[i] = Some(first..end);
+            }
+        }
+        if spans.iter().all(Option::is_none) {
+            return Ok(Default::default());
+        }
+        // the wanted nodes of the ways of each run, also of the ways too long
+        // to credit their tiles: their nodes in the chunks read are to be
+        // found there, not read again by the index
+        let mut lists: Vec<Vec<Id>> = vec![Vec::new(); runs.len()];
+        let mut mine: Vec<usize> = Vec::new();
+        for (w, t, wanted) in &boxed {
+            mine.clear();
+            for ty in t[0]..=t[2] {
+                for tx in t[1]..=t[3] {
+                    if let Some(&r) = run_of.get(&crate::geo::morton(ty, tx)) {
+                        if !mine.contains(&r) {
+                            mine.push(r);
+                        }
+                    }
+                }
+            }
+            let nodes = if whole { &w.nodes } else { wanted };
+            for &r in &mine {
+                lists[r].extend_from_slice(nodes);
+            }
+        }
+        for l in &mut lists {
+            l.sort_unstable();
+            l.dedup();
+        }
+        // Each chunk read is searched for the lists of the runs it meets,
+        // from its key up to that of the next chunk (it ends there or
+        // before): a chunk across the border of a run holds nodes of the
+        // ways of the next one too.
+        let mut take = vec![false; keyed.len()];
+        for span in spans.into_iter().flatten() {
+            take[span].fill(true);
+        }
+        let bounds: Vec<(crate::store::ChunkKey, crate::store::ChunkKey)> = runs.iter().map(|(r, _)| (crate::store::chunk_key(Cell::tile(r.lo), 0), crate::store::chunk_key(Cell::tile(r.hi), u64::MAX))).collect();
+        let mut work: Vec<(&[u8], usize)> = Vec::new();
+        let mut first = 0;
+        for (j, (k, v)) in keyed.iter().enumerate() {
+            if !take[j] {
+                continue;
+            }
+            let end = keyed.get(j + 1).map(|n| n.0);
+            // the runs ascend and do not overlap: those that end before this
+            // chunk end before the later ones too
+            while first < runs.len() && bounds[first].1 < *k {
+                first += 1;
+            }
+            let met = runs.len().min(first + bounds[first..].partition_point(|b| end.is_none_or(|e| b.0 < e)));
+            let l = match met - first {
+                0 => continue,
+                1 => first,
+                _ => {
+                    let mut all: Vec<Id> = lists[first..met].concat();
+                    all.sort_unstable();
+                    all.dedup();
+                    lists.push(all);
+                    lists.len() - 1
+                }
+            };
+            work.push((*v, l));
+        }
+        #[cfg(test)]
+        DENSE_READS.set(DENSE_READS.get() + !work.is_empty() as usize);
+        Ok((work, lists))
+    }
+
     /// Ways with the given ids, without their tags (for geometry), sorted by id.
     pub fn ways_untagged(&self, ids: &[Id]) -> Result<Vec<Way>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let chunks = self.snap.chunks_with_ids(Kind::Way, ids)?;
+        let chunks = self.snap.chunks_at(Kind::Way, self.cells_of(Kind::Way, ids)?.into_iter().map(|(id, c)| (c, id)).collect())?;
         let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
         if self.in_attic::<Way>()? {
             let mut sorted = ids.to_vec();
@@ -893,6 +1242,18 @@ impl<'s> Fetch<'s> {
 
     /// `in_ranges` with a decoder of its own (e.g. without tags).
     pub fn in_ranges_by<T: Stored>(&self, ranges: &[CodeRange], decode: impl Fn(&[u8], Pick) -> Result<Vec<T>> + Sync + Send, keep: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+        self.in_ranges_order(ranges, decode, keep, true)
+    }
+
+    /// `in_ranges` in the order of the chunks where no attic data is read
+    /// (sorted by cell and id, not by id), for a caller that sorts what it
+    /// keeps of them: `node(newer:..)(bbox)` sorted the 1.5 M nodes of its
+    /// box for the few it returns.
+    pub fn in_ranges_unsorted<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+        self.in_ranges_order(ranges, T::decode, keep, false)
+    }
+
+    fn in_ranges_order<T: Stored>(&self, ranges: &[CodeRange], decode: impl Fn(&[u8], Pick) -> Result<Vec<T>> + Sync + Send, keep: impl Fn(&T) -> bool + Sync + Send, sorted: bool) -> Result<Vec<T>> {
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
         let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| {
             let mut es = decode(v, Pick::Cells(ranges))?;
@@ -912,15 +1273,122 @@ impl<'s> Fetch<'s> {
                 Ok(es)
             })?;
             out.extend(self.note_states(states));
+        } else if !sorted {
+            return Ok(out);
         }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
     }
 
+    /// Current cells of the ids found in the id index, sorted by id (ids
+    /// need not be sorted), as `Snapshot::cells_of`. Those of ways and
+    /// relations are kept for the query: a relation query looks up the
+    /// cells of the member ways to test them (`rel_geoms_for_bbox`), and a
+    /// recursion after it reads the same ways. Node ids are too many to
+    /// keep, and are seldom looked up twice.
+    pub fn cells_of(&self, kind: Kind, ids: &[Id]) -> Result<Vec<(Id, Cell)>> {
+        if !matches!(kind, Kind::Way | Kind::Relation) {
+            return self.snap.cells_of(kind, ids);
+        }
+        let mut out = Vec::new();
+        let mut rest = Vec::new();
+        {
+            let cache = self.cells.borrow();
+            if cache.is_empty() {
+                rest.extend_from_slice(ids);
+            } else {
+                for &id in ids {
+                    match cache.get(&(kind, id)) {
+                        Some(c) => out.push((id, *c)),
+                        None => rest.push(id),
+                    }
+                }
+            }
+        }
+        let hits = !out.is_empty();
+        if !rest.is_empty() {
+            let found = self.snap.cells_of(kind, &rest)?;
+            if found.len() <= CELL_CACHE_LIMIT {
+                self.cache_cells(kind, &found);
+            }
+            if !hits {
+                return Ok(found);
+            }
+            out.extend(found);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// Adds cells to the cache (`cells_of`), within CELL_CACHE_LIMIT
+    /// entries and within the memory estimate, which counts the table of
+    /// the cache (`MemBudget::kept`): when the table would have to grow
+    /// beyond the room left, the cache stays as it is.
+    fn cache_cells(&self, kind: Kind, found: &[(Id, Cell)]) {
+        let mut cache = self.cells.borrow_mut();
+        if cache.len() + found.len() > CELL_CACHE_LIMIT {
+            *cache = FxHashMap::default();
+        }
+        let need = cache.len() + found.len();
+        let grow = need > cache.capacity();
+        if grow && self.limits.mem.as_ref().is_some_and(|m| !m.has_room(cell_table_bytes(need).saturating_sub(self.cells_bytes.get()))) {
+            self.count_cells(cell_table_bytes(cache.capacity()));
+            return;
+        }
+        cache.extend(found.iter().map(|&(id, c)| ((kind, id), c)));
+        self.count_cells(cell_table_bytes(cache.capacity()));
+    }
+
+    /// The memory estimate holds `bytes` for the cell cache from now on.
+    fn count_cells(&self, bytes: u64) {
+        let was = self.cells_bytes.replace(bytes);
+        if let Some(m) = &self.limits.mem {
+            m.rekeep(was, bytes);
+        }
+    }
+
+    /// The (cell, id) of those of `ids` whose current cell has a loose
+    /// rectangle (`Cell::loose_rect`) that `near` accepts; `near` accepts
+    /// only rectangles that meet `rects` or cross the antimeridian. Such
+    /// cells lie in the ranges of `rects`, or at levels 0 to 2, whose loose
+    /// rectangles all cross it. The members of a few large relations near
+    /// a small box (a map call over a boundary or a route) are 10^5 ways
+    /// in 5 x 10^4 id index buckets, and the way chunks of the box a few
+    /// hundred: then their heads are read, each searched for the ids,
+    /// instead of the index.
+    pub fn cells_near(&self, kind: Kind, ids: &[Id], rects: &[Rect], near: impl Fn(&Rect) -> bool) -> Result<Vec<(Cell, Id)>> {
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut buckets = sorted.iter().map(|id| id >> codec::ID_BUCKET_BITS).collect::<Vec<_>>();
+        buckets.dedup();
+        let near_pairs = |pairs: Vec<(Cell, Id)>| pairs.into_iter().filter(|(c, _)| near(&c.loose_rect())).collect();
+        #[cfg(not(test))]
+        let always = false;
+        #[cfg(test)]
+        let always = REGION_ALWAYS.get();
+        if buckets.len() >= REGION_BUCKETS_PER_CHUNK || always {
+            let mut ranges = ranges_for(kind, rects);
+            ranges.extend((0..=2).map(|level| CodeRange { level, lo: 0, hi: u32::MAX }));
+            let ranges = merge_ranges(ranges);
+            // The walk stops past the chunks the buckets pay for: a large box
+            // has 10^5 of them, and stepping over them cost more than the
+            // index lookups.
+            let max = if always { usize::MAX } else { buckets.len() / REGION_BUCKETS_PER_CHUNK };
+            if let Some(chunks) = self.snap.chunks_in_ranges_upto(kind, &ranges, max)? {
+                // An element is stored once: whatever chunk holds an id holds its place.
+                let keys = decode_chunks(&self.limits, &chunks, |v| *v, |v| Ok(codec::decode_keys(v, Pick::Ids(&sorted))?.into_iter().map(|(c, id)| CellKey(c, id)).collect()))?;
+                return Ok(near_pairs(keys.into_iter().map(|k| (k.0, k.1)).collect()));
+            }
+        }
+        Ok(near_pairs(self.cells_of(kind, &sorted)?.into_iter().map(|(id, c)| (c, id)).collect()))
+    }
+
     /// Current cells and any historical cells that could hold these ids at the read time.
     pub fn candidate_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell)>> {
-        let mut cells = self.snap.cells_of(kind, sorted)?;
+        let mut cells = self.cells_of(kind, sorted)?;
         let at = self.time();
         if at != NOW && kind != Kind::Area {
             if !self.snap.has_attic()? {
@@ -944,7 +1412,11 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
-    pub fn in_ranges_tagged<T: Stored>(&self, ranges: &[CodeRange], filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync)) -> Result<Vec<T>> {
+    /// The elements in the ranges whose tags pass `keep`, which must be
+    /// all of `filters` (they are tested on the tag references,
+    /// `TagFilter::ref_test`); without `sorted` in the order of the chunks,
+    /// as `in_ranges_unsorted`.
+    pub fn in_ranges_tagged<T: Stored>(&self, ranges: &[CodeRange], filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync), sorted: bool) -> Result<Vec<T>> {
         if self.in_attic::<T>()? {
             return self.in_ranges(ranges, |e: &T| keep(e.tags()));
         }
@@ -960,8 +1432,12 @@ impl<'s> Fetch<'s> {
         // table of a way chunk every way has to be stepped over).
         let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
-        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests };
+        let refs: Vec<codec::RefTest> = filters.iter().map(TagFilter::ref_test).collect();
+        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests, refs: Some(&refs) };
         let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
+        if !sorted {
+            return Ok(out);
+        }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
@@ -1484,6 +1960,16 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// `metas_of` in the order of `elems` (None: no meta data). Current
+    /// rows go through `meta_in_order`, without the id index and the map.
+    pub fn metas_in_order<T: Stored>(&self, elems: &[&T]) -> Result<Vec<Option<Meta>>> {
+        if !self.has_read_history() || elems.iter().all(|e| e.expires() == NOW) {
+            return self.meta_in_order(T::KIND, &elems.iter().map(|e| (e.cell(), e.id())).collect::<Vec<_>>());
+        }
+        let metas = self.metas_of(elems)?;
+        Ok(elems.iter().map(|e| metas.get(&e.set_key()).copied()).collect())
+    }
+
     /// All versions of elements, deletions included, by time.
     pub fn versions<T: Stored>(&self, ids: &[Id]) -> Result<FxHashMap<Id, Vec<Meta>>> {
         if !self.snap.has_attic()? {
@@ -1754,6 +2240,39 @@ mod tests {
         assert!(with > 1000 && matched > 20_000 && wsub > 50, "{with} patterns with pairs, {matched} of {checked} values matched, {wsub} word");
     }
 
+    /// Per-query caches and lists held while reading stay in the memory
+    /// estimate across statements and mem scopes (`MemBudget::keep`).
+    #[test]
+    fn caches_and_held_lists_stay_counted() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let m = std::sync::Arc::new(MemBudget::new(u64::MAX, 1000));
+        let bytes = || m.bytes.load(Relaxed);
+        assert!(m.keep(300));
+        // a reset (after a statement) keeps the caches counted
+        m.reset(0, 100);
+        assert_eq!(bytes(), 400);
+        let l = Limits { mem: Some(m.clone()), ..Default::default() };
+        {
+            // a scope gives back what was decoded in it, not what a cache took
+            let _s = l.mem_scope();
+            m.add(0, 200).unwrap();
+            m.rekeep(300, 350);
+        }
+        assert_eq!(bytes(), 450);
+        assert!(l.hold(600).is_none(), "no room: nothing held");
+        assert_eq!(bytes(), 450);
+        {
+            let _h = l.hold(500).unwrap();
+            assert_eq!(bytes(), 950);
+            m.reset(0, 100);
+            assert_eq!(bytes(), 950);
+        }
+        assert_eq!(bytes(), 450);
+        m.unkeep(350);
+        assert_eq!((bytes(), m.kept.load(Relaxed)), (100, 0));
+        assert!(Limits::default().hold(u64::MAX).is_some(), "no budget: no limit");
+    }
+
     /// rv-scan: after diffs that move nodes (to other tiles, across the
     /// antimeridian), create nodes that ways waited for, delete nodes and
     /// change ways and relations: (1) the meta data of every element lies
@@ -1870,6 +2389,78 @@ mod tests {
                 let got: Vec<Id> = f.ways_with_nodes(&sub).unwrap().iter().map(|w| w.id).collect();
                 assert_eq!(got, want, "round {round} subset {k}");
             }
+            // (4) node reads by way boxes (`nodes_near`) give what the id
+            // index gives, for the boxes of the ways, for pieces of ways with
+            // boxes of their nodes (which the dense reads take: the stored
+            // ways span 20 tiles), also with a third of their nodes not
+            // wanted (held by a union), and for a box that holds none of the
+            // nodes; and the cells of ways, kept between lookups, are those
+            // of the index.
+            let pos: FxHashMap<Id, Pt> = nodes.iter().map(|n| (n.id, n.pos)).collect();
+            let cells = Fetch::new(&snap);
+            let dense = DENSE_READS.get();
+            for k in 0..16 {
+                let pick: Vec<&Way> = ways.iter().filter(|_| next(if k % 4 == 0 { 1 } else { 3 }) == 0).collect();
+                let pieces: Vec<Way> = pick
+                    .iter()
+                    .flat_map(|w| w.nodes.chunks(4))
+                    .map(|nds| {
+                        let mut bbox = Rect::EMPTY;
+                        for p in nds.iter().filter_map(|n| pos.get(n)) {
+                            bbox.extend(*p);
+                        }
+                        Way { id: 0, nodes: nds.to_vec(), tags: Default::default(), bbox, idx: 0, missing: false, expires: NOW }
+                    })
+                    .collect();
+                let mut ids: Vec<Id> = pick.iter().flat_map(|w| w.nodes.iter().copied()).collect();
+                // scattered nodes, deleted ones and ids of no node
+                ids.extend((0..next(300)).map(|_| 1 + next(7000)));
+                ids.sort_unstable();
+                ids.dedup();
+                if k % 4 == 3 {
+                    ids = ids.into_iter().filter(|_| next(3) != 0).collect();
+                }
+                let want = Fetch::new(&snap).by_ids::<Node>(&ids).unwrap();
+                let far = Way { id: 0, nodes: ids.clone(), tags: Default::default(), bbox: Rect { y0: 1 << 30, x0: 1 << 30, y1: (1 << 30) + 70_000, x1: (1 << 30) + 70_000 }, idx: 0, missing: false, expires: NOW };
+                let ways: Vec<&Way> = match k % 4 {
+                    0 => pick.clone(),
+                    1 | 3 => pieces.iter().collect(),
+                    _ => vec![&far],
+                };
+                assert_eq!(Fetch::new(&snap).nodes_near(&ids, &ways, k % 4 == 2).unwrap(), want, "round {round} pick {k}");
+                let mut wids: Vec<Id> = pick.iter().map(|w| w.id).collect();
+                wids.extend((0..next(20)).map(|_| 1 + next(200)));
+                assert_eq!(cells.cells_of(Kind::Way, &wids).unwrap(), snap.cells_of(Kind::Way, &wids).unwrap(), "round {round} pick {k}");
+                // the memory estimate holds the table of the cache; without
+                // room for it the cache does not grow, and the cells are the same
+                let mut counted = Fetch::new(&snap);
+                counted.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 1 << 30)));
+                assert_eq!(counted.cells_of(Kind::Way, &wids).unwrap(), snap.cells_of(Kind::Way, &wids).unwrap(), "round {round} pick {k}");
+                let kept = counted.limits.mem.as_ref().unwrap().kept.load(std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(kept, cell_table_bytes(counted.cells.borrow().capacity()), "round {round} pick {k}");
+                assert_eq!(kept, counted.cells_bytes.get());
+                let mut tight = Fetch::new(&snap);
+                tight.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 0)));
+                assert_eq!(tight.cells_of(Kind::Way, &wids).unwrap(), snap.cells_of(Kind::Way, &wids).unwrap(), "round {round} pick {k}");
+                assert!(tight.cells.borrow().is_empty());
+                // the places of ways near a box by the chunk heads of its
+                // cells are those by the index (boxes from a point to all
+                // of the data, and one over the antimeridian)
+                let span = [1u32 << 12, 1 << 16, 1 << 20, 1 << 26][k % 4];
+                let p = nodes[next(nodes.len() as u64) as usize].pos;
+                let rect = Rect { y0: p.y.saturating_sub(span), x0: p.x.saturating_sub(span), y1: p.y.saturating_add(span), x1: p.x.saturating_add(span) };
+                let rects = if k % 8 == 7 { vec![Rect { x0: u32::MAX - 1000, ..rect }, Rect { x1: 1000, ..rect }] } else { vec![rect] };
+                let near = |b: &Rect| b.may_cross() || rects.iter().any(|r| r.intersects(b));
+                let all: Vec<Id> = ways.iter().map(|w| w.id).chain((0..next(20)).map(|_| 1 + next(200))).collect();
+                let mut want = Fetch::new(&snap).cells_near(Kind::Way, &all, &rects, near).unwrap();
+                REGION_ALWAYS.set(true);
+                let mut got = Fetch::new(&snap).cells_near(Kind::Way, &all, &rects, near).unwrap();
+                REGION_ALWAYS.set(false);
+                want.sort_unstable();
+                got.sort_unstable();
+                assert_eq!(got, want, "round {round} pick {k}");
+            }
+            assert!(DENSE_READS.get() > dense, "round {round}: no dense read");
             drop(f);
             drop(snap);
             let (_, problems) = crate::update::check::check_ways(&db, 0, 1).unwrap();
