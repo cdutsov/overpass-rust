@@ -24,6 +24,8 @@ pub struct ImportReport {
     /// Elements of a diff that could not be read and were left out, with
     /// the reason (`apply_reader`).
     pub skipped: Vec<String>,
+    /// The areas, when the import built them (`ImportOptions::areas`).
+    pub areas: Option<crate::update::areas::AreaReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -42,11 +44,15 @@ pub struct ImportOptions {
     /// History from this time on: of the versions before it, only the one in
     /// effect then is kept (a history file only).
     pub since: Option<i64>,
+    /// Build the areas in the in-memory import of a PBF file (then
+    /// `ImportReport::areas` is set, and `set_base_timestamp` sets their
+    /// base); other imports leave them to `make_areas`.
+    pub areas: bool,
 }
 
 impl Default for ImportOptions {
     fn default() -> Self {
-        ImportOptions { tmp: None, memory: 1 << 30, meta: true, attic: false, history: false, since: None }
+        ImportOptions { tmp: None, memory: 1 << 30, meta: true, attic: false, history: false, since: None, areas: false }
     }
 }
 
@@ -189,7 +195,30 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     }
     if !is_change_file(path) && !history && db.is_empty()? {
         let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-        let mut loader = Loader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta, attic })?;
+        let bulk_opts = BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta, attic, areas: opts.areas };
+        // A budget that holds the file: in memory (`bulk::mem`). A file that
+        // is not sorted after all goes to the `Loader`.
+        #[cfg(target_os = "linux")]
+        if bulk::mem::fits(path, &bulk_opts) {
+            match bulk::mem::import_pbf(db, path, &bulk_opts) {
+                Ok(r) => {
+                    report.elements += r.elements;
+                    report.max_timestamp = report.max_timestamp.max(r.max_timestamp);
+                    report.batches += 1;
+                    if r.header.timestamp.is_some() || r.header.sequence.is_some() {
+                        report.replication = Some(r.header);
+                    }
+                    report.areas = r.areas;
+                    return Ok(());
+                }
+                Err(e) if bulk::mem::take_fallback() => {
+                    crate::say!("{e:#}; importing without the in-memory path");
+                    db.clear_all()?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut loader = Loader::new(db, bulk_opts)?;
         // PBF: the loader decodes the blocks itself (`Loader::read_pbf`).
         let header = if path.to_string_lossy().ends_with(".pbf") { Some(loader.read_pbf(path)?) } else { read_changes(path, false, &mut |c| loader.add(c))? };
         report.elements += loader.elements;
@@ -207,7 +236,7 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     // OVERPASS_HISTORY_BATCHED asks for the batched path (to compare them).
     if history && empty && std::env::var("OVERPASS_HISTORY_BATCHED").is_err() {
         let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-        let mut loader = crate::bulk_history::HistoryLoader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: true, attic: true })?;
+        let mut loader = crate::bulk_history::HistoryLoader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: true, attic: true, areas: false })?;
         let header = read_history(path, opts.since, &mut |c| loader.add(c))?;
         report.elements += loader.elements;
         report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
@@ -325,8 +354,13 @@ fn report_skipped() {
 /// replication state for `overpass replicate`.
 pub fn set_base_timestamp(db: &Db, value: Option<&str>, report: &ImportReport) -> Result<()> {
     let mut txn = db.write()?;
-    if let Some(ts) = base_timestamp(value, report) {
-        txn.set_info("osm_base", &ts)?;
+    let base = base_timestamp(value, report);
+    if let Some(ts) = &base {
+        txn.set_info("osm_base", ts)?;
+    }
+    // Areas built by the import are of this data (as `make_areas` sets it).
+    if report.areas.is_some() {
+        txn.set_info("area_base", base.as_deref().unwrap_or_default())?;
     }
     if let Some(h) = &report.replication {
         if let Some(s) = h.sequence {

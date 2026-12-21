@@ -332,25 +332,113 @@ pub struct Unsynced {
 
 /// Seconds between the syncs of the flusher thread.
 const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// The same for the in-memory import (`Db::unsynced_with`): short, so that
+/// the disk writes all the time (the kernel starts on its own only at 10 %
+/// of the memory dirty). With 1 s, the disk stood still between the syncs,
+/// and the last one took 3.8 s of a 25 s import (Germany, in memory). The
+/// spill import is about 2 % slower with it (BW).
+const FLUSH_FAST: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Free and total memory in bytes (`MemFree`, `MemTotal`).
+#[cfg(target_os = "linux")]
+fn mem_free() -> Option<(u64, u64)> {
+    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let get = |k: &str| -> Option<u64> { s.lines().find(|l| l.starts_with(k))?.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb << 10) };
+    Some((get("MemFree:")?, get("MemTotal:")?))
+}
+
+/// Disk space of the database file allocated ahead of its end by the
+/// flusher of the in-memory import (`Unsynced::start_flusher`): LMDB's
+/// writes then fill blocks that exist instead of allocating them, which the
+/// writing thread of the import spent most of its time on (planet: 98 % of
+/// its system call time in `writev`, at 0.8-0.9 GB/s; ext4, one thread
+/// writing 5.9 GB: 1.9 GB/s into allocated space, 1.3 GB/s past the end).
+/// What is left beyond the end is given back when the flusher stops (`finish`).
+#[cfg(target_os = "linux")]
+struct Prealloc {
+    file: std::fs::File,
+    /// The end of the space that may be allocated (a failed `fallocate`
+    /// may have allocated part of its range: ext4 on a full disk).
+    end: u64,
+    /// No more allocation, after a failure.
+    off: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Prealloc {
+    /// Allocate the next step when less than half of one is left: a quarter
+    /// of the file's size, 256 MiB to 2 GiB (the space beyond the end
+    /// counts as disk used meanwhile).
+    fn ahead(&mut self) {
+        use std::os::fd::AsRawFd;
+        let Ok(len) = self.file.metadata().map(|m| m.len()) else { return };
+        let step = (len / 4).clamp(256 << 20, 2 << 30);
+        if !self.off && self.end < len + step / 2 {
+            let from = self.end.max(len);
+            // SAFETY: a call on an open file; no memory involved.
+            let r = unsafe { libc::fallocate(self.file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, from as libc::off_t, step as libc::off_t) };
+            self.end = from + step;
+            self.off = r != 0;
+        }
+    }
+
+    /// Give back the space beyond the end, by a truncation to the size the
+    /// file has (ext4 frees the blocks beyond the end then; a hole punched
+    /// there does nothing). Only when nothing writes to the file any more:
+    /// the flusher stops after the import's writing thread has ended (on an
+    /// error of its own, the space stays with the import given up).
+    fn finish(self) {
+        if let Ok(len) = self.file.metadata().map(|m| m.len()) {
+            if self.end > len {
+                let _ = self.file.set_len(len);
+            }
+        }
+    }
+}
 
 impl Unsynced {
-    /// Sync the file every `FLUSH_EVERY` on a thread of its own: with much
+    /// Sync the file every `every` on a thread of its own: with much
     /// memory, the kernel starts writing dirty pages only when they are 30
     /// s old, and the final sync waited for all younger ones (Germany:
     /// 4.4 s). The commits do not wait for these syncs.
-    fn start_flusher(&mut self) -> Result<()> {
+    /// With `drop_cache`, the pages synced also leave the page cache while
+    /// less than an eighth of the memory is free: an import that fills the
+    /// memory otherwise waits for their reclaim (planet in memory: threads
+    /// stood in page faults for minutes). The pages written while memory is
+    /// free stay, for `make-areas` after the import.
+    fn start_flusher(&mut self, every: std::time::Duration, drop_cache: bool, prealloc: bool) -> Result<()> {
         let stop = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let (env, flag) = (self.env.clone(), stop.clone());
         let t = std::thread::Builder::new().name("import sync".into()).spawn(move || -> Result<()> {
             let (lock, wake) = &*flag;
+            #[cfg(target_os = "linux")]
+            let cached = if drop_cache { std::fs::File::open(env.path().join("data.mdb")).ok() } else { None };
+            #[cfg(target_os = "linux")]
+            let mut ahead = if prealloc { std::fs::OpenOptions::new().write(true).open(env.path().join("data.mdb")).ok().map(|file| Prealloc { file, end: 0, off: false }) } else { None };
+            #[cfg(not(target_os = "linux"))]
+            let _ = (drop_cache, prealloc);
             let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                stopped = wake.wait_timeout(stopped, FLUSH_EVERY).unwrap_or_else(|e| e.into_inner()).0;
+                stopped = wake.wait_timeout(stopped, every).unwrap_or_else(|e| e.into_inner()).0;
                 if *stopped {
+                    #[cfg(target_os = "linux")]
+                    if let Some(a) = ahead.take() {
+                        a.finish();
+                    }
                     return Ok(());
                 }
                 drop(stopped);
+                #[cfg(target_os = "linux")]
+                if let Some(a) = ahead.as_mut() {
+                    a.ahead();
+                }
                 env.force_sync().context("syncing the database")?;
+                #[cfg(target_os = "linux")]
+                if let Some(f) = cached.as_ref().filter(|_| mem_free().is_some_and(|(free, total)| free < total / 8)) {
+                    use std::os::fd::AsRawFd;
+                    // SAFETY: an advice on an open file; no memory involved.
+                    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+                }
                 stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
             }
         })?;
@@ -723,6 +811,25 @@ impl Db {
         Ok(true)
     }
 
+    /// Empty every table and drop `import_running`: a bulk import given up,
+    /// to be made again another way (`bulk::mem::take_fallback`).
+    pub fn clear_all(&self) -> Result<()> {
+        let mut w = self.write()?;
+        let mut tables = vec![self.relmembers, self.pending, self.users, self.area_blocks];
+        tables.extend(self.arelmembers);
+        for k in &self.kinds {
+            tables.extend([k.data, k.meta, k.ids, k.tags]);
+            if let Some(a) = k.attic {
+                tables.extend([a.data, a.ids, a.tags, a.changes]);
+            }
+        }
+        for t in tables {
+            t.clear(&mut w.txn)?;
+        }
+        w.delete_info(IMPORT_RUNNING)?;
+        w.commit()
+    }
+
     /// Fail if a bulk import into this database did not finish.
     pub fn check_complete(&self, path: &Path) -> Result<()> {
         let txn = self.env.read_txn()?;
@@ -753,9 +860,20 @@ impl Db {
     /// writes, and the disk takes them at its pace (Germany: the writing
     /// thread half as busy; planet: about 6 minutes of syncs less).
     pub fn unsynced(&self) -> Result<Unsynced> {
+        self.start_unsynced(FLUSH_EVERY, false, false)
+    }
+
+    /// `unsynced` for the in-memory import: syncs every `FLUSH_FAST`, and
+    /// allocates the file ahead of its end (`Prealloc`); with `drop_cache`
+    /// the pages synced leave the page cache (`Unsynced::start_flusher`).
+    pub fn unsynced_with(&self, drop_cache: bool) -> Result<Unsynced> {
+        self.start_unsynced(FLUSH_FAST, drop_cache, true)
+    }
+
+    fn start_unsynced(&self, every: std::time::Duration, drop_cache: bool, prealloc: bool) -> Result<Unsynced> {
         let mut u = Unsynced { env: self.env.clone(), on: false, flusher: None };
         u.set(true)?;
-        u.start_flusher()?;
+        u.start_flusher(every, drop_cache, prealloc)?;
         Ok(u)
     }
 
@@ -764,8 +882,16 @@ impl Db {
         Ok((self.env.non_free_pages_size()?, self.env.real_disk_size()?))
     }
 
+    /// Elsewhere than on unix the files of a database in use cannot be
+    /// replaced anyway.
+    #[cfg(not(unix))]
+    pub fn used_by_others(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Whether another process has the database open: each one holds a
     /// shared lock on the first byte of `lock.mdb`.
+    #[cfg(unix)]
     pub fn used_by_others(&self) -> Result<bool> {
         use std::os::fd::AsRawFd;
         let f = std::fs::File::open(self.path().join("lock.mdb"))?;

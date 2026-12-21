@@ -29,6 +29,11 @@ fn mi_release() {
     unsafe { mi_collect(true) }
 }
 
+fn mi_keep() {
+    // SAFETY: as in `mi_quick`; -1: no purging at all.
+    unsafe { mi_option_set(PURGE_DELAY, -1) }
+}
+
 fn mi_quick(on: bool) {
     let ms = if on { QUICK_PURGE_MS } else { PURGE_MS.load(std::sync::atomic::Ordering::Relaxed) as std::ffi::c_long };
     // SAFETY: no pointers; the option id is in range (mimalloc checks it and
@@ -44,7 +49,7 @@ fn import_allocator() {
     // time), before the import starts its threads.
     let ms = unsafe { mi_option_get(PURGE_DELAY) };
     PURGE_MS.store(ms as i64, std::sync::atomic::Ordering::Relaxed);
-    overpass::bulk::set_allocator(overpass::bulk::Allocator { release: mi_release, quick: mi_quick });
+    overpass::bulk::set_allocator(overpass::bulk::Allocator { release: mi_release, quick: mi_quick, keep: mi_keep });
 }
 
 use clap::{Parser, Subcommand};
@@ -82,7 +87,20 @@ enum Cmd {
         /// Store meta data (version, timestamp, changeset, user): yes or no.
         #[arg(long, default_value = "yes", value_parser = ["yes", "no"])]
         meta: String,
-        /// Memory for sorting during a bulk import, in MiB.
+        /// Build the areas at the end of an import into an empty database,
+        /// as make-areas does: yes or no. The in-memory import builds them
+        /// from the data it holds while it writes (its remarks about broken
+        /// relations are not listed; make-areas lists them).
+        #[arg(long, default_value = "yes", value_parser = ["yes", "no"])]
+        areas: String,
+        /// Memory for a bulk import, in MiB. On Linux, a PBF file is imported
+        /// in memory (much faster) when this is at least 4096, and at least
+        /// 3072 plus 32 per thread, 192 per packing thread (as many as fit
+        /// in a quarter of this, at least 4) and twice the size of the file (and
+        /// without --attic or --history, for a file whose header says it is
+        /// sorted by type and id, as osmium sort writes it; an unsorted file
+        /// is imported again the other way). Otherwise the import sorts in
+        /// temporary files within this budget.
         #[arg(long, default_value_t = 1024, env = "OVERPASS_IMPORT_MEMORY")]
         memory: usize,
         /// Directory for temporary files (default: inside the database directory).
@@ -209,7 +227,7 @@ fn main() -> Result<()> {
         overpass::exec::set_threads(n);
     }
     match cli.cmd {
-        Cmd::Import { files, timestamp, meta, memory, tmp, attic, history, since } => {
+        Cmd::Import { files, timestamp, meta, areas, memory, tmp, attic, history, since } => {
             import_allocator();
             let since = match since.as_deref().filter(|s| !s.is_empty()) {
                 Some(s) => Some(overpass::model::parse_timestamp(s).ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?),
@@ -219,18 +237,30 @@ fn main() -> Result<()> {
             db.check_complete(&cli.db)?;
             let start = Instant::now();
             let mut report = ImportReport::default();
-            let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
+            // Areas of a load into an empty database only (not of diffs
+            // applied to one); the import builds those of one file itself,
+            // else make-areas runs at the end.
+            let areas = areas == "yes" && db.is_empty()?;
+            let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since, areas: areas && files.len() == 1 };
             for f in &files {
                 import_file_with(&db, f, &opts, &mut report)?;
             }
             set_base_timestamp(&db, timestamp.as_deref(), &report)?;
             say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
+            if let Some(r) = &report.areas {
+                say!("built {} of {} candidate areas during the import ({} remarks; make-areas lists them)", r.created, r.candidates, r.remarks.len());
+            } else if areas {
+                let t = Instant::now();
+                let r = overpass::update::areas::make_areas_with(&db, &cli.db.join("areas-tmp"), (memory << 20).max(256 << 20))?;
+                say!("built {} of {} candidate areas in {:.2?} ({} remarks; make-areas lists them)", r.created, r.candidates, t.elapsed(), r.remarks.len());
+            }
             // Chunks rewritten by later batches leave free pages behind.
             let (used, size) = db.usage()?;
             if size - used > (used / 8).max(16 << 20) && !db.used_by_others()? {
                 db.compact(&cli.db)?;
                 say!("compacted {} MB to {} MB", size >> 20, used >> 20);
             }
+            say!("database ready in {:.2?}", start.elapsed());
         }
         Cmd::Compact => {
             let db = Db::open(&cli.db)?;

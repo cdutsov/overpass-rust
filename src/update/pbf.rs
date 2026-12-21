@@ -19,9 +19,11 @@ pub struct PbfHeader {
     /// Seconds since the epoch.
     pub timestamp: Option<i64>,
     pub url: Option<String>,
+    /// The file says it is sorted by type, then id (`Sort.Type_then_ID`).
+    pub sorted: bool,
 }
 
-fn meta_of(version: i32, millis: i64, changeset: i64, uid: i32) -> Option<Meta> {
+pub(crate) fn meta_of(version: i32, millis: i64, changeset: i64, uid: i32) -> Option<Meta> {
     if version <= 0 && millis == 0 {
         return None;
     }
@@ -29,14 +31,14 @@ fn meta_of(version: i32, millis: i64, changeset: i64, uid: i32) -> Option<Meta> 
 }
 
 /// The position of a node; deleted versions in history files have none.
-fn node_pos(id: i64, lat: f64, lon: f64, deleted: bool) -> Result<crate::geo::Pt> {
+pub(crate) fn node_pos(id: i64, lat: f64, lon: f64, deleted: bool) -> Result<crate::geo::Pt> {
     if deleted {
         return Ok(crate::geo::Pt { y: 0, x: 0 });
     }
     crate::update::checked_pos(id as Id, lat, lon)
 }
 
-fn check_id(id: i64) -> Result<()> {
+pub(crate) fn check_id(id: i64) -> Result<()> {
     if id < 0 {
         anyhow::bail!("negative id {id}");
     }
@@ -44,7 +46,7 @@ fn check_id(id: i64) -> Result<()> {
 }
 
 /// None for a node version of a history file with invalid coordinates.
-fn convert(el: Element, history: bool) -> Result<Option<Change>> {
+pub(crate) fn convert(el: Element, history: bool) -> Result<Option<Change>> {
     check_id(match &el {
         Element::Node(n) => n.id(),
         Element::DenseNode(n) => n.id(),
@@ -114,19 +116,20 @@ fn convert(el: Element, history: bool) -> Result<Option<Change>> {
     }))
 }
 
-enum Decoded<T> {
+pub(crate) enum Decoded<T> {
     Header(PbfHeader),
     Data(T),
     /// A blob of a type this reader does not know.
     Skip,
 }
 
-fn decode_blob<T>(blob: &Blob, decode: impl Fn(&PrimitiveBlock) -> Result<T>) -> Result<Decoded<T>> {
+pub(crate) fn decode_blob<T>(blob: &Blob, decode: impl Fn(&PrimitiveBlock) -> Result<T>) -> Result<Decoded<T>> {
     match blob.decode()? {
         BlobDecode::OsmHeader(h) => Ok(Decoded::Header(PbfHeader {
             sequence: h.osmosis_replication_sequence_number().filter(|s| *s > 0).map(|s| s as u64),
             timestamp: h.osmosis_replication_timestamp().filter(|t| *t > 0),
             url: h.osmosis_replication_base_url().filter(|u| !u.is_empty()).map(String::from),
+            sorted: h.optional_features().iter().any(|f| f == "Sort.Type_then_ID"),
         })),
         BlobDecode::OsmData(block) => Ok(Decoded::Data(decode(&block)?)),
         BlobDecode::Unknown(_) => Ok(Decoded::Skip),
@@ -153,7 +156,7 @@ pub(crate) fn block_changes(block: &PrimitiveBlock, history: bool) -> Result<Vec
 }
 
 /// Sort by key and value and drop repeated pairs, as `Tags::from_pairs`.
-fn sort_tags(tags: &mut Vec<(&str, &str)>) {
+pub(crate) fn sort_tags(tags: &mut Vec<(&str, &str)>) {
     if tags.len() > 1 {
         tags.sort_unstable();
         tags.dedup();

@@ -12,6 +12,10 @@
 //! The commits do not sync until the end; a marker file and `import_running`
 //! keep an unfinished import from being used.
 
+#[cfg(target_os = "linux")]
+#[path = "bulk_mem.rs"]
+pub mod mem;
+
 use crate::geo::{Cell, Pt, Rect};
 use crate::model::*;
 use crate::sorter::{Merged, Sorter};
@@ -38,6 +42,10 @@ pub struct Allocator {
     pub release: fn(),
     /// Give back freed memory soon (true) or as usual (false).
     pub quick: fn(bool),
+    /// Give back no freed memory any more (the in-memory import: what a
+    /// pass frees, the next one takes again; planet: given back and taken
+    /// again, it came in page faults that kept 70 of 96 threads waiting).
+    pub keep: fn(),
 }
 
 static ALLOCATOR: std::sync::OnceLock<Allocator> = std::sync::OnceLock::new();
@@ -81,6 +89,9 @@ pub struct BulkOptions {
     pub meta: bool,
     /// Keep attic data from now on: this load fills the changelog.
     pub attic: bool,
+    /// Build the areas as well where the import can do so from the data it
+    /// holds (the in-memory import, `mem::import_pbf`).
+    pub areas: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -3051,7 +3062,7 @@ mod tests {
         for (n, order) in [[1, 2, 2, 3], [2, 1, 2, 3]].into_iter().enumerate() {
             let dir = test_dir(&format!("duplicate{n}"));
             let db = Db::open(&dir.join("db")).unwrap();
-            let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false }).unwrap();
+            let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false, areas: false }).unwrap();
             let added = order.into_iter().try_for_each(|i| l.add(Change { elem: Elem::Node(node(i)), delete: false, meta: None, user: None }));
             let e = match added {
                 Err(e) => {
@@ -3074,7 +3085,7 @@ mod tests {
     /// number of commits), and the files left beside the tables.
     fn load(dir: &Path, changes: &[Change]) -> (Vec<String>, Vec<String>) {
         let db = Db::open(&dir.join("db")).unwrap();
-        let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false }).unwrap();
+        let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false, areas: false }).unwrap();
         for c in changes {
             l.add(c.clone()).unwrap();
         }
@@ -3137,7 +3148,7 @@ mod tests {
     fn next_stage_writes_the_tables() {
         let dir = test_dir("stage");
         let db = Db::open(&dir.join("db")).unwrap();
-        let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false }).unwrap();
+        let mut l = Loader::new(&db, BulkOptions { tmp: dir.join("tmp"), memory: 1 << 20, meta: true, attic: false, areas: false }).unwrap();
         for i in 0..1000 {
             l.add(Change { elem: Elem::Node(node(i)), delete: false, meta: None, user: None }).unwrap();
         }

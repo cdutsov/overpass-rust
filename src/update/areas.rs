@@ -6,7 +6,7 @@ use crate::exec::fetch::{Fetch, required_keys};
 use crate::exec::filter::TagFilter;
 use crate::geo::{Cell, Pt, Rect, cpp_calc_index, cpp_index_order};
 use crate::model::*;
-use crate::bulk::Appender;
+use crate::bulk::{Append, Appender, Records as Sorted};
 use crate::sorter::Sorter;
 use crate::store::codec::{self, Pick, TagTest};
 use crate::store::{Db, Kind, Raw, Snapshot, Table};
@@ -132,17 +132,112 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
     // One transaction: with a commit in between, queries would read area
     // tables that are empty or half written.
     let mut app = Appender::one_transaction(txn);
-    crate::bulk::write_ids(&mut app, Kind::Area, &mut ids_s.finish()?)?;
-    crate::bulk::write_chunks(&mut app, Table::Data(Kind::Area), &mut data.finish()?, crate::bulk::area_from)?;
-    crate::bulk::write_tags(&mut app, Raw::Tags(Kind::Area), &mut tags.finish()?)?;
-    let mut blocks = blocks_s.finish()?;
-    while let Some((k, v)) = blocks.next()? {
-        app.append(Raw::AreaBlocks, k, v)?;
-    }
+    write_tables(&mut app, &mut ids_s.finish()?, &mut data.finish()?, &mut tags.finish()?, &mut blocks_s.finish()?)?;
     app.txn().set_info("area_base", &base)?;
     app.commit()?;
     let _ = std::fs::remove_dir(tmp);
     Ok(report)
+}
+
+/// Append the area tables from records sorted by key (ids, data, tags,
+/// blocks) to empty tables.
+fn write_tables(app: &mut impl Append, ids: &mut impl Sorted, data: &mut impl Sorted, tags: &mut impl Sorted, blocks: &mut impl Sorted) -> Result<()> {
+    crate::bulk::write_ids(app, Kind::Area, ids)?;
+    crate::bulk::write_chunks(app, Table::Data(Kind::Area), data, crate::bulk::area_from)?;
+    crate::bulk::write_tags(app, Raw::Tags(Kind::Area), tags)?;
+    while let Some((k, v)) = blocks.next()? {
+        app.append(Raw::AreaBlocks, k, v)?;
+    }
+    Ok(())
+}
+
+/// Whether a relation with these tags is a candidate of the rules.
+pub fn is_candidate(tags: &Tags) -> bool {
+    rules().iter().any(|rule| rule.iter().all(|t| t.matches(tags)))
+}
+
+/// The keys of which a candidate has at least one (a cheap test before
+/// `is_candidate`).
+pub const CANDIDATE_KEYS: [&str; 4] = ["type", "admin_level", "postal_code", "addr:postcode"];
+
+/// A member way of candidate relations as `build` reads it: its C++ index,
+/// its first and last node (None: fewer than two nodes) and its geometry
+/// (None: a node is missing).
+pub struct AreaWay {
+    pub id: Id,
+    pub idx: u32,
+    pub ends: Option<(Id, Id)>,
+    pub geom: Option<Vec<IC>>,
+}
+
+impl AreaWay {
+    /// The way `id` with index `idx`, nodes `nodes` and their positions.
+    pub fn new(id: Id, idx: u32, nodes: &[Id], pos: impl Iterator<Item = Option<Pt>>) -> AreaWay {
+        let ends = (nodes.len() >= 2).then(|| (nodes[0], nodes[nodes.len() - 1]));
+        AreaWay { id, idx, ends, geom: pos.map(|p| p.map(ic)).collect() }
+    }
+}
+
+/// The area tables built from data in memory: records sorted by key.
+#[derive(Default)]
+pub struct AreaTables {
+    pub report: AreaReport,
+    ids: Vec<(Vec<u8>, Vec<u8>)>,
+    data: Vec<(Vec<u8>, Vec<u8>)>,
+    tags: Vec<(Vec<u8>, Vec<u8>)>,
+    blocks: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Records of a list sorted by key, as `Records`.
+struct ListRecs<'a>(std::slice::Iter<'a, (Vec<u8>, Vec<u8>)>);
+
+impl Sorted for ListRecs<'_> {
+    fn next(&mut self) -> Result<Option<(&[u8], &[u8])>> {
+        Ok(self.0.next().map(|(k, v)| (&k[..], &v[..])))
+    }
+}
+
+/// The areas of the candidate relations `rels` (any order) from their member
+/// ways `ways` (any order, each once), as `make_areas` builds them in a
+/// database without stored areas; on the current rayon pool. The in-memory
+/// import uses it with the data it holds.
+pub fn build_tables(rels: Vec<Relation>, mut ways: Vec<AreaWay>) -> AreaTables {
+    ways.par_sort_unstable_by_key(|w| w.id);
+    let built: Vec<Built> = rels
+        .par_iter()
+        .with_max_len(1)
+        .map(|rel| {
+            let mut b = Built::default();
+            if let Some((area, blocks)) = build(rel, &ways, &mut b.remarks) {
+                b.recs = Some(records(&area, &blocks));
+            }
+            b
+        })
+        .collect();
+    drop(ways);
+    let mut t = AreaTables::default();
+    t.report.candidates = rels.len();
+    for b in built {
+        t.report.remarks.extend(b.remarks);
+        let Some(r) = b.recs else { continue };
+        t.report.created += 1;
+        t.data.push((crate::store::chunk_key(r.cell, r.id).to_vec(), r.data));
+        t.ids.push((r.id.to_be_bytes().to_vec(), r.cell.to_bytes().to_vec()));
+        t.tags.extend(r.tags.into_iter().map(|k| (k, Vec::new())));
+        t.blocks.extend(r.blocks);
+    }
+    for l in [&mut t.ids, &mut t.data, &mut t.tags, &mut t.blocks] {
+        l.par_sort_unstable();
+    }
+    t
+}
+
+impl AreaTables {
+    /// Append the tables to the empty area tables (directly, or through
+    /// the queue to the writing thread of an import).
+    pub fn write(&self, app: &mut impl Append) -> Result<()> {
+        write_tables(app, &mut ListRecs(self.ids.iter()), &mut ListRecs(self.data.iter()), &mut ListRecs(self.tags.iter()), &mut ListRecs(self.blocks.iter()))
+    }
 }
 
 /// A candidate relation: its place in the C++ order (index order), its id
@@ -434,8 +529,8 @@ fn build_group(db: &Db, group: &[Candidate], threads: usize) -> Result<Vec<Built
     let pos = Positions::new(found, readers.par);
     // The geometry of every way once (a border is a member of several
     // candidates); None when a node is missing.
-    let geom = |w: &Way| w.nodes.iter().map(|n| pos.get(*n).map(ic)).collect::<Option<Vec<IC>>>();
-    let geoms: Vec<Option<Vec<IC>>> = if readers.par { ways.par_iter().map(geom).collect() } else { ways.iter().map(geom).collect() };
+    let area_way = |w: &Way| AreaWay::new(w.id, w.idx, &w.nodes, w.nodes.iter().map(|n| pos.get(*n)));
+    let ways: Vec<AreaWay> = if readers.par { ways.par_iter().map(area_way).collect() } else { ways.iter().map(area_way).collect() };
     drop(pos);
     let mut by_id: FxHashMap<Id, Relation> = rels.into_iter().map(|r| (r.id, r)).collect();
     // Per candidate in order: its relation (None: deleted since the
@@ -444,7 +539,7 @@ fn build_group(db: &Db, group: &[Candidate], threads: usize) -> Result<Vec<Built
     let build_one = |rel: &Option<Relation>| -> (Built, bool) {
         let mut b = Built::default();
         let Some(rel) = rel else { return (b, false) };
-        match build(rel, &ways, &geoms, &mut b.remarks) {
+        match build(rel, &ways, &mut b.remarks) {
             Some((area, blocks)) => {
                 b.recs = Some(records(&area, &blocks));
                 (b, false)
@@ -495,9 +590,9 @@ fn stored_area(snap: &crate::store::Snapshot, f: &Fetch, rel_id: Id) -> Result<O
 }
 
 /// The area of one candidate relation (C++ `make-area` of the rules), from
-/// the ways of its group (sorted by id) and their geometries (None: a node
-/// is missing, the way is left out).
-fn build(rel: &Relation, ways: &[Way], geoms: &[Option<Vec<IC>>], remarks: &mut Vec<String>) -> Option<(Area, Blocks)> {
+/// the ways of its group (sorted by id; a way without geometry, as a node is
+/// missing, is left out of the rings).
+fn build(rel: &Relation, ways: &[AreaWay], remarks: &mut Vec<String>) -> Option<(Area, Blocks)> {
     let mut way_ids: Vec<Id> = rel.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
     way_ids.sort_unstable();
     way_ids.dedup();
@@ -506,10 +601,8 @@ fn build(rel: &Relation, ways: &[Way], geoms: &[Option<Vec<IC>>], remarks: &mut 
     // Parity check over all member ways (C++ check_node_parity).
     let mut odd: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
     for w in found.iter().map(|&i| &ways[i]) {
-        if w.nodes.len() < 2 {
-            continue;
-        }
-        for n in [w.nodes[0], w.nodes[w.nodes.len() - 1]] {
+        let Some((first, last)) = w.ends else { continue };
+        for n in [first, last] {
             if !odd.remove(&n) {
                 odd.insert(n);
             }
@@ -521,7 +614,7 @@ fn build(rel: &Relation, ways: &[Way], geoms: &[Option<Vec<IC>>], remarks: &mut 
         return None;
     }
     found.sort_by_key(|&i| (cpp_index_order(ways[i].idx), ways[i].id));
-    let rings: Vec<Vec<IC>> = found.iter().filter_map(|&i| geoms[i].clone()).collect();
+    let rings: Vec<Vec<IC>> = found.iter().filter_map(|&i| ways[i].geom.clone()).collect();
     let blocks = areageom::build_area(&rings)?;
     let used: Vec<u32> = blocks.keys().copied().collect();
     let idx = cpp_calc_index(&used);

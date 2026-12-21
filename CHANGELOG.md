@@ -14,6 +14,13 @@ reproduces.
   and chunk packing run in parallel, and temporary runs are
   zstd-compressed. `make-areas` runs on all threads (Germany: 30 s to 4 s).
   Chunks decode faster, which also speeds up queries.
+- With a memory budget of about twice the file, a PBF file sorted by type
+  and id is imported in memory on all threads (Linux only; other systems
+  and unsorted files use the import through temporary files). On a
+  96-thread server with 503 GB of RAM, the planet was ready in about 6
+  minutes, areas included (422 GB peak memory, 205 GB peak disk); Germany
+  took 22 s. The database is the same as with the import through
+  temporary files.
 - Queries answer faster and a server handles more requests per second
   (Germany, a public query mix replayed against one server: weighted
   latency 11.4 to 9.0 ms, 32 clients 1,350 to 1,900 queries/s).
@@ -33,6 +40,9 @@ reproduces.
   migrate` (in place, or `--out NEWDIR` for a copy; history data
   included) or imported again. Earlier versions cannot read a converted
   database.
+- An import into an empty database builds the areas too; `import --areas
+  no` skips them. `make-areas` still rebuilds them later. Scripts that run
+  `make-areas` right after `import` can drop that step or pass `--areas no`.
 
 ### Fixes
 
