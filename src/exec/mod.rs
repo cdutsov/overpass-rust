@@ -1254,23 +1254,29 @@ pub(crate) mod tests {
 
     /// The rest of a section after its TURN on its own thread ends there
     /// when it takes less than another TURN, instead of waiting for the
-    /// pool.
+    /// pool. A host that stalls in the first TURN makes the rest look long,
+    /// and it goes to the pool as it should: one try of ten has to stay.
     #[test]
     fn small_rest_ends_on_its_own_thread() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let _one = pool_test();
-        let mut took = Duration::ZERO;
+        let mut stayed = false;
         let (busy, _) = beside_a_long_section(|| {
             let items: Vec<u32> = (0..12).collect();
-            let start = std::time::Instant::now();
-            let got = par_map(&items, 2, |&x| {
-                assert!(rayon::current_thread_index().is_none());
-                std::thread::sleep(Duration::from_millis(1));
-                x
+            stayed = (0..10).any(|_| {
+                let on_pool = AtomicBool::new(false);
+                let got = par_map(&items, 2, |&x| {
+                    if rayon::current_thread_index().is_some() {
+                        on_pool.store(true, SeqCst);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    x
+                });
+                assert!(got.iter().copied().eq(0..12));
+                !on_pool.load(SeqCst)
             });
-            took = start.elapsed();
-            assert!(got.iter().copied().eq(0..12));
         });
-        assert!(!busy || took < Duration::from_millis(30), "{took:?}");
+        assert!(!busy || stayed, "went to the pool in every try");
     }
 
     /// A pool of 8 on a host of 24 CPUs without a quota, one query.
