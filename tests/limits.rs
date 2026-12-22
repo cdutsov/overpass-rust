@@ -122,7 +122,7 @@ fn union_of_many_parts() {
         let parts = |n: usize| (0..n).map(|i| format!("node({});way(100);.a;.b;.a;", i % 300 + 1)).collect::<String>();
         for n in [1, 3, 20, 70, 500] {
             let (out, err) = query(&db, &format!("[out:csv(::count)];node(id:1,2,3)->.a;node(id:3,4)->.b;({});out count;", parts(n)));
-            assert_eq!((count(&out), err), ((n.min(300).max(4) + 1).to_string(), None), "{n}");
+            assert_eq!((count(&out), err), ((n.clamp(4, 300) + 1).to_string(), None), "{n}");
         }
         // derived elements with one id: the last part wins, as before
         let (out, err) = query(&db, &format!("[out:csv(v)];make x ::id=1,v=1->.a;make x ::id=1,v=2->.b;({}.a;.b;.b;);out;", ".a;.b;".repeat(200)));

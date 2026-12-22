@@ -348,7 +348,7 @@ pub fn parse_stamp(s: &str) -> Stamp {
 pub fn stamp_of(ts: i64) -> Stamp {
     let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
     let secs = ts.rem_euclid(86_400) as u64;
-    (y as u64 & 0x3fff) << 26 | (m as u64) << 22 | (d as u64) << 17 | (secs / 3600) << 12 | (secs / 60 % 60) << 6 | secs % 60
+    (y as u64 & 0x3fff) << 26 | (m as u64) << 22 | (d as u64) << 17 | (secs / 3600) << 12 | (secs / 60 % 60) << 6 | (secs % 60)
 }
 
 /// The Unix time of a packed time, if it is a valid date (`stamp_of` inverted).

@@ -320,16 +320,9 @@ impl Drop for Spool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::task::Wake;
-
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
 
     fn take_all(s: &Spool) -> (Vec<u8>, bool) {
-        let w = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&w);
+        let mut cx = Context::from_waker(Waker::noop());
         let mut out = Vec::new();
         loop {
             match s.poll_take(&mut cx) {
@@ -362,8 +355,7 @@ mod tests {
         assert!(s.in_file() > 0, "past MEM_LIMIT the chunks go to the file");
         assert_eq!(b.used(), s.in_file());
         // the client takes part, the query writes more, then finishes
-        let w = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&w);
+        let mut cx = Context::from_waker(Waker::noop());
         let mut got = Vec::new();
         for _ in 0..30 {
             if let Poll::Ready(Some(Ok(c))) = s.poll_take(&mut cx) {
@@ -491,8 +483,7 @@ mod tests {
         let max = 4 << 20;
         let b = Budget::new(max);
         let s = Spool::new(b.clone(), std::env::temp_dir());
-        let w = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&w);
+        let mut cx = Context::from_waker(Waker::noop());
         let mut take = || match s.poll_take(&mut cx) {
             Poll::Ready(Some(Ok(c))) => c.len(),
             _ => panic!("no chunk"),
