@@ -202,32 +202,33 @@ Parsing: `atof` on each value. Static errors (statement not executed): `s`/`n` o
 S=ilat(s) N=ilat(n) W=ilon(w) E=ilon(e)
 pass = S <= node.ilat <= N && ((W <= node.ilon <= E) || (E < W && (node.ilon >= W || node.ilon <= E)))
 ```
-**Ways** (`Bbox_Filter::matches`, `bbox_filter.cc:106-125`) — on decoded f64 coordinates and the **unrounded** f64 bbox (so a node exactly on an edge given with >7 decimals can be in for the node test and out for the way test):
+**Ways** (`Bbox_Filter::matches`, `bbox_filter.cc:106-125`) — on decoded f64 coordinates and the **unrounded** f64 bbox, with a tolerance `T = 5e-8` (half a coordinate unit) on every side since 0.7.62.4 (upstream 2390de5a, "Fixed a rounding error for bounding boxes"; the development branch at a0db4f39 lacks it). Without it, a way along an edge is lost when its decoded latitude lies 1e-14 outside (0.1 decodes as 0.09999999999999432); decoded longitudes equal the typed values.
 - empty geometry → false; one coordinate → `contains(p)`;
 - else true iff some consecutive segment satisfies `intersects(a, b)`. A way crossing the box with no node inside matches.
 - Rust: a way also passes when one of its nodes passes the integer node test above, checked before the segments. A node on an edge can decode 1e-14 outside the f64 box (`ilat/1e7 - 91.0`), and an edge given with more than 7 decimals rounds onto the node in the integer test; in both cases the way passes as its node does. The live C++ returns these ways as well. Member nodes of relations use the integer node test too. The ends of a segment taken across the antimeridian (below) do not count: C++ tests such a segment only by `intersects`, which for a box with `w <= e` passes only when the box holds the longitudes of both ends, so a way whose only segment runs from 175 to −170 does not match `(5,165,20,180)` although its node at 175 lies inside.
 ```
-contains(p): s <= p.lat <= n && (if e >= w { w <= p.lon <= e } else { p.lon >= w || p.lon <= e })   // geometry.cc:48
+contains(p): s <= p.lat+T && p.lat-T <= n && (if e >= w { w <= p.lon+T && p.lon-T <= e } else { p.lon+T >= w || p.lon-T <= e })   // geometry.cc:48
 intersects(from, to):                                                                                 // geometry.cc:60-112
   fl = from.lon; tl = to.lon
   if from.lon < 0 && to.lon - from.lon > 180 { fl += 360 }      // segment taken across the antimeridian
   if to.lon < 0 && from.lon - to.lon > 180 { tl += 360 }
   d = 0
-  if from.lat < s { if to.lat < s { return false }; d = (tl-fl)*(s-from.lat)/(to.lat-from.lat) }
-  else if from.lat > n { if to.lat > n { return false }; d = (tl-fl)*(n-from.lat)/(to.lat-from.lat) }
-  if to.lat < s { tl += (fl-tl)*(s-to.lat)/(from.lat-to.lat) }        // uses fl before += d
-  else if to.lat > n { tl += (fl-tl)*(n-to.lat)/(from.lat-to.lat) }
+  // an end moves onto the edge only when the segment crosses it by more than T
+  if from.lat+T < s { if to.lat+T < s { return false }; if to.lat-T > from.lat { d = (tl-fl)*(s-from.lat)/(to.lat-from.lat) } }
+  else if from.lat-T > n { if to.lat-T > n { return false }; if to.lat+T < from.lat { d = (tl-fl)*(n-from.lat)/(to.lat-from.lat) } }
+  if to.lat+T < s && from.lat-T > to.lat { tl += (fl-tl)*(s-to.lat)/(from.lat-to.lat) }   // uses fl before += d
+  else if to.lat-T > n && from.lat+T < to.lat { tl += (fl-tl)*(n-to.lat)/(from.lat-to.lat) }
   fl += d
   lo = min(fl,tl); hi = max(fl,tl)
-  if w <= e { if hi < 180 { return lo <= e && hi >= w }
-              if lo > 180 { return lo-360 <= e && hi-360 >= w }
-              return lo <= e && hi-360 >= w }
-  if hi < 180 { return lo <= e || hi >= w }
-  if lo > 180 { return lo-360 <= e || hi-360 >= w }
+  if w <= e { if hi < 180 { return lo-T <= e && hi+T >= w }
+              if lo > 180 { return lo-T-360 <= e && hi+T-360 >= w }
+              return lo-T <= e && hi+T-360 >= w }
+  if hi < 180 { return lo-T <= e || hi+T >= w }
+  if lo > 180 { return lo-T-360 <= e || hi+T-360 >= w }
   return true
 ```
 (Linear interpolation in lat/lon, not great circles.)
-**Relations** (`bbox_filter.cc:151-196, 211-232`): match iff some existing member **node** satisfies `contains` (f64 test, not the integer one) or some existing member **way** satisfies the way test. Member relations are never considered. A relation whose only spatial members are sub-relations never matches.
+**Relations** (`bbox_filter.cc:151-196, 211-232`): match iff some existing member **node** satisfies `contains` (f64 test with `T`; Rust uses the integer node test, which rounds the edges onto the grid and so allows the same half unit) or some existing member **way** satisfies the way test. Member relations are never considered. A relation whose only spatial members are sub-relations never matches.
 
 Standalone `node(s,w,n,e)` = node test only (`bbox_query.cc:227-240`).
 

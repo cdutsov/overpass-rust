@@ -43,6 +43,8 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 | `src/server.rs`, `src/spool.rs` | HTTP server, answers waiting for slow clients |
 | `src/geo.rs`, `src/model.rs` | coordinates and cells, element types |
 | `docs/spec/` | behaviour of Overpass API 0.7.62, extracted from its source |
+| `tests/` | integration tests: updates and replication, limits, slow clients, box edges, random diffs |
+| `examples/` | tools: `dbdump` (compare two databases), `loadgen` (HTTP load), `pbf2osm` (PBF to OSM XML) |
 
 ## Compatibility
 
@@ -70,7 +72,8 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 
 ## Tests
 
-- Every fix and feature needs a test that fails without the change. Unit tests are in the source files.
+- Every fix and feature needs a test that fails without the change. Unit tests are in the source files,
+  tests that need a database or a server in `tests/`.
 - For a faster path, also test that it gives the same answers as the path it replaces.
 - Mark randomized or slow tests `#[ignore]` and limit their time and input size.
 - Write your own test queries and data. Do not copy queries from server logs: they can hold private details.
