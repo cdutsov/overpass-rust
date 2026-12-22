@@ -1,0 +1,1 @@
+node[amenity=pharmacy|];out;

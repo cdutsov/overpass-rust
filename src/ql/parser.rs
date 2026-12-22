@@ -963,13 +963,21 @@ impl Parser {
                 return Ok(None);
             }
             let v = self.text("Value")?;
+            let mut values = vec![v];
+            while self.eat_p("|") {
+                values.push(self.text("Value")?);
+            }
             self.expect_p("]")?;
-            if v.is_empty() {
+            if values.len() > 1 {
+                let re = one_of(&values);
+                self.check_regex(line, &re)?;
+                Some(Filter::Regex { key, re, ci: false, neg: ne })
+            } else if values[0].is_empty() {
                 None
             } else if ne {
-                Some(Filter::Ne(key, v))
+                Some(Filter::Ne(key, values.remove(0)))
             } else {
-                Some(Filter::Eq(key, v))
+                Some(Filter::Eq(key, values.remove(0)))
             }
         } else if self.eat_p("~") {
             let re = self.text("Value")?;
@@ -1850,6 +1858,26 @@ impl Parser {
     }
 }
 
+/// The regular expression that matches the given values and nothing else,
+/// for `[k=a|b]`: `^(a|b)$`. The tag index is read only at these values
+/// (`anchored_prefixes`).
+fn one_of(values: &[String]) -> String {
+    let mut re = String::from("^(");
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            re.push('|');
+        }
+        for c in v.chars() {
+            if r"\.[]()*+?{}|^$".contains(c) {
+                re.push('\\');
+            }
+            re.push(c);
+        }
+    }
+    re.push_str(")$");
+    re
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2086,6 +2114,38 @@ mod tests {
         match &s.stmts[0].kind {
             StmtKind::Query { filters, .. } => assert_eq!(filters[0], Filter::Regex { key: "name".into(), re: r"^\d+$".into(), ci: true, neg: false }),
             _ => panic!(),
+        }
+    }
+
+    /// `[k=a|b]` is `[k~"^(a|b)$"]`, as in the fork of Overpass API by mmd.
+    #[test]
+    fn several_values() {
+        let filter = |q: &str| match &parse(q).unwrap().stmts[0].kind {
+            StmtKind::Query { filters, .. } => filters[0].clone(),
+            _ => panic!(),
+        };
+        let re = |re: &str, neg| Filter::Regex { key: "place".into(), re: re.into(), ci: false, neg };
+        assert_eq!(filter("node[place=city|town|village];"), re("^(city|town|village)$", false));
+        assert_eq!(filter(r#"node["place" = "city" | 'town'];"#), re("^(city|town)$", false));
+        assert_eq!(filter("node[place!=city|town];"), re("^(city|town)$", true));
+        assert_eq!(filter("node[place=-1|-2];"), re("^(-1|-2)$", false));
+        // a `|` in quotes belongs to the value
+        assert_eq!(filter(r#"node[place="city|town"];"#), Filter::Eq("place".into(), "city|town".into()));
+        for q in ["node[place=city|];", "node[place=|city];", "node[place=city||town];", "node[place=city|town,i];", "node[~place=city|town];"] {
+            assert!(parse(q).is_err(), "{q}");
+        }
+    }
+
+    /// Each value of `[k=a|b]` matches itself only, whatever characters it holds.
+    #[test]
+    fn several_values_are_literal() {
+        let values = ["a.b", r"a\b", "[a]", "(a)", "a*", "a+", "a?", "a{2}", "}", "a|b", "^a", "a$", "Zürich 1-2;3", "a\nb", "<a>", ""];
+        let re = crate::exec::filter::compile_regex(&one_of(&values.map(String::from)), false).unwrap();
+        for v in values {
+            assert!(re.is_match(v), "{v:?}");
+        }
+        for v in ["axb", "ab", "a", "aa", "b", "Zürich", "A.B", "a.b ", " a.b", "a.b\n"] {
+            assert!(!re.is_match(v), "{v:?}");
         }
     }
 

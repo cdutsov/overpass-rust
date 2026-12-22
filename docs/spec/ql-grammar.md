@@ -311,6 +311,10 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
   `For the attribute "k" of the element "has-kv" the only allowed values are non-empty strings.`
 - Unquoted values: `[k=Foo-Bar]` fails; `[k=.5]` fails (`Value expected - '.' found.`); `[k=-12.5]`, `[1=2]` work.
 
+Extension of overpass-rust (Overpass API reports `']' expected - '|' found.`): `[K=V1|V2|…]` ≡
+`[K~"^(V1|V2|…)$"]` and `[K!=V1|V2|…]` ≡ `[K!~"^(V1|V2|…)$"]`, with the values taken literally. Each value is a
+TEXT, and a `|` in quotes belongs to the value. The syntax comes from mmd's fork of Overpass API.
+
 ### 6.4 Parenthesised filters — dispatch (`Factory::create_criterion`, statements/statement.cc:315-340)
 The tree is built with the full operator table (§8.2: `,`<`:`<`.`). The criterion is chosen by the **leftmost
 leaf** of the tree; if that leaf is a `NUMTOK`, it is `bbox` when the root is `,`, else `id`. Unknown → parse error

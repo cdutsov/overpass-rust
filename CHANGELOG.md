@@ -6,6 +6,11 @@ reproduces.
 
 ## Unreleased
 
+- `node[place=city|town|village]` finds elements with any of the values, a
+  shorter form of `node[place~"^(city|town|village)$"]`. `[place!=city|town]`
+  excludes the values. mmd's fork of Overpass API has the same syntax;
+  Overpass API itself rejects it. In quotes, `"city|town"` is one value.
+
 ### Fixes
 
 - Ways lying on the edge of a bounding box are included by bbox queries and

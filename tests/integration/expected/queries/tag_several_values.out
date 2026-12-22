@@ -1,0 +1,19 @@
+HTTP 200
+node	364430233	fire_station	Feuerwehr Balzers
+node	441289865	fire_station	Freiwillige Feuerwehr Triesen
+node	500020190	fire_station	Feuerwache Eschen
+node	761534692	fire_station	Triesenberger Feuerwehr
+node	995356599	pharmacy	Apotheke am Postplatz
+node	1033439543	pharmacy	TopPharm Apotheke
+node	1107468612	pharmacy	Schloss Apotheke
+node	4759711536	pharmacy	Apotheke am St.-Martins-Ring
+node	5060454063	pharmacy	TopPharm Engel Apotheke & Drogerie - Balzers
+node	9798311257	pharmacy	Apotheke am Sonnenplatz
+node	9888580442	fire_station	Feuerwehr Planken
+node	10830514504	fire_station	Betriebsfeuerwehr Hilti
+node	12119897514	cinema	Skino
+node	12345731401	cinema	Altes Kino
+way	408720722	fire_station	Feuerwehr Vaduz
+way	664800214	fire_station	Feuerwehr Schaan
+way	977906740	fire_station	
+way	1055951515	fire_station	Freiwillige Feuerwehr Schellenberg
