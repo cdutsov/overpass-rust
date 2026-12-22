@@ -154,6 +154,9 @@ the regular expression `[place~"^(city|town|village)$"]`, but the values are pla
 for themselves. Values with spaces or punctuation go in quotes, one pair for each value:
 `[name="Bad Ragaz"|Sargans]`.
 
+`[!~"regex"]` finds elements without a key that matches the regular expression, also a parse error in
+Overpass API: `node[amenity=recycling][!~"^recycling:"]`.
+
 ## Build and run
 
 ```sh

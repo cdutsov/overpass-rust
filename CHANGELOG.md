@@ -16,6 +16,10 @@ reproduces.
   `[key=value]` is. Lists of short values, such as `[ref=1|2]`, and lists of
   more than 250 values are mostly faster than the regular expression
   `^(a|b)$`.
+- `[!~"regex"]` finds elements without a key that matches the regular
+  expression: `node[amenity=recycling][!~"^recycling:"]` finds recycling
+  containers that do not say what they take. Overpass API answers this syntax
+  with a parse error.
 
 ### Fixes
 

@@ -170,7 +170,7 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
         StmtKind::Recurse { op, .. } => matches!(op, RecurseOp::Down | RecurseOp::DownRel),
         StmtKind::Query { types, filters } => {
             let recurse = |f: &Filter| matches!(f, Filter::Recurse { kind: RecurseFilter::W | RecurseFilter::R, .. });
-            let tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. });
+            let tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. } | Filter::NotKeyRegex(_));
             !types.area && !types.derived && filters.iter().any(recurse) && filters.iter().all(|f| recurse(f) || tag(f))
         }
         _ => false,

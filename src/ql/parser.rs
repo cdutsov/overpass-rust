@@ -935,10 +935,15 @@ impl Parser {
         self.expect_p("[")?;
         let key_regex = self.eat_p("~");
         if self.eat_p("!") {
+            let regex = self.eat_p("~");
             let k = self.text("Key")?;
             self.expect_p("]")?;
             if k.is_empty() {
                 return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
+            }
+            if regex {
+                self.check_regex(line, &k)?;
+                return Ok(Some(Filter::NotKeyRegex(k)));
             }
             return Ok(Some(Filter::NotKey(k)));
         }
@@ -1945,6 +1950,22 @@ mod tests {
         }
         let xml = parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
         assert!(matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"])));
+    }
+
+    #[test]
+    fn no_key_matches() {
+        for f in ["[!~\"^name\"]", "[ ! ~ '^name' ]"] {
+            assert_eq!(filter_of(&format!("node{f};out;")), Filter::NotKeyRegex("^name".into()), "{f}");
+        }
+        for (f, e) in [
+            ("[!~\"\"]", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
+            ("[!~\"(\"]", "Invalid regular expression: \"(\""),
+            ("[!~\"^name\",i]", "']' expected - ',' found."),
+            ("[!~\"^name\"~\"x\"]", "']' expected - '~' found."),
+        ] {
+            let got = parse(&format!("node{f};out;")).unwrap_err().to_string();
+            assert!(got.ends_with(e), "{f}: {got}");
+        }
     }
 
     fn around_of(q: &str) -> (f64, Vec<(f64, f64)>) {

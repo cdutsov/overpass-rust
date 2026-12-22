@@ -322,6 +322,12 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
   `']' expected - '||' found.` (one token, §2.3); `[K=a|b,i]` → `']' expected - ',' found.`
 - The XML query language does not have lists: `v="a|b"` is one value.
 
+**No key matches, in overpass-rust only.** `[!~KR]` matches elements without a key that matches `KR` (elements
+without tags included). Overpass API 0.7.62 rejects it with a parse error.
+- `KR` follows the rules of the key regex of `[~KR~R]`: an empty or invalid one is a static error.
+- `[!~KR,i]` → `']' expected - ',' found.`
+- The XML query language does not have this filter.
+
 ### 6.4 Parenthesised filters — dispatch (`Factory::create_criterion`, statements/statement.cc:315-340)
 The tree is built with the full operator table (§8.2: `,`<`:`<`.`). The criterion is chosen by the **leftmost
 leaf** of the tree; if that leaf is a `NUMTOK`, it is `bbox` when the root is `,`, else `id`. Unknown → parse error
@@ -625,7 +631,7 @@ SHOULD fix but flag (treat as errors in the port, document divergence): `(poly)`
 yielding nothing; non-numeric bbox/around coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names;
 decoder-B `\u` bug; unpaired surrogates; `[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
 
-Added: lists of values in tag filters, `[K=V|V…]` and `[K!=V|V…]` (§6.3).
+Added: lists of values in tag filters, `[K=V|V…]` and `[K!=V|V…]`, and `[!~KR]` (§6.3).
 
 Unsupported (parse, then reject with a static error): `[date:]`, `[diff:]`, `[adiff:]`, `retro`, `timeline`,
 `compare`, `(changed…)`, `(user_touched:…)`, `(uid_touched:…)`.
