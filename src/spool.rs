@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 
 /// Bytes of a query that wait in memory before the file takes the rest.
 pub const MEM_LIMIT: usize = 1 << 20;
-/// Largest piece read back from the file at a time.
-const READ_CHUNK: u64 = 256 << 10;
+/// Largest piece the client takes at a time.
+pub const READ_CHUNK: usize = 256 << 10;
 /// Bytes read from the file before their disk space is given back.
 const FREE_STEP: u64 = 1 << 20;
 
@@ -192,7 +192,7 @@ impl Spool {
             return Poll::Ready(Some(Ok(c)));
         }
         if st.file_pos < st.file_len {
-            let n = READ_CHUNK.min(st.file_len - st.file_pos);
+            let n = (READ_CHUNK as u64).min(st.file_len - st.file_pos);
             let mut buf = vec![0; n as usize];
             if let Err(e) = st.file.as_ref().unwrap().read_exact_at(&mut buf, st.file_pos) {
                 self.fail(&mut st, format!("spool file: {e}"));

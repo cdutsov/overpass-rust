@@ -8,7 +8,7 @@
 use crate::exec::{RunError, RunOptions, run_script};
 use crate::output::{COPYRIGHT, escape_xml};
 use crate::ql::ast::OutFormat;
-use crate::spool::{Budget, Spool};
+use crate::spool::{Budget, READ_CHUNK, Spool};
 use crate::store::Db;
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -168,14 +168,14 @@ struct ChannelWriter {
 }
 
 impl Write for ChannelWriter {
-    /// Small writes are gathered to pieces of 64 KiB; a large one (the
-    /// printer hands its output over in such pieces) becomes a chunk of its
-    /// own size, copied once.
+    /// Small writes are gathered to pieces of 64 KiB. A large one is copied
+    /// once, in chunks a slow client can take before it counts as stalled: a
+    /// PBF block can have several MiB.
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         const PIECE: usize = 1 << 16;
         if data.len() >= PIECE / 2 {
             self.flush()?;
-            self.push(Bytes::copy_from_slice(data))?;
+            data.chunks(READ_CHUNK).try_for_each(|c| self.push(Bytes::copy_from_slice(c)))?;
             return Ok(data.len());
         }
         if self.buf.capacity() == 0 {
@@ -450,6 +450,24 @@ async fn timestamp(State(st): State<Arc<AppState>>) -> Response {
 mod tests {
     use super::*;
     use std::task::{Context, Poll, Waker};
+
+    #[test]
+    fn large_write_reaches_the_client_in_small_chunks() {
+        let spool = Spool::new(Budget::new(1 << 30), std::env::temp_dir());
+        let mut w = ChannelWriter { spool: spool.clone(), buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5), ready: None };
+        let data: Vec<u8> = (0..3_000_001u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        w.write_all(&data).unwrap();
+        drop(w);
+        let (mut got, mut largest) = (Vec::new(), 0);
+        let mut cx = Context::from_waker(Waker::noop());
+        while let Poll::Ready(Some(chunk)) = spool.poll_take(&mut cx) {
+            let chunk = chunk.unwrap();
+            largest = largest.max(chunk.len());
+            got.extend_from_slice(&chunk);
+        }
+        assert!(got == data);
+        assert!(largest <= READ_CHUNK, "a chunk of {largest} bytes");
+    }
 
     /// A query thread that panics while it writes must not leave an answer
     /// that ends as a complete one.
