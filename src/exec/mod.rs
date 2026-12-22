@@ -584,6 +584,7 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     let mem = std::sync::Arc::new(fetch::MemBudget::new(settings.maxsize, memory_limit(settings.maxsize)));
     fetch.limits = fetch::Limits { deadline: Some(started + Duration::from_secs(timeout as u64)), cancel: opts.cancel.clone(), mem: Some(mem) };
     fetch::set_thread_limits(fetch.limits.clone());
+    p.set_limits(&fetch.limits);
     let mut eng = Engine {
         f: fetch,
         frames: vec![HashMap::new()],
@@ -613,15 +614,25 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     if let Err(e) = res {
         let msg = match e.downcast_ref::<Abort>() {
             Some(a) => a.0.clone(),
-            None if e.downcast_ref::<fetch::Interrupted>().is_some() => eng.interrupted_message(),
+            None if fetch::is_interrupted(&e) => eng.interrupted_message(),
             None if e.downcast_ref::<fetch::OutOfMemory>().is_some() => eng.out_of_memory_message(e.downcast_ref::<fetch::OutOfMemory>().unwrap()),
             None => format!("Query failed with the exception: {e}"),
         };
         let text = format!("runtime error: {msg}");
-        eng.report(&text);
+        if eng.p.failure().is_none() {
+            eng.report(&text);
+        }
         err = Some(text);
     }
+    // as an error before the end: a remark that the answer cannot hold
+    if let Some(m) = eng.p.failure() {
+        err = Some(m.to_string());
+    }
     if let Err(e) = eng.p.footer() {
+        // The last block of a PBF file is made here: whoever sends the file must learn that it is cut.
+        if *eng.p.format() == OutFormat::Pbf {
+            return Err((Some(eng.p), RunError::Runtime(format!("runtime error: Query failed with the exception: {e}"))));
+        }
         return Err((None, RunError::Io(e)));
     }
     match err {
@@ -659,7 +670,8 @@ impl<'s, W: Write> Engine<'s, W> {
         if self.cli {
             eprintln!("{text}");
             self.messages.push(text.to_string());
-        } else {
+        }
+        if !self.cli || self.settings.out == OutFormat::Pbf {
             self.p.remark(text);
         }
     }
@@ -724,6 +736,9 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn check(&self) -> Result<()> {
         if self.started.elapsed() > self.timeout || self.f.limits.expired() {
             return Err(Abort(self.interrupted_message()).into());
+        }
+        if let Some(m) = self.p.failure() {
+            return Err(Abort(m.to_string()).into());
         }
         Ok(())
     }

@@ -375,6 +375,11 @@ impl Parser {
         while !matches!(self.peek(), Tok::Eof) {
             stmts.push(self.stmt(0)?);
         }
+        if settings.out == OutFormat::Pbf {
+            if let Err((line, msg)) = crate::output::pbf::check(&stmts) {
+                return self.static_err(line, msg);
+            }
+        }
         Ok(Script { settings, stmts })
     }
 
@@ -418,6 +423,7 @@ impl Parser {
                 s.out = match f.as_str() {
                     "xml" => OutFormat::Xml,
                     "json" => OutFormat::Json,
+                    "pbf" => OutFormat::Pbf,
                     "csv" => OutFormat::Csv(self.csv_spec()?),
                     "custom" | "popup" => return self.err(format!("Unknown output format: {f}")),
                     _ => return self.err(format!("Unknown output format: {f}")),

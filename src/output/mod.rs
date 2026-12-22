@@ -1,4 +1,7 @@
-//! XML, JSON and CSV serialization, byte-compatible with Overpass API 0.7.62.
+//! XML, JSON and CSV serialization, byte-compatible with Overpass API 0.7.62,
+//! and OSM PBF files (`pbf.rs`).
+
+pub mod pbf;
 
 use crate::model::*;
 use crate::ql::ast::{CsvField, CsvSpec, OutFormat};
@@ -500,11 +503,14 @@ pub struct Printer<W: Write> {
     pub jsonp: bool,
     /// Type of the `<action>` around each element, in the block of `compare`.
     pub action: Option<&'static str>,
+    /// The file that takes the elements of `[out:pbf]`.
+    pbf: Option<Box<pbf::File>>,
 }
 
 impl<W: Write> Printer<W> {
     pub fn new(w: W, fmt: OutFormat) -> Printer<W> {
-        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None }
+        let pbf = matches!(fmt, OutFormat::Pbf).then(Box::default);
+        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None, pbf }
     }
 
     pub fn format(&self) -> &OutFormat {
@@ -516,6 +522,7 @@ impl<W: Write> Printer<W> {
             OutFormat::Xml => "application/osm3s+xml",
             OutFormat::Json => "application/json",
             OutFormat::Csv(_) => "text/csv",
+            OutFormat::Pbf => pbf::CONTENT_TYPE,
         }
     }
 
@@ -566,6 +573,11 @@ impl<W: Write> Printer<W> {
                     b.push(b'\n');
                 }
             }
+            OutFormat::Pbf => {
+                if let Some(f) = &mut self.pbf {
+                    f.time = parse_timestamp(ts);
+                }
+            }
         }
     }
 
@@ -577,6 +589,23 @@ impl<W: Write> Printer<W> {
                     F7(b.2),
                     F7(b.3));
         }
+        if let Some(f) = &mut self.pbf {
+            f.bbox = Some(*b);
+        }
+    }
+
+    /// Limits for the encoding of large PBF answers, which takes longer per
+    /// element than text.
+    pub fn set_limits(&mut self, limits: &crate::exec::fetch::Limits) {
+        if let Some(f) = &mut self.pbf {
+            f.limits = limits.clone();
+        }
+    }
+
+    /// The first remark of a query with PBF output: a PBF file does not have a
+    /// place for it, so the query fails.
+    pub fn failure(&self) -> Option<&str> {
+        self.pbf.as_ref()?.failed.as_deref()
     }
 
     /// Error or remark text produced after the header was written.
@@ -585,6 +614,11 @@ impl<W: Write> Printer<W> {
             OutFormat::Xml => w!(self.buf, "<remark> {text} </remark>\n"),
             OutFormat::Json => self.remarks.push_str(text),
             OutFormat::Csv(_) => {}
+            OutFormat::Pbf => {
+                if let Some(f) = &mut self.pbf {
+                    f.failed.get_or_insert_with(|| text.to_string());
+                }
+            }
         }
     }
 
@@ -602,11 +636,25 @@ impl<W: Write> Printer<W> {
                 self.buf.extend_from_slice(if self.jsonp { b"\n});\n" } else { b"\n}\n" });
             }
             OutFormat::Csv(_) => {}
+            OutFormat::Pbf => {
+                if let Some(f) = &mut self.pbf {
+                    if f.failed.is_some() {
+                        // The caller tells the client; what is here would
+                        // only make the file look longer.
+                        return Ok(());
+                    }
+                    f.end(&mut self.buf)?;
+                }
+            }
         }
         self.flush()
     }
 
     pub fn item(&mut self, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) -> io::Result<()> {
+        if let Some(f) = &mut self.pbf {
+            f.add(item, fl, meta, &mut self.buf)?;
+            return self.flush_if_big();
+        }
         if let OutFormat::Json = self.fmt {
             if !std::mem::replace(&mut self.first_elem, false) {
                 self.buf.extend_from_slice(b",\n");
@@ -648,12 +696,28 @@ impl<W: Write> Printer<W> {
             OutFormat::Xml => Self::xml_item(b, item, fl, geom, meta),
             OutFormat::Json => Self::json_item(b, item, fl, geom, meta),
             OutFormat::Csv(spec) => Self::csv_item(b, spec, item, fl, geom, meta),
+            // `item` and `items` hand them to the file
+            OutFormat::Pbf => {}
         }
     }
 
     /// Print many elements; large batches are formatted in parallel, in
     /// chunks of CHUNK elements (`exec::par_map`).
     pub fn items(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32) -> io::Result<()> {
+        if let Some(f) = &mut self.pbf {
+            let mut done = 0;
+            if list.len() >= 2 * pbf::BLOCK {
+                if !self.buf.is_empty() {
+                    self.w.write_all(&self.buf)?;
+                    self.buf.clear();
+                }
+                done = f.add_blocks(list, fl, |blob| self.w.write_all(&blob))?;
+            }
+            for (it, _, m) in &list[done..] {
+                f.add(it, fl, m.as_ref(), &mut self.buf)?;
+            }
+            return self.flush_if_big();
+        }
         const CHUNK: usize = 512;
         if list.len() < 4 * CHUNK || self.action.is_some() {
             for (it, g, m) in list {

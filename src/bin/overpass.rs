@@ -149,6 +149,12 @@ enum Cmd {
     },
 }
 
+/// Whether a query that was refused has `[out:pbf]` in its text.
+fn asks_for_pbf(query: &str) -> bool {
+    let text: String = query.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
+    text.contains("[out:pbf") || text.contains("output=pbf")
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(n) = cli.threads {
@@ -266,6 +272,10 @@ fn main() -> Result<()> {
                 Ok(_) => {}
                 Err((_, RunError::Rejected(m))) => {
                     eprintln!("{m}");
+                    // Status 0 as in Overpass API, but an empty file is not a PBF file without elements.
+                    if asks_for_pbf(&src) {
+                        std::process::exit(1);
+                    }
                 }
                 Err((_, RunError::Runtime(m))) => {
                     eprintln!("{m}");

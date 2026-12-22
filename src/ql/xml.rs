@@ -238,7 +238,7 @@ fn settings(s: &El) -> Result<String> {
     for (k, v) in &s.attrs {
         match k.as_str() {
             "output" => match v.as_str() {
-                "xml" | "json" => out.push_str(&format!("[out:{v}]")),
+                "xml" | "json" | "pbf" => out.push_str(&format!("[out:{v}]")),
                 "csv" => out.push_str(&format!("[out:csv({})]", s.attr("output-config").unwrap_or("::id"))),
                 other => return s.err(format!("Unknown output format: {other}")),
             },

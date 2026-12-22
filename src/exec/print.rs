@@ -1,14 +1,14 @@
 //! The `out` statement (docs/spec/output.md §5–§7, §11).
 
-use super::Engine;
+use super::{Abort, Engine};
 use crate::store::Kind;
 use super::geom::{way_vertices, way_vertices_by_state};
 use super::set::Set;
 use crate::geo::{BBox, Pt, Rect, ilon_of_x, lat_of, lon_of};
 use crate::model::*;
 use crate::output::flags::*;
-use crate::output::{GeomOut, Item, TagList, LatLon, MemberGeom, MetaOut, calc_bounds, combine_bounds};
-use crate::ql::ast::{GeomMode, Order, OutMode, OutOpts};
+use crate::output::{GeomOut, Item, TagList, LatLon, MemberGeom, MetaOut, calc_bounds, combine_bounds, pbf};
+use crate::ql::ast::{GeomMode, Order, OutFormat, OutMode, OutOpts};
 use anyhow::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::io::Write;
@@ -160,22 +160,26 @@ fn box_geom(b: &Rect, fl: u32) -> GeomOut {
 
 /// Elements prepared and printed at a time.
 const WINDOW: usize = 8192;
+/// The same for PBF: whole blocks, enough of them for the thread pool.
+const PBF_WINDOW: usize = 8 * pbf::BLOCK;
 
 /// Print windows whose meta data is fetched at once (512k elements, about
 /// 25 MB of meta data): the elements of one window are spread over many
 /// meta chunks, which the following windows need again.
-const META_WINDOWS: usize = 64;
+const fn meta_windows(window: usize) -> usize {
+    (512 << 10) / window
+}
 
 /// The elements whose meta data is fetched with window `i`.
-fn meta_span<T>(all: &[T], i: usize) -> &[T] {
-    &all[i * WINDOW..((i + META_WINDOWS) * WINDOW).min(all.len())]
+fn meta_span<T>(all: &[T], i: usize, window: usize) -> &[T] {
+    &all[i * window..((i + meta_windows(window)) * window).min(all.len())]
 }
 
 /// The meta data of the elements of window `i` (`len` elements) out of
 /// that of its span, which holds one entry per element in print order;
 /// empty when no meta data is printed.
-fn meta_window(metas: &[Option<Meta>], i: usize, len: usize) -> &[Option<Meta>] {
-    let start = (i % META_WINDOWS) * WINDOW;
+fn meta_window(metas: &[Option<Meta>], i: usize, len: usize, window: usize) -> &[Option<Meta>] {
+    let start = (i % meta_windows(window)) * window;
     metas.get(start..start + len).unwrap_or(&[])
 }
 
@@ -207,6 +211,18 @@ impl<'s, W: Write> Engine<'s, W> {
             self.p.item(&Item::Derived { tname: "count", id: 0, tags: TagList::Pairs(&tags) }, fl, &GeomOut::default(), None)?;
             return Ok(());
         }
+        let mut window = WINDOW;
+        if *self.p.format() == OutFormat::Pbf {
+            window = PBF_WINDOW;
+            // Areas and derived elements come last: fail before the others go out.
+            if ((s.nodes.len() + s.ways.len() + s.rels.len()) as u64) < remaining {
+                for (found, what) in [(!s.areas.is_empty(), "areas"), (!s.derived.is_empty(), "derived elements")] {
+                    if found {
+                        return Err(Abort(pbf::no_place_for(what)).into());
+                    }
+                }
+            }
+        }
         let qt = o.order == Order::Quadtile;
         let clip = o.geom_bbox.as_ref();
         let want_meta = fl & META != 0;
@@ -236,11 +252,11 @@ impl<'s, W: Write> Engine<'s, W> {
         let no_geom = GeomOut::default();
         // Elements are prepared and printed in windows to bound memory.
         let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in nodes.chunks(WINDOW).enumerate() {
-            if want_meta && i % META_WINDOWS == 0 {
-                metas = self.print_meta(meta_span(&nodes, i))?;
+        for (i, win) in nodes.chunks(window).enumerate() {
+            if want_meta && i % meta_windows(window) == 0 {
+                metas = self.print_meta(meta_span(&nodes, i, window))?;
             }
-            let mw = meta_window(&metas, i, win.len());
+            let mw = meta_window(&metas, i, win.len(), window);
             let users = self.users_for(mw.iter().flatten())?;
             let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
                 .iter()
@@ -275,7 +291,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let boxes = boxes && !BOXES_OFF.get();
         let by_box = |w: &Way| boxes && w.expires == NOW && !w.missing && !w.bbox.is_empty();
         let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in ways.chunks(WINDOW).enumerate() {
+        for (i, win) in ways.chunks(window).enumerate() {
             // the vertices of a window are dropped with it
             let _scope = self.f.limits.mem_scope();
             let needs_vertices: Vec<_> = if need_geom {
@@ -286,10 +302,10 @@ impl<'s, W: Write> Engine<'s, W> {
             let historical = history && needs_vertices.iter().any(|w| w.expires != NOW);
             let mut attic_verts = if historical { way_vertices_by_state(&self.f, &needs_vertices)? } else { HashMap::default() };
             let mut verts = if historical || needs_vertices.is_empty() { HashMap::default() } else { way_vertices(&self.f, &needs_vertices)? };
-            if want_meta && i % META_WINDOWS == 0 {
-                metas = self.print_meta(meta_span(&ways, i))?;
+            if want_meta && i % meta_windows(window) == 0 {
+                metas = self.print_meta(meta_span(&ways, i, window))?;
             }
-            let mw = meta_window(&metas, i, win.len());
+            let mw = meta_window(&metas, i, win.len(), window);
             let users = self.users_for(mw.iter().flatten())?;
             let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
                 .iter()
@@ -325,12 +341,12 @@ impl<'s, W: Write> Engine<'s, W> {
         let rels: Vec<&Relation> = rels.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
         remaining -= rels.len() as u64;
         let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in rels.chunks(WINDOW).enumerate() {
+        for (i, win) in rels.chunks(window).enumerate() {
             let _scope = self.f.limits.mem_scope();
-            if want_meta && i % META_WINDOWS == 0 {
-                metas = self.print_meta(meta_span(&rels, i))?;
+            if want_meta && i % meta_windows(window) == 0 {
+                metas = self.print_meta(meta_span(&rels, i, window))?;
             }
-            let mw = meta_window(&metas, i, win.len());
+            let mw = meta_window(&metas, i, win.len(), window);
             let users = self.users_for(mw.iter().flatten())?;
             let boxed = if need_geom && boxes && clip.is_none() && (!history || win.iter().all(|r| r.expires == NOW)) { self.rels_by_box(win)? } else { HashSet::default() };
             let open: Vec<&Relation> = win.iter().copied().filter(|r| !boxed.contains(&r.id) && !(now && r.expires != NOW)).collect();

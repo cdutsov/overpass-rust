@@ -218,7 +218,7 @@ Notes:
 
 | Setting | Tail syntax | Attribute | Validation (static errors) / default |
 |---|---|---|---|
-| `[out:F]` | format-specific config (below) | `output`, `output-config` | `F ∈ {xml, json, csv, custom, popup}`, else **parse** error `Unknown output format: F`. Default `xml`. `F` may be quoted. |
+| `[out:F]` | format-specific config (below) | `output`, `output-config` | `F ∈ {xml, json, csv, custom, popup}`, else **parse** error `Unknown output format: F`. Default `xml`. `F` may be quoted. overpass-rust also takes `pbf` (`output.md` §14). |
 | `[timeout:V]` | all tokens up to `]` appended with single spaces | `timeout` | default `180`. `V` → `strtoll(base 0)` then optional suffix `ki`/`Mi`/`Gi` (×2^10/2^20/2^30) or `k`/`M`/`G` (×10^3/10^6/10^9), optionally after one space; anything else or ≤0 → `For the attribute "timeout" of the element "osm-script" the only allowed values are positive integers optionally with suffix "ki", "Mi", or "Gi".` Quirk: leading `0` = **octal** (`[timeout:010]` = 8 s **[verified]**). |
 | `[maxsize:V]` | same as timeout | `element-limit` | default `536870912`; message `… "element-limit" of the element "osm-script" …`. `[maxsize:2Mi]` lexes `2` `Mi` → `"2 Mi"` → OK. |
 | `[bbox:s,w,n,e]` | up to three `, TEXT` | `bbox` (joined with `,`) | fewer than 4 → `A bounding box needs four comma-separated values.`; `Latitudes in bounding boxes must be between -90.0 and 90.0.`; `Longitudes in bounding boxes must be between -180.0 and 180.0.` |

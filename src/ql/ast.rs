@@ -14,6 +14,7 @@ pub enum OutFormat {
     Xml,
     Json,
     Csv(CsvSpec),
+    Pbf,
 }
 
 #[derive(Clone, Debug, PartialEq)]

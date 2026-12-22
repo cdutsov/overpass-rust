@@ -14,6 +14,7 @@ and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#spee
 
 overpass-rust supports Overpass QL, including areas and evaluators. Import a full-history
 file with `overpass import --history` to run `[date:]`, `[diff:]` and `[adiff:]`.
+`[out:pbf]` returns an OSM PBF file.
 XML input supports the date and diff settings. Use Overpass QL for timeline, retro, compare
 and changed. The `out:popup`, `out:custom` and `local` features are unavailable.
 

@@ -162,6 +162,10 @@ struct ChannelWriter {
     buf: Vec<u8>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
+    /// For a format without a place for errors: sends the head of the answer
+    /// with its content type once there is output, so that a query that fails
+    /// before gets an error page.
+    ready: Option<(tokio::sync::oneshot::Sender<Ready>, &'static str)>,
 }
 
 impl Write for ChannelWriter {
@@ -195,6 +199,9 @@ impl Write for ChannelWriter {
 
 impl ChannelWriter {
     fn push(&mut self, chunk: Bytes) -> std::io::Result<()> {
+        if let Some((ready, content_type)) = self.ready.take() {
+            let _ = ready.send(Ready::Ok(content_type));
+        }
         let Err(e) = self.spool.push(chunk, self.deadline) else { return Ok(()) };
         // The rest of the answer is not written: the client must not take
         // what it has for all of it.
@@ -202,13 +209,25 @@ impl ChannelWriter {
         self.cancel.store(true, Ordering::Relaxed);
         Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))
     }
+
+    /// The query failed and its output cannot say so: an error page when the
+    /// client has nothing yet, else a transfer that breaks off.
+    fn fail(&mut self, status: StatusCode, why: &str) {
+        self.buf.clear();
+        match self.ready.take() {
+            Some((ready, _)) => {
+                let _ = ready.send(Ready::Failed(status, why.to_string()));
+            }
+            None => self.spool.give_up(why),
+        }
+    }
 }
 
 impl Drop for ChannelWriter {
     fn drop(&mut self) {
         // Dropped by a panic of the query thread: the answer is cut.
         if std::thread::panicking() {
-            self.spool.give_up("the query failed");
+            self.fail(StatusCode::INTERNAL_SERVER_ERROR, "runtime error: the query failed");
         }
         self.spool.finish();
     }
@@ -306,7 +325,9 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
             OutFormat::Xml => "application/osm3s+xml",
             OutFormat::Json => "application/json",
             OutFormat::Csv(_) => "text/csv",
+            OutFormat::Pbf => crate::output::pbf::CONTENT_TYPE,
         };
+        let pbf = script.settings.out == OutFormat::Pbf;
         // Room for the query's maxsize, as the C++ dispatcher reserves it.
         let _space = match (&st2.space, head_only) {
             (Some((sem, total)), false) => {
@@ -322,18 +343,23 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
             }
             _ => None,
         };
-        if ready_tx.send(Ready::Ok(content_type)).is_err() || head_only {
-            return;
+        let mut ready = Some((ready_tx, content_type));
+        if !pbf || head_only {
+            let sent = ready.take().is_some_and(|(tx, t)| tx.send(Ready::Ok(t)).is_ok());
+            if !sent || head_only {
+                return;
+            }
         }
         st2.served.fetch_add(1, Ordering::Relaxed);
         let timeout = max_timeout.unwrap_or(u32::MAX).min(script.settings.timeout);
-        let mut w = ChannelWriter { spool: spool2, buf: Vec::new(), cancel: cancel2, deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace };
+        let mut w = ChannelWriter { spool: spool2, buf: Vec::new(), cancel: cancel2, deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace, ready };
         let jsonp = jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
         if let Some(j) = &jsonp {
             let _ = w.write_all(format!("{j}(").as_bytes());
         }
         let snap = match db.snapshot() {
             Ok(s) => s,
+            Err(e) if pbf => return w.fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("runtime error: {e}")),
             Err(e) => {
                 let _ = w.write_all(format!("runtime error: {e}").as_bytes());
                 let _ = w.flush();
@@ -343,6 +369,8 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         let result = run_script(&snap, script, w, &opts, jsonp.is_some());
         let mut w = match result {
             Ok(p) => p.w,
+            // 400, not 504: clients repeat a query after a 504, and this one would fail again
+            Err((Some(mut p), e)) if pbf => return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string()),
             Err((Some(p), _)) => p.w,
             Err((None, RunError::Io(_))) | Err((None, _)) => return,
         };
@@ -362,14 +390,17 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         // C++ answers HEAD/OPTIONS with headers only, even for bad queries.
         Ok(Ready::Error(_)) if head_only => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Body::empty()).into_response(),
         Ok(Ready::Error(msg)) => error_page(StatusCode::BAD_REQUEST, &msg.lines().map(String::from).collect::<Vec<_>>()),
+        Ok(Ready::Failed(status, msg)) => error_page(status, &[msg]),
         Ok(Ready::Busy) | Err(_) => busy_page(),
     }
 }
 
 /// What the query thread reports before it streams output.
 enum Ready {
-    /// The query runs; its output has this content type.
+    /// The query runs, and for PBF it has output; this is its content type.
     Ok(&'static str),
+    /// The query failed before its first output (PBF).
+    Failed(StatusCode, String),
     /// The query could not be parsed.
     Error(String),
     /// No room for the query's maxsize in time.
@@ -429,7 +460,7 @@ mod tests {
         let spool = Spool::new(Budget::new(1 << 20), std::env::temp_dir());
         let s2 = spool.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let mut w = ChannelWriter { spool: s2, buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5) };
+            let mut w = ChannelWriter { spool: s2, buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5), ready: None };
             w.write_all(b"<osm>").unwrap();
             w.flush().unwrap();
             panic!("a panic of the query thread, for the test");

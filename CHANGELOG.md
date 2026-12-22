@@ -20,6 +20,14 @@ reproduces.
   expression: `node[amenity=recycling][!~"^recycling:"]` finds recycling
   containers that do not say what they take. Overpass API answers this syntax
   with a parse error.
+- `[out:pbf]` returns an OSM PBF file, the format of planet and country
+  extracts, which osmium, GDAL and osm2pgsql read. It is a smaller download
+  than JSON or XML with compression. PBF files hold nodes with their
+  coordinates, ways and relations, so `out skel`, `out body` and `out meta`
+  work, and `out ids`, `out tags`, `out geom`, `out center`, `out bb`,
+  `out count`, `make` and `convert` give an error. PBF does not have a place
+  for a remark: a query that fails returns an error page with status 400,
+  or the download breaks off when a part of it was sent already.
 
 ### Fixes
 

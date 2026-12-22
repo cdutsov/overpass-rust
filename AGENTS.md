@@ -41,11 +41,11 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 | `src/store/` | LMDB tables (`mod.rs`) and chunk encoding (`codec.rs`) |
 | `src/bulk.rs`, `src/bulk_history.rs`, `src/sorter.rs` | bulk import |
 | `src/update/`, `src/replicate.rs` | file readers, applying diffs, building areas, replication |
-| `src/output/` | XML, JSON and CSV |
+| `src/output/` | XML, JSON, CSV and PBF |
 | `src/server.rs`, `src/spool.rs` | HTTP server, answers waiting for slow clients |
 | `src/geo.rs`, `src/model.rs` | coordinates and cells, element types |
 | `docs/spec/` | behaviour of Overpass API 0.7.62, extracted from its source |
-| `tests/` | integration tests: updates and replication, limits, slow clients, box edges, random diffs |
+| `tests/` | integration tests: updates and replication, limits, slow clients, PBF answers, box edges, random diffs |
 | `examples/` | tools: `dbdump` (compare two databases), `loadgen` (HTTP load), `pbf2osm` (PBF to OSM XML) |
 
 ## Compatibility

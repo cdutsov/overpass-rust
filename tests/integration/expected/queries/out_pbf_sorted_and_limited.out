@@ -1,0 +1,14 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490
+block
+node 6777179147 47.0859181 9.5278752 name="Lawena Museum (Elektromuseum)" operator="Verein «Pro Lawena Museum»" tourism="museum" website="https://www.lkw.li/museum.html"
+node 1565426277 47.1078311 9.5265995 fee="no" name="Gasometer Kulturzentrum Triesen" opening_hours="Fr 16:00-20:00; Sa,Su 14:00-18:00" source="www.gasometer.li" tourism="museum"
+node 3685747206 47.1393120 9.5224527 fee="yes" name="Hilti Art Foundation" opening_hours="Tu-Su 10:00-17:00; Th 10:00-20:00" tourism="museum" wikidata="Q27926230" wikimedia_commons="Category:Hilti Art Foundation" wikipedia="de:Hilti Art Foundation"
+node 4231615562 47.1387956 9.5227145 addr:city="Vaduz" addr:country="LI" addr:housenumber="37" addr:postcode="9490" addr:street="Städtle" check_date="2024-06-08" description:en="Primarily exhibits belonging to the Princes of Liechtenstein and other private collectors. .A branch of the Liechtenstein National Museum.(Source. Website)" description:fr="Principalement des expositions appartenant aux princes du Liechtenstein et à d'autres collectionneurs privés. Une filiale du Musée national du Liechtenstein." fee="yes" name="Schatzkammer Liechtenstein" name:de="Schatzkammer Liechtenstein" name:en="Liechtenstein Treaure Chamber" name:fr="Chambre du trésor du Liechtenstein" opening_hours="Mo-Su 10:00-17:00" operator="Liechtensteinishes Landes Museum" payment:cash="yes" payment:credit_cards="yes" payment:debit_cards="yes" phone="+423 239 68 20" tourism="museum" website="https://www.landesmuseum.li" wheelchair="yes" wikidata="Q27926228" wikimedia_commons="Category:Liechtenstein Treasure Chamber" wikipedia="de:Schatzkammer Liechtenstein"
+node 691245686 47.1662278 9.5094822 addr:city="Schaan" addr:country="LI" addr:housenumber="19" addr:postcode="9494" addr:street="Landstrasse" description="Kulturgeschichtliches Museum" email="domus@schaan.li" fee="no" name="domus - Galerie und Museum" name:en="domus - Gallery and Museum" opening_hours="Fr 14:00-20:00; Sa,Su 14:00-18:00" phone="+4232377280" tourism="museum" website="https://www.schaan.li/gemeinde-politik/verwaltung-abteilungen/geschichte-und-kultur"
+node 761534749 47.1184826 9.5428822 addr:city="Triesenberg" addr:country="LI" addr:housenumber="5" addr:postcode="9497" addr:street="Schlossstrasse" name="Walsermuseum" opening_hours="Mo-Fr 08:00-12:00,13:30-18:00; Sa 08:00-12:00" operator="Gemeinde Triesenberg" tourism="museum" wikidata="Q64718187" wikimedia_commons="Category:Walsermuseum Triesenberg" wikipedia="de:Walsermuseum Triesenberg"
+node 1565426277 47.1078311 9.5265995 fee="no" name="Gasometer Kulturzentrum Triesen" opening_hours="Fr 16:00-20:00; Sa,Su 14:00-18:00" source="www.gasometer.li" tourism="museum"

@@ -9,10 +9,13 @@ Three databases are built with the command line program and queried over HTTP:
   queries-history/       the extract with history, after change-1.osc and change-2.osc
   queries-made-up/       made-up.osh, a few elements with all their versions, and what
                          Liechtenstein lacks: the 180th meridian, the poles, missing nodes
+The answers in PBF are recorded as text, one line per element.
 """
 
 import argparse
 import difflib
+import itertools
+import json
 import re
 import subprocess
 import sys
@@ -21,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -33,13 +37,107 @@ def request(url, data=None, method=None, headers={}):
     req = urllib.request.Request(url, data, headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, r.read().decode(), r.headers
+            body = r.read()
+            text = pbf_text(body) if r.headers["Content-Type"] == "application/octet-stream" else body.decode()
+            return r.status, text, r.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(), e.headers
 
 
 def form(**fields):
     return urllib.parse.urlencode(fields)
+
+
+def varints(b):
+    value = shift = 0
+    for byte in b:
+        value |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            yield value
+            value = shift = 0
+
+
+def signed(n):
+    return n >> 1 ^ -(n & 1)
+
+
+def deltas(b):
+    return list(itertools.accumulate(map(signed, varints(b))))
+
+
+def fields(b):
+    """The field numbers and values of a protobuf message."""
+    at = 0
+
+    def varint():
+        nonlocal at
+        start = at
+        while b[at] > 127:
+            at += 1
+        at += 1
+        return next(varints(b[start:at]))
+
+    while at < len(b):
+        key, value = varint(), varint()
+        if key & 7 == 2:
+            value, at = b[at:at + value], at + value
+        yield key >> 3, value
+
+
+def pbf_text(data):
+    """An OSM PBF file as text, read without the code of the server."""
+    lines, at = [], 0
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4], "big")
+        head = dict(fields(data[at + 4:at + 4 + size]))
+        at += 4 + size
+        blob = dict(fields(data[at:at + head[3]]))
+        at += head[3]
+        raw = zlib.decompress(blob[3])
+        assert len(raw) == blob[2]
+        if head[1] == b"OSMHeader":
+            names = {1: "box west, east, north, south", 4: "needs", 16: "program", 17: "source", 32: "time"}
+            for field, value in fields(raw):
+                if field == 1:
+                    value = [signed(v) / 1e9 for _, v in fields(value)]
+                lines.append(f"{names[field]}: {value.decode() if isinstance(value, bytes) else value}")
+        else:
+            lines += ["block", *block_text(raw)]
+    return "\n".join(lines) + "\n"
+
+
+def block_text(raw):
+    (_, table), *groups = fields(raw)
+    strings = [s.decode() for _, s in fields(table)]
+
+    def line(kind, id, *rest, tags=(), meta=()):
+        texts = [f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in tags]
+        if meta:
+            version, seconds, changeset, uid, user = meta
+            when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+            texts.append(f"(version {version}, {when}, changeset {changeset}, user {uid} {json.dumps(strings[user], ensure_ascii=False)})")
+        return " ".join([kind, str(id), *rest, *texts])
+
+    for _, group in groups:
+        for kind, element in fields(group):
+            f = dict(fields(element))
+            if kind == 2:
+                info = dict(fields(f.get(5, b"")))
+                metas = zip(varints(info[1]), *(deltas(info[n]) for n in (2, 3, 4, 5))) if info else itertools.repeat(())
+                keys_vals = varints(f.get(10, b""))
+                for id, lat, lon, meta in zip(deltas(f[1]), deltas(f[8]), deltas(f[9]), metas):
+                    tags = [(strings[k], strings[next(keys_vals)]) for k in iter(lambda: next(keys_vals, 0), 0)]
+                    yield line("node", id, f"{lat / 1e7:.7f}", f"{lon / 1e7:.7f}", tags=tags, meta=meta)
+                continue
+            tags = [(strings[k], strings[v]) for k, v in zip(varints(f.get(2, b"")), varints(f.get(3, b"")))]
+            info = dict(fields(f.get(4, b"")))
+            meta = [info.get(n, 0) for n in range(1, 6)] if info else ()
+            if kind == 3:
+                yield line("way", f[1], *map(str, deltas(f.get(8, b""))), tags=tags, meta=meta)
+            else:
+                members = zip(f.get(10, b""), deltas(f.get(9, b"")), varints(f.get(8, b"")))
+                yield line("relation", f[1], *("nwr"[t] + str(ref) + "@" + json.dumps(strings[role], ensure_ascii=False) for t, ref, role in members), tags=tags, meta=meta)
 
 
 class Server:

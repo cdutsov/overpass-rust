@@ -1,0 +1,9 @@
+HTTP 200
+box west, east, north, south: [9.5214, 9.5215, 47.1387, 47.1385]
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490
+block
+node 1107468612 47.1386132 9.5214334 amenity="pharmacy" check_date:opening_hours="2025-07-25" healthcare="pharmacy" name="Schloss Apotheke" opening_hours="Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30"
