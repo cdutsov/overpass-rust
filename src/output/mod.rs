@@ -503,7 +503,6 @@ pub struct Printer<W: Write> {
     pub jsonp: bool,
     /// Type of the `<action>` around each element, in the block of `compare`.
     pub action: Option<&'static str>,
-    /// The file that takes the elements of `[out:pbf]`.
     pbf: Option<Box<pbf::File>>,
 }
 
@@ -594,16 +593,12 @@ impl<W: Write> Printer<W> {
         }
     }
 
-    /// Limits for the encoding of large PBF answers, which takes longer per
-    /// element than text.
     pub fn set_limits(&mut self, limits: &crate::exec::fetch::Limits) {
         if let Some(f) = &mut self.pbf {
             f.limits = limits.clone();
         }
     }
 
-    /// The first remark of a query with PBF output: a PBF file does not have a
-    /// place for it, so the query fails.
     pub fn failure(&self) -> Option<&str> {
         self.pbf.as_ref()?.failed.as_deref()
     }
@@ -639,8 +634,6 @@ impl<W: Write> Printer<W> {
             OutFormat::Pbf => {
                 if let Some(f) = &mut self.pbf {
                     if f.failed.is_some() {
-                        // The caller tells the client; what is here would
-                        // only make the file look longer.
                         return Ok(());
                     }
                     f.end(&mut self.buf)?;
@@ -696,7 +689,7 @@ impl<W: Write> Printer<W> {
             OutFormat::Xml => Self::xml_item(b, item, fl, geom, meta),
             OutFormat::Json => Self::json_item(b, item, fl, geom, meta),
             OutFormat::Csv(spec) => Self::csv_item(b, spec, item, fl, geom, meta),
-            // `item` and `items` hand them to the file
+            // written by `item` and `items`
             OutFormat::Pbf => {}
         }
     }

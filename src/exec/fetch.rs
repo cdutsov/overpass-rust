@@ -73,7 +73,7 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
-/// Whether `Interrupted` ended the query, also when the printer raised it.
+/// The printer passes it on inside an `io::Error`.
 pub fn is_interrupted(e: &anyhow::Error) -> bool {
     e.is::<Interrupted>() || e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).is_some_and(|e| e.is::<Interrupted>())
 }

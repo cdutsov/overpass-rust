@@ -160,7 +160,6 @@ fn box_geom(b: &Rect, fl: u32) -> GeomOut {
 
 /// Elements prepared and printed at a time.
 const WINDOW: usize = 8192;
-/// The same for PBF: whole blocks, enough of them for the thread pool.
 const PBF_WINDOW: usize = 8 * pbf::BLOCK;
 
 /// Print windows whose meta data is fetched at once (512k elements, about
@@ -214,7 +213,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut window = WINDOW;
         if *self.p.format() == OutFormat::Pbf {
             window = PBF_WINDOW;
-            // Areas and derived elements come last: fail before the others go out.
+            // fail before the other elements go out
             if ((s.nodes.len() + s.ways.len() + s.rels.len()) as u64) < remaining {
                 for (found, what) in [(!s.areas.is_empty(), "areas"), (!s.derived.is_empty(), "derived elements")] {
                     if found {
