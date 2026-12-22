@@ -637,7 +637,7 @@ fn run(seed: u64, nodes: u64, rounds: usize, ops: usize) {
         let db = Db::open(&d.join("bulk")).unwrap();
         import_file(&db, &f, &mut ImportReport::default()).unwrap();
         let db = Db::open(&d.join("applied")).unwrap();
-        update_files(&db, &[f.clone()], None, &mut ImportReport::default()).unwrap();
+        update_files(&db, std::slice::from_ref(&f), None, &mut ImportReport::default()).unwrap();
     }
     let bulk = dump(&d.join("bulk"), "bulk");
     let applied = dump(&d.join("applied"), "applied");

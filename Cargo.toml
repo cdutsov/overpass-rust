@@ -2,7 +2,7 @@
 name = "overpass"
 version = "0.3.7"
 edition = "2024"
-rust-version = "1.86"
+rust-version = "1.95"
 description = "Rust reimplementation of the Overpass API (OpenStreetMap query server)"
 license = "AGPL-3.0-or-later"
 
@@ -35,6 +35,16 @@ ureq = "2"
 [dev-dependencies]
 roxmltree = "0.20"
 serde_json = "1"
+
+[lints.clippy]
+# Taste
+type_complexity = "allow"
+too_many_arguments = "allow"
+result_large_err = "allow"
+manual_is_multiple_of = "allow"
+# Comparisons and branches written as in Overpass API: `!(a < b)` differs from `a >= b` for NaN.
+neg_cmp_op_on_partial_ord = "allow"
+collapsible_if = "allow"
 
 [profile.release]
 debug = 1

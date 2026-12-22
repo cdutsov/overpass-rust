@@ -387,9 +387,9 @@ impl<'s, W: Write> Engine<'s, W> {
     fn users_for<'m>(&self, metas: impl Iterator<Item = &'m Meta>) -> Result<HashMap<u32, String>> {
         let mut out = HashMap::default();
         for m in metas {
-            if !out.contains_key(&m.uid) {
+            if let std::collections::hash_map::Entry::Vacant(e) = out.entry(m.uid) {
                 if let Some(n) = self.f.user_name(m.uid)? {
-                    out.insert(m.uid, n);
+                    e.insert(n);
                 }
             }
         }

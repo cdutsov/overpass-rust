@@ -2152,6 +2152,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::vec_init_then_push)]
     fn rv_rows_rings_across_the_antimeridian() {
         let mut g = Gen(0xabcd_ef01_2345_6789);
         let mut checks = 0;

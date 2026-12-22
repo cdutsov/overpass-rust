@@ -1834,10 +1834,9 @@ fn fused(a: &Stmt, b: &Stmt) -> Option<Stmt> {
         return None;
     }
     let is_tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. });
-    let strong = |f: &Filter| match f {
-        Filter::HasKey(_) | Filter::Eq(..) | Filter::KeyRegex { .. } | Filter::Regex { neg: false, .. } => true,
-        Filter::BBox(_) | Filter::Ids(_) | Filter::Around { .. } | Filter::Poly(_) | Filter::Area { .. } | Filter::Recurse { .. } | Filter::RecurseOp(_) | Filter::Input(_) => true,
-        _ => false,
+    let strong = |f: &Filter| {
+        matches!(f, Filter::HasKey(_) | Filter::Eq(..) | Filter::KeyRegex { .. } | Filter::Regex { neg: false, .. })
+            || matches!(f, Filter::BBox(_) | Filter::Ids(_) | Filter::Around { .. } | Filter::Poly(_) | Filter::Area { .. } | Filter::Recurse { .. } | Filter::RecurseOp(_) | Filter::Input(_))
     };
     if fa.iter().any(|f| matches!(f, Filter::Pivot(_))) || !fa.iter().any(strong) {
         return None;
@@ -3666,7 +3665,7 @@ mod tests {
             assert_eq!(run(&q).1, 0, "{q}");
         }
         // with a global bbox
-        assert_eq!(run(&format!("[bbox:48.848,2.348,48.849,2.349];node[name]->.a;node.a[name~\"^alpha\",i];out;")).1, 1);
+        assert_eq!(run("[bbox:48.848,2.348,48.849,2.349];node[name]->.a;node.a[name~\"^alpha\",i];out;").1, 1);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3806,11 +3805,11 @@ mod tests {
             format!("node{b}->.n;way(bn.n)->.w;(rel(bn.n);rel(bw.w);)->.r;rel(br.r)->.p;(.n;.w;.r;.p;node(w.w););out meta;"),
             format!("(node{b};way{b};rel{b};);(._;>;);out;"),
             format!("(node{b};way{b};rel{b};);(._;>>;);out meta;"),
-            format!("(node(48.82,2.32,48.88,2.38);rel(5002););(._;>>;);out;"),
-            format!("(way(1011);rel(5001););(._;>;);out;"),
+            "(node(48.82,2.32,48.88,2.38);rel(5002););(._;>>;);out;".to_string(),
+            "(way(1011);rel(5001););(._;>;);out;".to_string(),
             format!("rel(5001)->.r;way(1011)->.w;node{b}->.n;(.n;.w;way(r.r);node(w);.r;);out;"),
-            format!("rel(5000)->.r;node(342)->.n;(.n;node(r.r);node(100005););out;"),
-            format!("rel(5002)->.r;rel(5001)->.s;(.s;rel(r.r););out;"),
+            "rel(5000)->.r;node(342)->.n;(.n;node(r.r);node(100005););out;".to_string(),
+            "rel(5002)->.r;rel(5001)->.s;(.s;rel(r.r););out;".to_string(),
             format!("node{b}->.n;way(bn.n)->.w;(.n;.w;node(w.w)[!highway];);out;"),
             format!("node{b}->.n;way(id:1011,2011)->.w;(.n;node(w.w:12,13););out;"),
             // into a named set that is read afterwards
@@ -3857,7 +3856,7 @@ mod tests {
             format!("node[\"name\"~\"^(Beta|Gamma)\"][\"place\"]{bbox};out ids;"),
             format!("way[\"highway\"~\"^(primary|service)$\"]{bbox};out ids;"),
             format!("way[\"name\"~\"^Way 1\"]{bbox};out ids;"),
-            format!("node[\"place\"~\"^(town|village)$\"](around:100,48.85,2.35);out ids;"),
+            "node[\"place\"~\"^(town|village)$\"](around:100,48.85,2.35);out ids;".to_string(),
         ];
         {
             let snap = db.snapshot().unwrap();
@@ -3957,16 +3956,16 @@ mod tests {
             format!("area[name=\"West\"]->.a;nwr(area.a){east};out ids;"),
             format!("area[name=\"West\"]->.a;rel(area.a){east};out ids;"),
             "[out:csv(::type,::id;false)][bbox:48.82,2.35,48.878,2.378];area[name=\"West\"]->.a;way(area.a);out ids;".to_string(),
-            format!("area[name=\"West\"]->.a;way(area.a)[highway](48.83,2.33,48.85,2.36);out ids;"),
-            format!("area[name=\"West\"]->.a;node(area.a)(48.83,2.33,48.85,2.36);out ids;"),
-            format!("area[name=\"West\"]->.a;way(area.a)(poly:\"48.82 2.35 48.878 2.35 48.878 2.378 48.82 2.378\");out ids;"),
-            format!("way(48.82,2.32,48.83,2.33)(48.86,2.37,48.878,2.378);out ids;"),
+            "area[name=\"West\"]->.a;way(area.a)[highway](48.83,2.33,48.85,2.36);out ids;".to_string(),
+            "area[name=\"West\"]->.a;node(area.a)(48.83,2.33,48.85,2.36);out ids;".to_string(),
+            "area[name=\"West\"]->.a;way(area.a)(poly:\"48.82 2.35 48.878 2.35 48.878 2.378 48.82 2.378\");out ids;".to_string(),
+            "way(48.82,2.32,48.83,2.33)(48.86,2.37,48.878,2.378);out ids;".to_string(),
             format!("nwr{east}(48.83,2.30,48.85,2.36);out ids;"),
             format!("way[highway=residential](area:3600000010)->.a;node(area.a){east};out ids;way(area.a){east};out ids;"),
-            format!("node(around:400,48.85,2.36)(48.846,2.354,48.854,2.366);out ids;"),
+            "node(around:400,48.85,2.36)(48.846,2.354,48.854,2.366);out ids;".to_string(),
             // a box of one tile inside the area: the area costs more than
             // NARROW_COST_MAX times the box and stays out
-            format!("area[name=\"West\"]->.a;nwr(area.a)(48.850,2.330,48.851,2.331);out ids;"),
+            "area[name=\"West\"]->.a;nwr(area.a)(48.850,2.330,48.851,2.331);out ids;".to_string(),
         ];
         let (mut narrowed, mut clauses) = (Vec::new(), Vec::new());
         let full = |q: &str| if q.starts_with('[') { q.to_string() } else { format!("{c}{q}") };
@@ -5263,7 +5262,7 @@ mod tests {
         };
         fn chain(rng: &mut Rng, lits: &dyn Fn(&mut Rng, bool) -> String, depth: usize) -> String {
             let lat = rng.below(2) == 0;
-            let op = *["<", "<=", ">", ">="].iter().nth(rng.below(4) as usize).unwrap();
+            let op = *["<", "<=", ">", ">="].get(rng.below(4) as usize).unwrap();
             let n = 1 + rng.below(14) as usize;
             let mode = rng.below(4); // 0 ascending, 1 descending, 2 random, 3 sorted for the op
             let mut ts: Vec<String> = (0..n).map(|_| lits(rng, lat)).collect();
@@ -5293,7 +5292,7 @@ mod tests {
                     1 => format!("{}=={}", if lat { "lat()" } else { "lon()" }, ts[k]),
                     2 => format!("{}{op}{}", ts[k], if lat { "lat()" } else { "lon()" }),
                     3 => format!("{}{}{}", if lat { "lat()" } else { "lon()" }, ["<", "<=", ">", ">="][rng.below(4) as usize], ts[k]),
-                    4 => format!("lat()<lon()"),
+                    4 => "lat()<lon()".to_string(),
                     5 => format!("{}!={}", if lat { "lat()" } else { "lon()" }, ts[k]),
                     _ => format!("{}{op}{}", if lat { "lat()" } else { "lon()" }, ts[k]),
                 };
@@ -5533,7 +5532,7 @@ mod rv_tests {
                         0 | 1 => EGeom::Point(p),
                         2 => EGeom::Line(vec![Some(p), Some(Pt::from_ll((p.lat() + (rng.f() - 0.5) * 0.01).clamp(-90.0, 90.0), wrap(p.lon() + (rng.f() - 0.5) * 0.01)))]),
                         3 => EGeom::Line(vec![Some(p), Some(rp(&mut rng)), Some(rp(&mut rng))]),
-                        4 => EGeom::Line(vec![Some(p), Some(Pt::from_ll(p.lat(), wrap(p.lon() + 0.02 * (rng.f() - 0.5) + if pi >= 6 && pi <= 8 { 180.0 } else { 0.0 })))]),
+                        4 => EGeom::Line(vec![Some(p), Some(Pt::from_ll(p.lat(), wrap(p.lon() + 0.02 * (rng.f() - 0.5) + if (6..=8).contains(&pi) { 180.0 } else { 0.0 })))]),
                         _ => EGeom::Multi { points: vec![rp(&mut rng)], lines: vec![vec![Some(p), Some(rp(&mut rng))], vec![Some(rp(&mut rng)), None]] },
                     };
                     batch.push(g);

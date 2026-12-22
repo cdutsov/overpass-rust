@@ -336,6 +336,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)]
     fn g14_cases() {
         for (v, o) in [
             (8.0 / 9.0, "0.88888888888889"),

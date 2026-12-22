@@ -324,7 +324,7 @@ fn translate_with(re: &str, ci: bool, words: bool) -> Option<(String, bool)> {
         let c = chars[i];
         match c {
             '\\' => {
-                let Some(&n) = chars.get(i + 1) else { return None };
+                let &n = chars.get(i + 1)?;
                 match n {
                     'w' | 'W' => put_class(&mut out, &class(format!("[_{}]", posix_class("alnum", ci)?), n == 'W')?, words)?,
                     's' | 'S' => put_class(&mut out, &class(format!("[{}]", posix_class("space", ci)?), n == 'S')?, words)?,

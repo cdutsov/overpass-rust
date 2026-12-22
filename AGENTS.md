@@ -8,6 +8,7 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 ```sh
 cargo build --release --locked
 cargo test --release --locked                       # "unit tests" in CI, with Rust 1.99.1
+cargo clippy --locked --all-targets -- -D warnings  # "lint" in CI
 cargo test --release --locked --lib <name>          # one test
 cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow test
 ```
@@ -15,7 +16,7 @@ cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow
 - Test with `--release`. Some queries carry short timeouts that a debug build can exceed.
 - Do not run `cargo fmt`: the code is not formatted with rustfmt, and it would rewrite nearly every file.
   Match the code around your change.
-- `Cargo.toml` gives the oldest supported Rust version (`rust-version`).
+- `Cargo.toml` gives the oldest supported Rust version (`rust-version`) and the clippy lints that are off.
 
 To try a change by hand, use the extract in the repository:
 

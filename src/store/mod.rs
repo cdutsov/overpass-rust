@@ -1282,7 +1282,7 @@ impl<'e> Snapshot<'e> {
             let entries = db.range(&self.txn, &(Bound::Included(&seek[..]), Bound::Unbounded))?;
             for item in entries {
                 let (k, v) = item?;
-                if !k.starts_with(&within) {
+                if !k.starts_with(within) {
                     return Ok(Scan::Next);
                 }
                 // Entry keys are `key 0 value 0 cell(5)`; values hold no NUL.

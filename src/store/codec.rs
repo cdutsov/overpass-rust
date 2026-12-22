@@ -1683,9 +1683,9 @@ fn write_states<'a, T: AtticBody>(b: &mut Writer, states: &'a [AtticState<T>], t
         let same_meta = i > 0 && s.meta == meta;
         let at_start = !same_meta && crate::model::unix_of(s.from) == Some(s.meta.timestamp);
         let same_tags = matches!((&s.elem, prev), (Some(e), Some(p)) if e.body_tags() == p.body_tags());
-        let mut flags = s.shape_ended as u64 * A_SHAPE_ENDED | same_meta as u64 * A_SAME_META | at_start as u64 * A_TIME_AT_START;
+        let mut flags = (s.shape_ended as u64 * A_SHAPE_ENDED) | (same_meta as u64 * A_SAME_META) | (at_start as u64 * A_TIME_AT_START);
         if s.elem.is_some() {
-            flags |= A_ELEM | same_tags as u64 * A_SAME_TAGS;
+            flags |= A_ELEM | (same_tags as u64 * A_SAME_TAGS);
         }
         b.varint(flags);
         b.zigzag(s.from.wrapping_sub(end) as i64);

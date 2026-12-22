@@ -189,8 +189,7 @@ pub fn hull(g: &DGeom) -> DGeom {
         if i == segs.len() || !(segs[i].edge.dot(&sv) >= 1e-8) {
             continue;
         }
-        let new_at;
-        if vis(&segs, 0) {
+        let new_at = if vis(&segs, 0) {
             let mut j = segs.len() - 1;
             while j != 0 && vis(&segs, j) {
                 j -= 1;
@@ -208,7 +207,7 @@ pub fn hull(g: &DGeom) -> DGeom {
                 segs.drain(1..k);
                 segs[0] = HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) };
             }
-            new_at = 0;
+            0
         } else {
             let mut t = i;
             while t < segs.len() && vis(&segs, t) {
@@ -227,8 +226,8 @@ pub fn hull(g: &DGeom) -> DGeom {
                 segs.drain(f + 1..t);
                 segs[f] = HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) };
             }
-            new_at = f;
-        }
+            f
+        };
         let prev = if new_at == 0 { segs.len() - 1 } else { new_at - 1 };
         let pv = segs[prev].v;
         segs[new_at].edge = norm_cross(&pv, &sv);

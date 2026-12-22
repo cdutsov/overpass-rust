@@ -1448,7 +1448,7 @@ impl<'s> Fetch<'s> {
         }
         let boxed = |b: &Rect| b.y0 <= span.y1 && span.y0 <= b.y1 && b.x0 <= span.x1 && span.x0 <= b.x1;
         let chunks = self.snap.chunks_in_ranges(Kind::Way, &ranges)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| codec::decode_ways_using(v, Pick::Cells(&ranges), &boxed, |nds| nds.iter().any(|n| ids.contains(n))))?;
+        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| codec::decode_ways_using(v, Pick::Cells(&ranges), boxed, |nds| nds.iter().any(|n| ids.contains(n))))?;
         sort_by_id(&mut out);
         out.dedup_by_key(|w| w.id);
         Ok(out)

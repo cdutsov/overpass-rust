@@ -75,6 +75,7 @@ impl std::fmt::Display for Abort {
 }
 impl std::error::Error for Abort {}
 
+#[derive(Default)]
 pub struct RunOptions {
     /// Maximum timeout a query may request.
     pub max_timeout: Option<u32>,
@@ -86,11 +87,6 @@ pub struct RunOptions {
     pub cli: bool,
 }
 
-impl Default for RunOptions {
-    fn default() -> Self {
-        RunOptions { max_timeout: None, max_maxsize: None, cancel: None, cli: false }
-    }
-}
 
 pub struct Engine<'s, W: Write> {
     pub f: Fetch<'s>,
