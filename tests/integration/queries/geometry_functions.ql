@@ -1,0 +1,1 @@
+[out:json];way(28712183);make s ::geom=center(gcat(geom()));out geom;way(28712183);make s ::geom=hull(gcat(geom()));out geom;way(id:6065796,28712183);make s ::geom=trace(gcat(geom()));out geom;make s ::geom=lstr(pt(47.1,9.5),pt(47.2,9.6));out geom;make s ::geom=poly(lstr(pt(47.1,9.5),pt(47.2,9.5),pt(47.2,9.6)));out geom;

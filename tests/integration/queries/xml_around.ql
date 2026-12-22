@@ -1,0 +1,1 @@
+<osm-script output="csv" output-config="::type,::id,name;false"><query type="node"><has-kv k="amenity"/><around lat="47.1410" lon="9.5210" radius="60"/></query><print/><query type="way" into="k"><has-kv k="name" v="Adler-Kreisel"/></query><query type="node"><around from="k" radius="60"/><has-kv k="amenity" v="restaurant"/></query><print/></osm-script>

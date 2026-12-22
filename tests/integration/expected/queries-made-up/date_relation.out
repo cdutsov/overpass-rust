@@ -1,0 +1,37 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+  <relation id="1">
+    <bounds minlat="50.1000000" minlon="7.1000000" maxlat="50.6000000" maxlon="7.6000000"/>
+    <member type="way" ref="2" role="outer">
+      <nd lat="50.4000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.4000000"/>
+    </member>
+    <member type="node" ref="1" role="label" lat="50.1000000" lon="7.1000000"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+  <node id="1" lat="50.1000000" lon="7.1000000"/>
+  <node id="11" lat="50.4000000" lon="7.4000000"/>
+  <node id="12" lat="50.4000000" lon="7.6000000"/>
+  <node id="13" lat="50.6000000" lon="7.6000000"/>
+  <node id="14" lat="50.6000000" lon="7.4000000"/>
+  <way id="2">
+    <nd ref="11"/>
+    <nd ref="12"/>
+    <nd ref="13"/>
+    <nd ref="14"/>
+    <nd ref="11"/>
+  </way>
+  <relation id="1">
+    <member type="way" ref="2" role="outer"/>
+    <member type="node" ref="1" role="label"/>
+  </relation>
+
+</osm>

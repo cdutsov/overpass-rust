@@ -1,0 +1,1 @@
+[out:json];(node(1107468612);way(6065796);rel(5217100););convert e ::id=id(),type=type(),version=version(),changed=timestamp(),tags=count_tags(),members=count_members(),closed=is_closed(),length=length(),lat=lat(),lon=lon();out;

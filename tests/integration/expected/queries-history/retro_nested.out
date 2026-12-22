@@ -1,0 +1,23 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-03-02T00:00:00Z"/>
+
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="5" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Vanini Bar"/>
+  </node>
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="4" timestamp="2024-09-18T19:17:09Z" changeset="0" uid="0" user="">
+    <tag k="amenity" v="cafe"/>
+    <tag k="diet:vegetarian" v="yes"/>
+    <tag k="name" v="Vanini"/>
+    <tag k="name:de" v="Vanini"/>
+    <tag k="opening_hours" v="Mo-Fr 08:00-23:00"/>
+  </node>
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="6" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two">
+    <tag k="amenity" v="bar"/>
+    <tag k="name" v="Vanini Bar"/>
+  </node>
+
+</osm>

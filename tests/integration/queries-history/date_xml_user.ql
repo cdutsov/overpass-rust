@@ -1,0 +1,1 @@
+<osm-script output="csv" output-config="::type,::id,name;false"><query type="node"><user name="Mapper One"/></query><print/><query type="node"><user uid="900002"/></query><print/><query type="node"><user name="Mapper One" criterion="touched"/></query><print/></osm-script>

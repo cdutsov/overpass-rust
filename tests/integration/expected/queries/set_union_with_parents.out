@@ -1,0 +1,30 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <node id="49939552"/>
+  <way id="6065796"/>
+  <relation id="3989557"/>
+  <relation id="3999447"/>
+  <relation id="8133601"/>
+  <relation id="8134206"/>
+  <relation id="8134581"/>
+  <relation id="8138027"/>
+  <relation id="8141251"/>
+  <relation id="8156059"/>
+  <relation id="8157529"/>
+  <relation id="8863268"/>
+  <relation id="8910678"/>
+  <relation id="8910679"/>
+  <relation id="9027505"/>
+  <relation id="9142317"/>
+  <relation id="9345552"/>
+  <relation id="11326969"/>
+  <relation id="12316353"/>
+  <relation id="12323357"/>
+  <relation id="14132206"/>
+  <relation id="17142790"/>
+
+</osm>

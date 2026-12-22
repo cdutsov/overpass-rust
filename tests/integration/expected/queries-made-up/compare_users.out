@@ -1,0 +1,26 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+<action type="show_initial">
+  <node id="1" lat="50.1000000" lon="7.1000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <tag k="name" v="Old Bakery"/>
+    <tag k="shop" v="bakery"/>
+  </node>
+</action>
+<action type="show_initial">
+  <node id="2" lat="50.2000000" lon="7.2000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</action>
+<action type="show_final">
+  <node id="1" lat="50.1000000" lon="7.1000000" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <tag k="name" v="New Bookshop"/>
+    <tag k="shop" v="books"/>
+  </node>
+</action>
+<action type="show_final">
+  <node id="2" lat="50.7000000" lon="7.7000000" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben"/>
+</action>
+
+</osm>

@@ -1,0 +1,110 @@
+# AGENTS.md
+
+Instructions for coding agents working on overpass-rust, a Rust reimplementation of the Overpass API.
+`README.md` covers what it does and how to run it.
+
+## Build and test
+
+```sh
+cargo build --release --locked
+cargo test --release --locked                       # CI runs this, with Rust 1.99.1
+cargo test --release --locked --lib <name>          # one test
+cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow test
+```
+
+- Test with `--release`. Some queries carry short timeouts that a debug build can exceed.
+- Do not run `cargo fmt`: the code is not formatted with rustfmt, and it would rewrite nearly every file.
+  Match the code around your change.
+- `Cargo.toml` gives the oldest supported Rust version (`rust-version`).
+
+To try a change by hand, use the extract in the repository:
+
+```sh
+B=target/release/overpass
+$B --db data/monaco import compat/data/monaco.osm.gz
+$B --db data/monaco make-areas
+$B --db data/monaco query -q '[out:json];node[amenity=cafe](43.7,7.4,43.8,7.5);out;'
+$B --db data/monaco serve --listen 127.0.0.1:8080
+```
+
+`data/` is in `.gitignore`. Do not send test traffic to public Overpass servers.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/bin/overpass.rs` | command line |
+| `src/ql/` | Overpass QL lexer and parser, XML query language |
+| `src/exec/` | query engine: planner (`query.rs`), reading elements (`fetch.rs`), filters, recursion, areas, evaluators, history |
+| `src/store/` | LMDB tables (`mod.rs`) and chunk encoding (`codec.rs`) |
+| `src/bulk.rs`, `src/bulk_history.rs`, `src/sorter.rs` | bulk import |
+| `src/update/`, `src/replicate.rs` | file readers, applying diffs, building areas, replication |
+| `src/output/` | XML, JSON and CSV |
+| `src/server.rs`, `src/spool.rs` | HTTP server, answers waiting for slow clients |
+| `src/geo.rs`, `src/model.rs` | coordinates and cells, element types |
+| `docs/spec/` | behaviour of Overpass API 0.7.62, extracted from its source |
+| `tests/` | integration tests: updates and replication, limits, slow clients, box edges, random diffs |
+| `examples/` | tools: `dbdump` (compare two databases), `loadgen` (HTTP load), `pbf2osm` (PBF to OSM XML) |
+
+## Compatibility
+
+- Clients expect the answers of Overpass API 0.7.62: the same elements, order, number formatting and error
+  messages. Read the matching file in `docs/spec/` before changing query behaviour or output, and update it when
+  it is wrong or incomplete.
+- Code that looks odd may reproduce a detail of Overpass API. Check the spec and the comments before you
+  simplify it.
+- Some differences are on purpose, for example current geometry for ways whose nodes changed (`README.md`,
+  "Compatibility"). Name any new difference in the pull request.
+- Keep the OpenStreetMap copyright and ODbL notice in the answers.
+
+## Rules for the code
+
+- Parallel work inside a query goes through `par_run`, `par_map` or `par_parts` in `src/exec/mod.rs`, never
+  through rayon directly. They let a light query run beside a heavy one.
+- Long loops in the query engine call `Engine::check`, so that a timeout or a disconnected client stops the
+  query. Code that collects much data also calls `Engine::check_memory`.
+- A change to the stored encoding makes existing databases unreadable, and importing the planet again takes
+  long. Avoid it where you can. Otherwise change the format version in `src/store/mod.rs` and say so in the
+  pull request.
+- `src/geo.rs`, `src/exec/query.rs`, `src/exec/areageom.rs` and `src/exec/eval/rhr.rs` contain code translated
+  from Overpass API. Keep their licence headers. List any further translated code in `NOTICE`.
+- Keep changes small and simple. Add a dependency only when it is needed, and commit `Cargo.lock` with it.
+
+## Tests
+
+- Every fix and feature needs a test that fails without the change. Unit tests are in the source files,
+  tests that need a database or a server in `tests/`.
+- For a faster path, also test that it gives the same answers as the path it replaces.
+- `tests/integration/` holds queries and their recorded answers: on an extract of Liechtenstein, on the same
+  extract with history after two small diffs, and on a few made-up elements (180th meridian, poles, missing
+  nodes, deleted versions). CI compares them in the job "integration tests":
+
+  ```sh
+  mkdir -p data
+  curl -fL -o data/liechtenstein-260101.osm.pbf https://download.geofabrik.de/europe/liechtenstein/liechtenstein-260101.osm.pbf
+  tests/integration/run.py data/liechtenstein-260101.osm.pbf            # compare
+  tests/integration/run.py data/liechtenstein-260101.osm.pbf --record   # write the answers of your build
+  ```
+
+  Add a query for a new feature, one behaviour per file. Record again only when an answer changes on purpose,
+  read the difference in `expected/` and explain it in the pull request.
+- Mark randomized or slow tests `#[ignore]` and limit their time and input size.
+- Write your own test queries and data. Do not copy queries from server logs: they can hold private details.
+
+## Measuring speed
+
+- Compare release builds of the base and the branch on the same database. Warm both up, alternate them for at
+  least 3 rounds and compare medians. Repeat with 7 to 9 rounds for anything that looks slower.
+- Compare the answers too. They must be the same apart from the generator and timestamps.
+- Report wall time and CPU time. A server runs many queries at once, so spreading the same work over more
+  threads is not a gain by itself.
+- Give the data, the hardware and the queries with every figure.
+
+## Changelog, commits and pull requests
+
+- Describe changes that users notice under `## Unreleased` in `CHANGELOG.md`. Start with what the user sees and
+  explain technical terms. The version number changes at release.
+- The commit subject says what changed. One topic per commit and per pull request.
+- The pull request says what changed, why, and how you tested it. Report failed or skipped tests.
+- Write plainly and briefly in docs, comments and messages.
+- Never commit keys, passwords, server names or personal data.

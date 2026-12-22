@@ -1,0 +1,105 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z" areas="2026-01-01T21:21:30Z"/>
+
+  <area id="3601155955">
+    <tag k="ISO3166-1" v="LI"/>
+    <tag k="ISO3166-1:alpha2" v="LI"/>
+    <tag k="ISO3166-1:alpha3" v="LIE"/>
+    <tag k="ISO3166-1:numeric" v="438"/>
+    <tag k="admin_level" v="2"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="default_language" v="de"/>
+    <tag k="flag" v="https://upload.wikimedia.org/wikipedia/commons/4/47/Flag_of_Liechtenstein.svg"/>
+    <tag k="int_name" v="Liechtenstein"/>
+    <tag k="land_area" v="administrative"/>
+    <tag k="name" v="Liechtenstein"/>
+    <tag k="name:ar" v="ليختنشتاين"/>
+    <tag k="name:arc" v="ܠܝܟܛܢܫܛܝܢ"/>
+    <tag k="name:be" v="Лiхтэнштэйн"/>
+    <tag k="name:bs" v="Lihtenštajn"/>
+    <tag k="name:ca" v="Liechtenstein"/>
+    <tag k="name:ckb" v="لیختنشتاین"/>
+    <tag k="name:cs" v="Lichtenštejnsko"/>
+    <tag k="name:de" v="Liechtenstein"/>
+    <tag k="name:el" v="Λίχτενσταϊν"/>
+    <tag k="name:en" v="Liechtenstein"/>
+    <tag k="name:eo" v="Liĥtenŝtejno"/>
+    <tag k="name:es" v="Liechtenstein"/>
+    <tag k="name:fa" v="لیختن‌اشتاین"/>
+    <tag k="name:fi" v="Liechtenstein"/>
+    <tag k="name:fo" v="Liktinstein"/>
+    <tag k="name:fr" v="Liechtenstein"/>
+    <tag k="name:fy" v="Lychtenstein"/>
+    <tag k="name:gn" v="Liechytenteĩ"/>
+    <tag k="name:grc" v="Λευχεντία"/>
+    <tag k="name:hr" v="Lihtenštajn"/>
+    <tag k="name:ia" v="Liechtenstein"/>
+    <tag k="name:io" v="Liechtenstein"/>
+    <tag k="name:is" v="Liechtenstein"/>
+    <tag k="name:it" v="Liechtenstein"/>
+    <tag k="name:ja" v="リヒテンシュタイン"/>
+    <tag k="name:jbo" v="lixtenctain"/>
+    <tag k="name:ku" v="Lînxiniştayn"/>
+    <tag k="name:la" v="Lichtenstenum"/>
+    <tag k="name:lt" v="Lichtenšteinas"/>
+    <tag k="name:lv" v="Lihtenšteina"/>
+    <tag k="name:mi" v="Rīkeneteina"/>
+    <tag k="name:mk" v="Лихтенштајн"/>
+    <tag k="name:nds" v="Liechtensteen"/>
+    <tag k="name:nl" v="Liechtenstein"/>
+    <tag k="name:pa" v="ਲੀਖਟਨਸ਼ਟਾਈਨ"/>
+    <tag k="name:pl" v="Liechtenstein"/>
+    <tag k="name:pt" v="Listenstaine"/>
+    <tag k="name:ru" v="Лихтенштейн"/>
+    <tag k="name:se" v="Liechtenstein"/>
+    <tag k="name:sk" v="Lichtenštajnsko"/>
+    <tag k="name:sl" v="Lihtenštajn"/>
+    <tag k="name:smn" v="Liechtenstein"/>
+    <tag k="name:sms" v="Liechtensteiʹnn"/>
+    <tag k="name:sr" v="Лихтенштајн"/>
+    <tag k="name:sr-Latn" v="Lihtenštajn"/>
+    <tag k="name:syc" v="ܠܝܟܛܢܫܛܝܢ"/>
+    <tag k="name:szl" v="Liechtenstein"/>
+    <tag k="name:ta" v="லீக்கின்ஸ்டைன்"/>
+    <tag k="name:th" v="ประเทศลีชเทินชไตน์"/>
+    <tag k="name:tok" v="ma Lisensan"/>
+    <tag k="name:tzl" v="Lic'htenschtain"/>
+    <tag k="name:uk" v="Ліхтенштейн"/>
+    <tag k="name:ur" v="لخٹنشٹائن"/>
+    <tag k="name:vo" v="Ligtänstän"/>
+    <tag k="name:zh" v="列支敦士登 / 列支敦斯登"/>
+    <tag k="name:zh-Hans" v="列支敦士登"/>
+    <tag k="name:zh-Hant" v="列支敦斯登"/>
+    <tag k="official_name" v="Fürstentum Liechtenstein"/>
+    <tag k="official_name:ca" v="Principat de Liechtenstein"/>
+    <tag k="official_name:cs" v="Lichtenštejnské knížectví"/>
+    <tag k="official_name:de" v="Fürstentum Liechtenstein"/>
+    <tag k="official_name:en" v="Principality of Liechtenstein"/>
+    <tag k="official_name:eo" v="Princlando Liĥtenŝtejno"/>
+    <tag k="official_name:es" v="Principado de Liechtenstein"/>
+    <tag k="official_name:fi" v="Liechtensteinin ruhtinaskunta"/>
+    <tag k="official_name:fr" v="Principauté du Liechtenstein"/>
+    <tag k="official_name:gn" v="Liechytenteĩ Mburuvichavete ra'y rekuái"/>
+    <tag k="official_name:grc" v="Πριγκιπᾶτον τῆς Λευχεντίας"/>
+    <tag k="official_name:is" v="Furstadæmið Liechtenstein"/>
+    <tag k="official_name:la" v="Principatus Lichtensteni"/>
+    <tag k="official_name:mk" v="Кнежевство Лихтенштајн"/>
+    <tag k="official_name:pl" v="Księstwo Liechtensteinu"/>
+    <tag k="official_name:pt" v="Principado de Liechtenstein"/>
+    <tag k="official_name:ru" v="Княжество Лихтенштейн"/>
+    <tag k="official_name:sk" v="Lichtenštajnské kniežatstvo"/>
+    <tag k="official_name:th" v="ราชรัฐลีชเทินชไตน์"/>
+    <tag k="ref:nuts" v="LI0;LI00;LI000"/>
+    <tag k="ref:nuts:1" v="LI0"/>
+    <tag k="ref:nuts:2" v="LI00"/>
+    <tag k="ref:nuts:3" v="LI000"/>
+    <tag k="timezone" v="Europe/Vaduz"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q347"/>
+    <tag k="wikipedia" v="de:Liechtenstein"/>
+  </area>
+
+</osm>

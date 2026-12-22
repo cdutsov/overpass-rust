@@ -1,0 +1,12 @@
+HTTP 200
+node	5060454063	TopPharm Engel Apotheke & Drogerie - Balzers
+node	9798311257	Apotheke am Sonnenplatz
+node	1107468612	Schloss Apotheke
+node	1033439543	TopPharm Apotheke
+node	995356599	Apotheke am Postplatz
+node	4759711536	Apotheke am St.-Martins-Ring
+relation	1929850	Bus 13: Schaanwald → Trübbach
+relation	8132202	Bus 21: Malbun → Triesenberg → Vaduz
+relation	8132296	Bus 21: Vaduz → Triesenberg → Malbun
+relation	8133542	Bus 36E: Feldkirch → Vaduz
+relation	8133601	Bus 36E: Vaduz → Feldkirch

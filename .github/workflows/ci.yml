@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Licence headers of the files translated from Overpass API
+        run: |
+          for f in src/geo.rs src/exec/query.rs src/exec/areageom.rs src/exec/eval/rhr.rs; do
+            grep -q 'Roland Olbricht' "$f" || { echo "$f has lost its licence header (see NOTICE)"; exit 1; }
+          done
+      - name: Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: cargo build --release --locked
+      - name: Test
+        run: cargo test --release --locked
+
+  # The answers to the queries in tests/integration must stay as recorded.
+  integration-tests:
+    name: integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      EXTRACT: liechtenstein-260101.osm.pbf
+      EXTRACT_SHA256: 38c281920dcf599754a1e58f399b88c35d18b40dff932bd4dd926aa1a79cda76
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data
+          key: ${{ env.EXTRACT }}
+      - name: Extract of Liechtenstein
+        run: |
+          mkdir -p data
+          [ -f "data/$EXTRACT" ] || curl -fsSL --retry 5 --retry-all-errors -o "data/$EXTRACT" "https://download.geofabrik.de/europe/liechtenstein/$EXTRACT"
+          echo "$EXTRACT_SHA256  data/$EXTRACT" | sha256sum -c
+      - name: Build
+        run: cargo build --release --locked
+      - name: Queries
+        run: tests/integration/run.py "data/$EXTRACT"

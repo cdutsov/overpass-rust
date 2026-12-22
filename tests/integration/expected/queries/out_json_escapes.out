@@ -1,0 +1,39 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 1372827089,
+  "lat": 47.0504459,
+  "lon": 9.5640823,
+  "tags": {
+    "boundary": "marker",
+    "description": "Auf dem höchsten Punkt des \"Falknis\"",
+    "format": "squared_stone",
+    "historic": "boundary_stone",
+    "marker": "stone",
+    "material": "stone",
+    "name": "51",
+    "ref": "51"
+  }
+},
+{
+  "type": "node",
+  "id": 7777378929,
+  "lat": 47.1066623,
+  "lon": 9.5252711,
+  "tags": {
+    "amenity": "atm",
+    "description": "ATM is not longer at this location\nnew location: Landstrasse 251, 9495 Triesen (150m north)"
+  }
+}
+
+  ]
+}

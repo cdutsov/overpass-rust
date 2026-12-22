@@ -1,0 +1,25 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z" areas="2024-01-01T00:00:00Z"/>
+
+  <node id="4"/>
+  <node id="11"/>
+  <node id="12"/>
+  <node id="13"/>
+  <node id="14"/>
+  <way id="2">
+    <nd ref="11"/>
+    <nd ref="12"/>
+    <nd ref="13"/>
+    <nd ref="14"/>
+    <nd ref="11"/>
+  </way>
+  <area id="3600000001">
+    <tag k="landuse" v="meadow"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </area>
+
+</osm>

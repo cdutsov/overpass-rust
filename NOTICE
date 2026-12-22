@@ -27,6 +27,15 @@ Modified from Overpass API 0.7.62 from 30 October 2026 on:
 - docs/spec/ describes behaviour extracted from the C++ sources, and the rest
   of the program follows those specs.
 
+Test data
+---------
+
+compat/data/monaco.osm.gz is an extract of OpenStreetMap data for Monaco, used
+by the tests. The recorded answers in tests/integration/expected come from an
+extract of Liechtenstein by Geofabrik. Both: © OpenStreetMap contributors,
+available under the Open Database License:
+https://www.openstreetmap.org/copyright
+
 Logo
 ----
 

@@ -1,0 +1,65 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <way id="28712183">
+    <center lat="47.1407095" lon="9.5218945"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housenumber" v="6"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Städtle"/>
+    <tag k="amenity" v="townhall"/>
+    <tag k="building" v="public"/>
+    <tag k="building:colour" v="lightyellow"/>
+    <tag k="building:levels" v="4"/>
+    <tag k="image" v="https://photos.app.goo.gl/fBRMG3AZtZCPQyS86"/>
+    <tag k="name" v="Rathaus Vaduz"/>
+    <tag k="opening_hours" v="Mo-Fr 08:30-11:30,14:00-17:00"/>
+    <tag k="roof:levels" v="0"/>
+    <tag k="roof:shape" v="gabled"/>
+    <tag k="wheelchair" v="yes"/>
+    <tag k="wikidata" v="Q1795304"/>
+    <tag k="wikimedia_commons" v="Category:Rathaus, Vaduz"/>
+    <tag k="wikipedia" v="de:Rathaus (Vaduz)"/>
+  </way>
+  <way id="28712183"/>
+  <way id="28712183" version="17" timestamp="2025-12-01T11:25:36Z" changeset="0" uid="0" user="">
+    <bounds minlat="47.1405751" minlon="9.5217126" maxlat="47.1408438" maxlon="9.5220764"/>
+    <nd ref="315636973" lat="47.1406526" lon="9.5217126"/>
+    <nd ref="315636974" lat="47.1405751" lon="9.5218435"/>
+    <nd ref="3015986426" lat="47.1406033" lon="9.5218795"/>
+    <nd ref="9723046556" lat="47.1406168" lon="9.5218968"/>
+    <nd ref="2504965186" lat="47.1407265" lon="9.5220371"/>
+    <nd ref="315636975" lat="47.1407572" lon="9.5220764"/>
+    <nd ref="9723046557" lat="47.1407957" lon="9.5220114"/>
+    <nd ref="315636976" lat="47.1408341" lon="9.5219463"/>
+    <nd ref="9718035608" lat="47.1408155" lon="9.5219225"/>
+    <nd ref="9718035609" lat="47.1408438" lon="9.5218747"/>
+    <nd ref="9723046558" lat="47.1408249" lon="9.5218506"/>
+    <nd ref="9718035610" lat="47.1408061" lon="9.5218264"/>
+    <nd ref="9718035607" lat="47.1407783" lon="9.5218734"/>
+    <nd ref="315636973" lat="47.1406526" lon="9.5217126"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housenumber" v="6"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Städtle"/>
+    <tag k="amenity" v="townhall"/>
+    <tag k="building" v="public"/>
+    <tag k="building:colour" v="lightyellow"/>
+    <tag k="building:levels" v="4"/>
+    <tag k="image" v="https://photos.app.goo.gl/fBRMG3AZtZCPQyS86"/>
+    <tag k="name" v="Rathaus Vaduz"/>
+    <tag k="opening_hours" v="Mo-Fr 08:30-11:30,14:00-17:00"/>
+    <tag k="roof:levels" v="0"/>
+    <tag k="roof:shape" v="gabled"/>
+    <tag k="wheelchair" v="yes"/>
+    <tag k="wikidata" v="Q1795304"/>
+    <tag k="wikimedia_commons" v="Category:Rathaus, Vaduz"/>
+    <tag k="wikipedia" v="de:Rathaus (Vaduz)"/>
+  </way>
+
+</osm>

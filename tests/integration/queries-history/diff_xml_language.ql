@@ -1,0 +1,1 @@
+<osm-script from="2026-02-15T00:00:00Z" date="2026-03-15T00:00:00Z" augmented="deletions"><query type="node"><has-kv k="amenity" v="cafe"/><around lat="47.1413" lon="9.5210" radius="120"/></query><print mode="meta"/></osm-script>

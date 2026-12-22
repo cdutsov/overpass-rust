@@ -1,0 +1,1 @@
+<osm-script><id-query type="way" ref="6065796"/><print geometry="full"/><print geometry="bounds" mode="ids_only"/><print geometry="center" mode="tags"/><print geometry="full" s="47.1410" w="9.5210" n="47.1411" e="9.5211" mode="skeleton"/><print mode="meta" limit="1"/></osm-script>

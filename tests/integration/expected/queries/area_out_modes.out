@@ -1,0 +1,58 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z" areas="2026-01-01T21:21:30Z"/>
+
+  <area id="3601155954"/>
+  <area id="3601155954">
+    <tag k="ISO3166-2" v="LI-05"/>
+    <tag k="admin_level" v="8"/>
+    <tag k="bfs:BEZIRKSNR" v="0"/>
+    <tag k="bfs:GEMFLAECHE" v="536"/>
+    <tag k="bfs:GEMNAME" v="Planken (LI)"/>
+    <tag k="bfs:KANTONSNR" v="0"/>
+    <tag k="bfs:OBJECTID" v="249888;249886;249942;249901;249907"/>
+    <tag k="bfs:OBJECTORIG" v="BFS"/>
+    <tag k="bfs:OBJECTVAL" v="7006"/>
+    <tag k="bfs:SEENR" v="0"/>
+    <tag k="bfs:YEAROFCHAN" v="1997"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="is_in:country" v="Liechtenstein"/>
+    <tag k="name" v="Planken"/>
+    <tag k="source" v="GG25 swisstopo 2010"/>
+    <tag k="source:url" v="http://wiki.openstreetmap.org/wiki/DE:Grenzen_der_Schweiz"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q49660"/>
+    <tag k="wikipedia" v="de:Planken"/>
+  </area>
+  <area id="3601155954">
+    <tag k="ISO3166-2" v="LI-05"/>
+    <tag k="admin_level" v="8"/>
+    <tag k="bfs:BEZIRKSNR" v="0"/>
+    <tag k="bfs:GEMFLAECHE" v="536"/>
+    <tag k="bfs:GEMNAME" v="Planken (LI)"/>
+    <tag k="bfs:KANTONSNR" v="0"/>
+    <tag k="bfs:OBJECTID" v="249888;249886;249942;249901;249907"/>
+    <tag k="bfs:OBJECTORIG" v="BFS"/>
+    <tag k="bfs:OBJECTVAL" v="7006"/>
+    <tag k="bfs:SEENR" v="0"/>
+    <tag k="bfs:YEAROFCHAN" v="1997"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="is_in:country" v="Liechtenstein"/>
+    <tag k="name" v="Planken"/>
+    <tag k="source" v="GG25 swisstopo 2010"/>
+    <tag k="source:url" v="http://wiki.openstreetmap.org/wiki/DE:Grenzen_der_Schweiz"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q49660"/>
+    <tag k="wikipedia" v="de:Planken"/>
+  </area>
+  <count id="0">
+    <tag k="nodes" v="0"/>
+    <tag k="ways" v="0"/>
+    <tag k="relations" v="0"/>
+    <tag k="areas" v="1"/>
+    <tag k="total" v="1"/>
+  </count>
+
+</osm>

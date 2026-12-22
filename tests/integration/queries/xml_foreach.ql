@@ -1,0 +1,1 @@
+<osm-script output="csv" output-config="::type,::id,::count,name;false"><query type="relation"><has-kv k="type" v="site"/></query><foreach into="s"><print from="s"/><recurse type="relation-node" from="s"/><print mode="count"/></foreach></osm-script>

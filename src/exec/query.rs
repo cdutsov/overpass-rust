@@ -2443,6 +2443,23 @@ mod tests {
         (db, dir)
     }
 
+    #[test]
+    fn bbox_edge_way_is_selected_and_keeps_clipped_geometry() {
+        let (db, dir) = osm_db("bbox-edge", r#"<osm version="0.6">
+            <node id="1" lat="0.1" lon="0.0" version="1" timestamp="2024-01-01T00:00:00Z"/>
+            <node id="2" lat="0.1" lon="1.0" version="1" timestamp="2024-01-01T00:00:00Z"/>
+            <way id="10" version="1" timestamp="2024-01-01T00:00:00Z"><nd ref="1"/><nd ref="2"/></way>
+        </osm>"#);
+        for q in ["way(0.1,0.4,0.2,0.6);out ids;", "[bbox:0.1,0.4,0.2,0.6];way;out ids;"] {
+            let out = output(&db, q);
+            let doc = roxmltree::Document::parse(&out).unwrap();
+            let ids: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("way")).map(|n| n.attribute("id").unwrap()).collect();
+            assert_eq!(ids, ["10"], "{q}");
+        }
+        assert_eq!(output(&db, "way(10);out geom(0.1,0.4,0.2,0.6);"), output(&db, "way(10);out geom;"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Output of the query with the candidate path on or off, and what the
     /// candidate path did.
     fn run_q(db: &crate::store::Db, q: &str, off: bool) -> (String, Option<&'static str>) {

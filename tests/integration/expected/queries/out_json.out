@@ -1,0 +1,360 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "timestamp_areas_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 1107468612,
+  "lat": 47.1386132,
+  "lon": 9.5214334,
+  "timestamp": "2025-07-25T07:40:22Z",
+  "version": 5,
+  "changeset": 0,
+  "user": "",
+  "uid": 0,
+  "tags": {
+    "amenity": "pharmacy",
+    "check_date:opening_hours": "2025-07-25",
+    "healthcare": "pharmacy",
+    "name": "Schloss Apotheke",
+    "opening_hours": "Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30"
+  }
+},
+{
+  "type": "way",
+  "id": 28712183,
+  "bounds": {
+    "minlat": 47.1405751,
+    "minlon": 9.5217126,
+    "maxlat": 47.1408438,
+    "maxlon": 9.5220764
+  },
+  "nodes": [
+    315636973,
+    315636974,
+    3015986426,
+    9723046556,
+    2504965186,
+    315636975,
+    9723046557,
+    315636976,
+    9718035608,
+    9718035609,
+    9723046558,
+    9718035610,
+    9718035607,
+    315636973
+  ],
+  "geometry": [
+    { "lat": 47.1406526, "lon": 9.5217126 },
+    { "lat": 47.1405751, "lon": 9.5218435 },
+    { "lat": 47.1406033, "lon": 9.5218795 },
+    { "lat": 47.1406168, "lon": 9.5218968 },
+    { "lat": 47.1407265, "lon": 9.5220371 },
+    { "lat": 47.1407572, "lon": 9.5220764 },
+    { "lat": 47.1407957, "lon": 9.5220114 },
+    { "lat": 47.1408341, "lon": 9.5219463 },
+    { "lat": 47.1408155, "lon": 9.5219225 },
+    { "lat": 47.1408438, "lon": 9.5218747 },
+    { "lat": 47.1408249, "lon": 9.5218506 },
+    { "lat": 47.1408061, "lon": 9.5218264 },
+    { "lat": 47.1407783, "lon": 9.5218734 },
+    { "lat": 47.1406526, "lon": 9.5217126 }
+  ],
+  "tags": {
+    "addr:city": "Vaduz",
+    "addr:country": "LI",
+    "addr:housenumber": "6",
+    "addr:postcode": "9490",
+    "addr:street": "Städtle",
+    "amenity": "townhall",
+    "building": "public",
+    "building:colour": "lightyellow",
+    "building:levels": "4",
+    "image": "https://photos.app.goo.gl/fBRMG3AZtZCPQyS86",
+    "name": "Rathaus Vaduz",
+    "opening_hours": "Mo-Fr 08:30-11:30,14:00-17:00",
+    "roof:levels": "0",
+    "roof:shape": "gabled",
+    "wheelchair": "yes",
+    "wikidata": "Q1795304",
+    "wikimedia_commons": "Category:Rathaus, Vaduz",
+    "wikipedia": "de:Rathaus (Vaduz)"
+  }
+},
+{
+  "type": "relation",
+  "id": 1252853,
+  "bounds": {
+    "minlat": 47.1392325,
+    "minlon": 9.5239916,
+    "maxlat": 47.1399120,
+    "maxlon": 9.5247002
+  },
+  "members": [
+    {
+      "type": "way",
+      "ref": 83758674,
+      "role": "outer",
+      "geometry": [
+         { "lat": 47.1398030, "lon": 9.5240598 },
+         { "lat": 47.1398003, "lon": 9.5241250 },
+         { "lat": 47.1398133, "lon": 9.5241832 },
+         { "lat": 47.1398262, "lon": 9.5243099 },
+         { "lat": 47.1398832, "lon": 9.5243641 },
+         { "lat": 47.1399120, "lon": 9.5244404 },
+         { "lat": 47.1399108, "lon": 9.5245509 },
+         { "lat": 47.1398954, "lon": 9.5245984 },
+         { "lat": 47.1398569, "lon": 9.5246514 },
+         { "lat": 47.1398188, "lon": 9.5246920 },
+         { "lat": 47.1397681, "lon": 9.5247002 },
+         { "lat": 47.1396975, "lon": 9.5246692 },
+         { "lat": 47.1396646, "lon": 9.5246207 },
+         { "lat": 47.1396514, "lon": 9.5245817 },
+         { "lat": 47.1395599, "lon": 9.5245957 },
+         { "lat": 47.1394393, "lon": 9.5246328 },
+         { "lat": 47.1394200, "lon": 9.5246684 },
+         { "lat": 47.1393904, "lon": 9.5246809 },
+         { "lat": 47.1393700, "lon": 9.5246840 },
+         { "lat": 47.1393372, "lon": 9.5246865 },
+         { "lat": 47.1393025, "lon": 9.5246855 },
+         { "lat": 47.1392628, "lon": 9.5246607 },
+         { "lat": 47.1392427, "lon": 9.5246185 },
+         { "lat": 47.1392325, "lon": 9.5245768 },
+         { "lat": 47.1392353, "lon": 9.5245035 },
+         { "lat": 47.1392599, "lon": 9.5244461 },
+         { "lat": 47.1392897, "lon": 9.5244098 },
+         { "lat": 47.1393486, "lon": 9.5243970 },
+         { "lat": 47.1393490, "lon": 9.5242892 },
+         { "lat": 47.1393491, "lon": 9.5242786 },
+         { "lat": 47.1393492, "lon": 9.5242516 },
+         { "lat": 47.1392912, "lon": 9.5242154 },
+         { "lat": 47.1392608, "lon": 9.5241946 },
+         { "lat": 47.1392711, "lon": 9.5241600 },
+         { "lat": 47.1392960, "lon": 9.5241076 },
+         { "lat": 47.1393373, "lon": 9.5240908 },
+         { "lat": 47.1393372, "lon": 9.5240563 },
+         { "lat": 47.1393359, "lon": 9.5240359 },
+         { "lat": 47.1393329, "lon": 9.5239918 },
+         { "lat": 47.1393968, "lon": 9.5239916 },
+         { "lat": 47.1393965, "lon": 9.5240233 },
+         { "lat": 47.1393962, "lon": 9.5240608 },
+         { "lat": 47.1393960, "lon": 9.5240807 },
+         { "lat": 47.1394829, "lon": 9.5240851 },
+         { "lat": 47.1394861, "lon": 9.5241609 },
+         { "lat": 47.1395789, "lon": 9.5241592 },
+         { "lat": 47.1396910, "lon": 9.5241936 },
+         { "lat": 47.1396965, "lon": 9.5241846 },
+         { "lat": 47.1397024, "lon": 9.5241750 },
+         { "lat": 47.1397018, "lon": 9.5241424 },
+         { "lat": 47.1396232, "lon": 9.5240904 },
+         { "lat": 47.1396256, "lon": 9.5240551 },
+         { "lat": 47.1395807, "lon": 9.5240419 },
+         { "lat": 47.1395789, "lon": 9.5240200 },
+         { "lat": 47.1395773, "lon": 9.5239997 },
+         { "lat": 47.1396305, "lon": 9.5240096 },
+         { "lat": 47.1397498, "lon": 9.5240319 },
+         { "lat": 47.1398030, "lon": 9.5240598 }
+      ]
+    },
+    {
+      "type": "way",
+      "ref": 83758670,
+      "role": "inner",
+      "geometry": [
+         { "lat": 47.1394358, "lon": 9.5244605 },
+         { "lat": 47.1394334, "lon": 9.5244211 },
+         { "lat": 47.1394454, "lon": 9.5244196 },
+         { "lat": 47.1394441, "lon": 9.5243135 },
+         { "lat": 47.1394356, "lon": 9.5243148 },
+         { "lat": 47.1394344, "lon": 9.5242823 },
+         { "lat": 47.1394810, "lon": 9.5242809 },
+         { "lat": 47.1394807, "lon": 9.5242982 },
+         { "lat": 47.1395525, "lon": 9.5243084 },
+         { "lat": 47.1396227, "lon": 9.5243178 },
+         { "lat": 47.1396724, "lon": 9.5243244 },
+         { "lat": 47.1396792, "lon": 9.5242694 },
+         { "lat": 47.1396970, "lon": 9.5242686 },
+         { "lat": 47.1397171, "lon": 9.5242676 },
+         { "lat": 47.1397343, "lon": 9.5243425 },
+         { "lat": 47.1396853, "lon": 9.5243941 },
+         { "lat": 47.1396670, "lon": 9.5244228 },
+         { "lat": 47.1396511, "lon": 9.5243913 },
+         { "lat": 47.1395509, "lon": 9.5244469 },
+         { "lat": 47.1395499, "lon": 9.5244382 },
+         { "lat": 47.1394358, "lon": 9.5244605 }
+      ]
+    },
+    {
+      "type": "way",
+      "ref": 134222984,
+      "role": "inner",
+      "geometry": [
+         { "lat": 47.1397870, "lon": 9.5244346 },
+         { "lat": 47.1397355, "lon": 9.5245007 },
+         { "lat": 47.1397625, "lon": 9.5245440 },
+         { "lat": 47.1397911, "lon": 9.5245512 },
+         { "lat": 47.1398083, "lon": 9.5245380 },
+         { "lat": 47.1398189, "lon": 9.5245127 },
+         { "lat": 47.1398189, "lon": 9.5244851 },
+         { "lat": 47.1397870, "lon": 9.5244346 }
+      ]
+    },
+    {
+      "type": "way",
+      "ref": 490914217,
+      "role": "inner",
+      "geometry": [
+         { "lat": 47.1393532, "lon": 9.5241160 },
+         { "lat": 47.1393306, "lon": 9.5241213 },
+         { "lat": 47.1393060, "lon": 9.5241336 },
+         { "lat": 47.1392958, "lon": 9.5241468 },
+         { "lat": 47.1392868, "lon": 9.5241786 },
+         { "lat": 47.1393042, "lon": 9.5241874 },
+         { "lat": 47.1393282, "lon": 9.5241363 },
+         { "lat": 47.1393520, "lon": 9.5241556 },
+         { "lat": 47.1393532, "lon": 9.5241160 }
+      ]
+    }
+  ],
+  "tags": {
+    "access": "private",
+    "addr:city": "Vaduz",
+    "addr:country": "LI",
+    "addr:housename": "Schloss Vaduz",
+    "addr:housenumber": "150",
+    "addr:postcode": "9490",
+    "addr:street": "Fürst-Franz-Josef-Strasse",
+    "building": "yes",
+    "castle_type": "stately",
+    "description:en": "Palace and official residence of the Prince of Liechtenstein. Source: Wikipedia",
+    "description:fr": "Palais et résidence officielle du Prince de Liechtenstein.",
+    "ele": "570",
+    "height": "30",
+    "heritage": "yes",
+    "heritage:ref": "5512.0065",
+    "heritage:since": "1952-09-30",
+    "historic": "castle",
+    "historic:civilization": "medieval",
+    "image": "https://photos.app.goo.gl/hZ2CaeWS6WeJoHq77",
+    "name": "Schloss Vaduz",
+    "name:de": "Schloss Vaduz",
+    "name:en": "Vaduz Castle",
+    "name:fr": "Château de Vaduz",
+    "name:uk": "Замок Вадуц",
+    "name:zh": "瓦杜茨城堡",
+    "old_name": "Hohenliechtenstein",
+    "source": "GeoImage.at",
+    "type": "multipolygon",
+    "wikidata": "Q694782",
+    "wikipedia": "de:Schloss Vaduz"
+  }
+},
+{
+  "type": "relation",
+  "id": 1252853,
+  "center": {
+    "lat": 47.1395723,
+    "lon": 9.5243459
+  },
+  "members": [
+    {
+      "type": "way",
+      "ref": 83758674,
+      "role": "outer"
+    },
+    {
+      "type": "way",
+      "ref": 83758670,
+      "role": "inner"
+    },
+    {
+      "type": "way",
+      "ref": 134222984,
+      "role": "inner"
+    },
+    {
+      "type": "way",
+      "ref": 490914217,
+      "role": "inner"
+    }
+  ],
+  "tags": {
+    "access": "private",
+    "addr:city": "Vaduz",
+    "addr:country": "LI",
+    "addr:housename": "Schloss Vaduz",
+    "addr:housenumber": "150",
+    "addr:postcode": "9490",
+    "addr:street": "Fürst-Franz-Josef-Strasse",
+    "building": "yes",
+    "castle_type": "stately",
+    "description:en": "Palace and official residence of the Prince of Liechtenstein. Source: Wikipedia",
+    "description:fr": "Palais et résidence officielle du Prince de Liechtenstein.",
+    "ele": "570",
+    "height": "30",
+    "heritage": "yes",
+    "heritage:ref": "5512.0065",
+    "heritage:since": "1952-09-30",
+    "historic": "castle",
+    "historic:civilization": "medieval",
+    "image": "https://photos.app.goo.gl/hZ2CaeWS6WeJoHq77",
+    "name": "Schloss Vaduz",
+    "name:de": "Schloss Vaduz",
+    "name:en": "Vaduz Castle",
+    "name:fr": "Château de Vaduz",
+    "name:uk": "Замок Вадуц",
+    "name:zh": "瓦杜茨城堡",
+    "old_name": "Hohenliechtenstein",
+    "source": "GeoImage.at",
+    "type": "multipolygon",
+    "wikidata": "Q694782",
+    "wikipedia": "de:Schloss Vaduz"
+  }
+},
+{
+  "type": "count",
+  "id": 0,
+  "tags": {
+    "nodes": "0",
+    "ways": "0",
+    "relations": "1",
+    "areas": "0",
+    "total": "1"
+  }
+},
+{
+  "type": "area",
+  "id": 3601155954,
+  "tags": {
+    "ISO3166-2": "LI-05",
+    "admin_level": "8",
+    "bfs:BEZIRKSNR": "0",
+    "bfs:GEMFLAECHE": "536",
+    "bfs:GEMNAME": "Planken (LI)",
+    "bfs:KANTONSNR": "0",
+    "bfs:OBJECTID": "249888;249886;249942;249901;249907",
+    "bfs:OBJECTORIG": "BFS",
+    "bfs:OBJECTVAL": "7006",
+    "bfs:SEENR": "0",
+    "bfs:YEAROFCHAN": "1997",
+    "boundary": "administrative",
+    "is_in:country": "Liechtenstein",
+    "name": "Planken",
+    "source": "GG25 swisstopo 2010",
+    "source:url": "http://wiki.openstreetmap.org/wiki/DE:Grenzen_der_Schweiz",
+    "type": "boundary",
+    "wikidata": "Q49660",
+    "wikipedia": "de:Planken"
+  }
+}
+
+  ]
+}

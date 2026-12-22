@@ -1,0 +1,38 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <node id="316511091" lat="47.1675963" lon="9.5107057"/>
+  <node id="693323568" lat="47.1675074" lon="9.5105745"/>
+  <node id="1353718308" lat="47.1676041" lon="9.5104474"/>
+  <node id="2784301896" lat="47.1674328" lon="9.5104442"/>
+  <node id="2784301902" lat="47.1675847" lon="9.5105352"/>
+  <node id="2784301904" lat="47.1675817" lon="9.5105655"/>
+  <node id="4348663305" lat="47.1675780" lon="9.5106280"/>
+  <node id="9722417692" lat="47.1675463" lon="9.5106367"/>
+  <node id="10282104221" lat="47.1675917" lon="9.5104892"/>
+  <node id="10282104222" lat="47.1675811" lon="9.5106598"/>
+  <way id="46659067">
+    <nd ref="316511091"/>
+    <nd ref="10282104222"/>
+    <nd ref="4348663305"/>
+    <nd ref="2784301904"/>
+    <nd ref="2784301902"/>
+    <nd ref="10282104221"/>
+    <nd ref="1353718308"/>
+  </way>
+  <way id="305885954">
+    <nd ref="2784301896"/>
+    <nd ref="693323568"/>
+    <nd ref="9722417692"/>
+    <nd ref="316511091"/>
+  </way>
+  <relation id="7301248">
+    <member type="way" ref="305885954" role="from"/>
+    <member type="node" ref="316511091" role="via"/>
+    <member type="way" ref="46659067" role="to"/>
+  </relation>
+
+</osm>

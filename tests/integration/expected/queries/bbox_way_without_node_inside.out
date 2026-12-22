@@ -1,0 +1,11 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <way id="6065796">
+    <bounds minlat="47.1409399" minlon="9.5209664" maxlat="47.1410792" maxlon="9.5210776"/>
+  </way>
+
+</osm>

@@ -1,0 +1,162 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "shop",
+  "id": 995356599,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5084709, 47.1678945 ]
+  },
+  "tags": {
+    "addr:city": "Schaan",
+    "addr:country": "LI",
+    "addr:housenumber": "2",
+    "addr:postcode": "9494",
+    "addr:street": "Postplatz",
+    "amenity": "pharmacy",
+    "dispensing": "yes",
+    "drive_through": "no",
+    "healthcare": "pharmacy",
+    "name": "Apotheke am Postplatz",
+    "opening_hours": "Mo-Fr 07:30-18:30; Sa 08:00-15:00",
+    "operator": "Nikolaus Frick",
+    "phone": "+423 233 55 55",
+    "website": "https://www.dieapotheke.li/",
+    "wheelchair": "yes",
+    "kind": "pharmacy",
+    "lat": "47.1678945",
+    "lon": "9.5084709"
+  }
+},
+{
+  "type": "shop",
+  "id": 1033439543,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5089798, 47.1611631 ]
+  },
+  "tags": {
+    "addr:city": "Schaan",
+    "addr:country": "LI",
+    "addr:housenumber": "97",
+    "addr:postcode": "9494",
+    "addr:street": "Landstrasse",
+    "alt_name": "Laurentius Apotheke",
+    "amenity": "pharmacy",
+    "dispensing": "yes",
+    "name": "TopPharm Apotheke",
+    "opening_hours": "Mo-Fr 07:45-18:30; Sa 07:45-15:00",
+    "kind": "pharmacy",
+    "lat": "47.1611631",
+    "lon": "9.5089798"
+  }
+},
+{
+  "type": "shop",
+  "id": 1107468612,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5214334, 47.1386132 ]
+  },
+  "tags": {
+    "amenity": "pharmacy",
+    "check_date:opening_hours": "2025-07-25",
+    "healthcare": "pharmacy",
+    "name": "Schloss Apotheke",
+    "opening_hours": "Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30",
+    "kind": "pharmacy",
+    "lat": "47.1386132",
+    "lon": "9.5214334"
+  }
+},
+{
+  "type": "shop",
+  "id": 4759711536,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5235822, 47.2123050 ]
+  },
+  "tags": {
+    "amenity": "pharmacy",
+    "contact:facebook": "https://www.facebook.com/apothekestmartinsring",
+    "delivery": "yes",
+    "delivery:description": "Lieferung in der Region",
+    "healthcare": "pharmacy",
+    "name": "Apotheke am St.-Martins-Ring",
+    "name:de": "Apotheke am St.-Martins-Ring",
+    "opening_hours": "Mo-Fr 08:00-12:15,13:15-18:30; Sa 08:00-16:00",
+    "payment:american_express": "yes",
+    "payment:coins": "yes",
+    "payment:girocard": "yes",
+    "payment:mastercard": "yes",
+    "payment:notes": "yes",
+    "payment:visa": "yes",
+    "phone": "+423 373 01 01",
+    "website": "https://www.apotheke-am-stmartinsring.li/",
+    "wheelchair": "yes",
+    "kind": "pharmacy",
+    "lat": "47.2123050",
+    "lon": "9.5235822"
+  }
+},
+{
+  "type": "shop",
+  "id": 5060454063,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5121060, 47.0753311 ]
+  },
+  "tags": {
+    "amenity": "pharmacy",
+    "email": "info@engel-apotheke.li",
+    "fax": "+423 232 92 39",
+    "healthcare": "pharmacy",
+    "name": "TopPharm Engel Apotheke & Drogerie - Balzers",
+    "opening_hours": "Mo-Fr 08:00-18:30; Sa 08:00-17:00; Su 09:00-13:00",
+    "operator": "Engel Apotheke",
+    "phone": "+423 232 92 32",
+    "kind": "pharmacy",
+    "lat": "47.0753311",
+    "lon": "9.5121060"
+  }
+},
+{
+  "type": "shop",
+  "id": 9798311257,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5256510, 47.1090896 ]
+  },
+  "tags": {
+    "amenity": "pharmacy",
+    "contact:facebook": "https://www.facebook.com/apothekeamsonnenplatz",
+    "delivery": "yes",
+    "dispensing": "yes",
+    "healthcare": "pharmacy",
+    "name": "Apotheke am Sonnenplatz",
+    "opening_hours": "Mo-Fr 08:00-19:00; Sa 08:00-16:00; Su,PH 08:00-12:00",
+    "payment:american_express": "yes",
+    "payment:coins": "yes",
+    "payment:girocard": "yes",
+    "payment:mastercard": "yes",
+    "payment:notes": "yes",
+    "payment:visa": "yes",
+    "phone": "+423 234 01 01",
+    "website": "https://www.apotheke-am-sonnenplatz.li/",
+    "wheelchair": "yes",
+    "kind": "pharmacy",
+    "lat": "47.1090896",
+    "lon": "9.5256510"
+  }
+}
+
+  ]
+}

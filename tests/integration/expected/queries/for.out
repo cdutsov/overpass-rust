@@ -1,0 +1,21 @@
+HTTP 200
+kind|n|length
+bridleway|4|1542.368
+cycleway|426|45595.04
+footway|4326|190135.612
+living_street|19|347.88
+path|1151|341210.723
+pedestrian|33|3441.651
+platform|14|395.064
+primary|291|28452.265
+primary_link|3|59.225
+raceway|3|953.075
+residential|1232|208561.11
+rest_area|1|95.7
+secondary|303|41328.028
+secondary_link|4|358.609
+service|3119|156429.317
+steps|324|3983.439
+tertiary|101|19566.81
+track|1672|520410.97
+unclassified|326|58843.38

@@ -1,0 +1,37 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <g id="1">
+    <group>
+      <vertex lat="47.1409399" lon="9.5209664"/>
+      <vertex lat="47.1409487" lon="9.5209885"/>
+      <vertex lat="47.1409872" lon="9.5210384"/>
+      <vertex lat="47.1410135" lon="9.5210640"/>
+      <vertex lat="47.1410341" lon="9.5210759"/>
+      <vertex lat="47.1410575" lon="9.5210776"/>
+      <vertex lat="47.1410686" lon="9.5210762"/>
+      <vertex lat="47.1410792" lon="9.5210723"/>
+    </group>
+    <group>
+      <vertex lat="47.1406526" lon="9.5217126"/>
+      <vertex lat="47.1405751" lon="9.5218435"/>
+      <vertex lat="47.1406033" lon="9.5218795"/>
+      <vertex lat="47.1406168" lon="9.5218968"/>
+      <vertex lat="47.1407265" lon="9.5220371"/>
+      <vertex lat="47.1407572" lon="9.5220764"/>
+      <vertex lat="47.1407957" lon="9.5220114"/>
+      <vertex lat="47.1408341" lon="9.5219463"/>
+      <vertex lat="47.1408155" lon="9.5219225"/>
+      <vertex lat="47.1408438" lon="9.5218747"/>
+      <vertex lat="47.1408249" lon="9.5218506"/>
+      <vertex lat="47.1408061" lon="9.5218264"/>
+      <vertex lat="47.1407783" lon="9.5218734"/>
+      <vertex lat="47.1406526" lon="9.5217126"/>
+    </group>
+    <tag k="n" v="2"/>
+  </g>
+
+</osm>

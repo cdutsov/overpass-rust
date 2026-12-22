@@ -164,6 +164,10 @@ For a server that stays up to date, run `serve` and `replicate` at the same time
 from time to time to rebuild the areas. `overpass <command> --help` lists the options of each
 command.
 
+Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
+extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull
+request.
+
 ## Licence
 
 overpass-rust is licensed under the GNU Affero General Public License, version 3 or later

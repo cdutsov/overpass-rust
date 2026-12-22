@@ -1,0 +1,1 @@
+<!-- comment --><osm-script><query type="way"><has-kv k="addr:street" v="St&#228;dtle"/><has-kv k="addr:housenumber" v="&#x36;"/></query><print mode="ids_only"/><query type="node"><has-kv k="name" v="TopPharm Engel Apotheke &amp; Drogerie - Balzers"/></query><print mode="ids_only"/></osm-script>

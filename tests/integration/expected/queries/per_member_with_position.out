@@ -1,0 +1,21 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "w",
+  "id": 1,
+  "tags": {
+    "a": "-;-;1338455806;2484142829;2484142831;2484142833;8427291838;268235490",
+    "b": "2;3;4;5;6;7"
+  }
+}
+
+  ]
+}

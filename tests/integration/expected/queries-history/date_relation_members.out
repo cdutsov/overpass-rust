@@ -1,0 +1,47 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-03-02T00:00:00Z"/>
+
+  <relation id="1252853">
+    <member type="way" ref="83758674" role="outer"/>
+    <member type="way" ref="83758670" role="inner"/>
+    <member type="way" ref="134222984" role="inner"/>
+    <member type="way" ref="490914217" role="inner"/>
+    <tag k="access" v="private"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housename" v="Schloss Vaduz"/>
+    <tag k="addr:housenumber" v="150"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Fürst-Franz-Josef-Strasse"/>
+    <tag k="building" v="yes"/>
+    <tag k="castle_type" v="stately"/>
+    <tag k="description:en" v="Palace and official residence of the Prince of Liechtenstein. Source: Wikipedia"/>
+    <tag k="description:fr" v="Palais et résidence officielle du Prince de Liechtenstein."/>
+    <tag k="ele" v="570"/>
+    <tag k="height" v="30"/>
+    <tag k="heritage" v="yes"/>
+    <tag k="heritage:ref" v="5512.0065"/>
+    <tag k="heritage:since" v="1952-09-30"/>
+    <tag k="historic" v="castle"/>
+    <tag k="historic:civilization" v="medieval"/>
+    <tag k="image" v="https://photos.app.goo.gl/hZ2CaeWS6WeJoHq77"/>
+    <tag k="name" v="Schloss Vaduz"/>
+    <tag k="name:de" v="Schloss Vaduz"/>
+    <tag k="name:en" v="Vaduz Castle"/>
+    <tag k="name:fr" v="Château de Vaduz"/>
+    <tag k="name:uk" v="Замок Вадуц"/>
+    <tag k="name:zh" v="瓦杜茨城堡"/>
+    <tag k="old_name" v="Hohenliechtenstein"/>
+    <tag k="source" v="GeoImage.at"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="wikidata" v="Q694782"/>
+    <tag k="wikipedia" v="de:Schloss Vaduz"/>
+  </relation>
+  <way id="83758670"/>
+  <way id="134222984"/>
+  <way id="490914217"/>
+
+</osm>

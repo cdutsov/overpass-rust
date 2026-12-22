@@ -839,12 +839,13 @@ pub fn bbox_across(from: (f64, f64), to: (f64, f64)) -> bool {
     (from.1 < 0.0 && to.1 - from.1 > 180.0) || (to.1 < 0.0 && from.1 - to.1 > 180.0)
 }
 
-/// C++ `Bbox_Double::intersects` for a segment, on unrounded doubles.
+/// C++ 0.7.62.4+ `Bbox_Double::intersects` for a segment, with rounding tolerance.
 /// Segments spanning more than 180 degrees of longitude are taken across
 /// the antimeridian (`bbox_across`); such a segment meets a box that does
 /// not cross the antimeridian only when the box holds the longitudes of
 /// both ends.
 pub fn bbox_intersects(b: &BBox, from: (f64, f64), to: (f64, f64)) -> bool {
+    const EPS: f64 = 5e-8;
     let (s, n, w, e) = (b.south, b.north, b.west, b.east);
     let mut fl = from.1;
     let mut tl = to.1;
@@ -855,20 +856,24 @@ pub fn bbox_intersects(b: &BBox, from: (f64, f64), to: (f64, f64)) -> bool {
         tl += 360.0;
     }
     let mut d = 0.0;
-    if from.0 < s {
-        if to.0 < s {
+    if from.0 + EPS < s {
+        if to.0 + EPS < s {
             return false;
         }
-        d = (tl - fl) * (s - from.0) / (to.0 - from.0);
-    } else if from.0 > n {
-        if to.0 > n {
+        if to.0 - EPS > from.0 {
+            d = (tl - fl) * (s - from.0) / (to.0 - from.0);
+        }
+    } else if from.0 - EPS > n {
+        if to.0 - EPS > n {
             return false;
         }
-        d = (tl - fl) * (n - from.0) / (to.0 - from.0);
+        if to.0 + EPS < from.0 {
+            d = (tl - fl) * (n - from.0) / (to.0 - from.0);
+        }
     }
-    if to.0 < s {
+    if to.0 + EPS < s && from.0 - EPS > to.0 {
         tl += (fl - tl) * (s - to.0) / (from.0 - to.0);
-    } else if to.0 > n {
+    } else if to.0 - EPS > n && from.0 + EPS < to.0 {
         tl += (fl - tl) * (n - to.0) / (from.0 - to.0);
     }
     fl += d;
@@ -876,18 +881,18 @@ pub fn bbox_intersects(b: &BBox, from: (f64, f64), to: (f64, f64)) -> bool {
     let hi = fl.max(tl);
     if w <= e {
         if hi < 180.0 {
-            return lo <= e && hi >= w;
+            return lo - EPS <= e && hi + EPS >= w;
         }
         if lo > 180.0 {
-            return lo - 360.0 <= e && hi - 360.0 >= w;
+            return lo - EPS - 360.0 <= e && hi + EPS - 360.0 >= w;
         }
-        return lo <= e && hi - 360.0 >= w;
+        return lo - EPS <= e && hi + EPS - 360.0 >= w;
     }
     if hi < 180.0 {
-        return lo <= e || hi >= w;
+        return lo - EPS <= e || hi + EPS >= w;
     }
     if lo > 180.0 {
-        return lo - 360.0 <= e || hi - 360.0 >= w;
+        return lo - EPS - 360.0 <= e || hi + EPS - 360.0 >= w;
     }
     true
 }
@@ -925,6 +930,197 @@ impl Segment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #5: box tests with the tolerance of C++ 0.7.62.4 and later.
+    /// Ends are stored on the 1e-7 grid and read back as C++ reads them.
+    #[test]
+    fn box_edges_as_cpp_0_7_62_4() {
+        let bb = |s, w, n, e| BBox { south: s, west: w, north: n, east: e };
+        let p = |lat: f64, lon: f64| {
+            let q = Pt::from_ll(lat, lon);
+            (q.lat(), q.lon())
+        };
+        // a latitude read back below (south edge) and one read back above (north edge)
+        let lats: Vec<f64> = (-900..=900).map(|i| i as f64 / 10.0).collect();
+        let below = *lats.iter().find(|&&l| lat_of(ilat(l)) < l).unwrap();
+        let above = *lats.iter().find(|&&l| lat_of(ilat(l)) > l).unwrap();
+        assert_eq!(lat_of(ilat(0.1)), 0.09999999999999432);
+        // a way along the edge, both ends east and west of the box
+        let seg = |l| (p(l, 0.0), p(l, 1.0));
+        let (a, b) = seg(below);
+        assert!(bbox_intersects(&bb(below, 0.4, below + 0.1, 0.6), a, b), "south {below}");
+        let (a, b) = seg(above);
+        assert!(bbox_intersects(&bb(above - 0.1, 0.4, above, 0.6), a, b), "north {above}");
+        // a box of zero height on the way
+        let (a, b) = seg(0.1);
+        assert!(bbox_intersects(&bb(0.1, 0.4, 0.1, 0.6), a, b));
+        // edges given with 8 decimals: 4e-8 off the way is inside, 6e-8 and one grid unit are not
+        for (south, inside) in [(0.10000004, true), (0.10000006, false), (0.1000001, false)] {
+            assert_eq!(bbox_intersects(&bb(south, 0.4, 0.2, 0.6), a, b), inside, "south {south}");
+        }
+        for (north, inside) in [(0.09999996, true), (0.09999994, false), (0.0999999, false)] {
+            assert_eq!(bbox_intersects(&bb(0.0, 0.4, north, 0.6), a, b), inside, "north {north}");
+        }
+        // west and east edges (longitudes are read back exactly)
+        let (a, b) = (p(0.0, 0.4), p(0.3, 0.4));
+        assert!(bbox_intersects(&bb(0.1, 0.4, 0.2, 0.6), a, b));
+        assert!(bbox_intersects(&bb(0.1, 0.40000004, 0.2, 0.6), a, b));
+        assert!(!bbox_intersects(&bb(0.1, 0.40000006, 0.2, 0.6), a, b));
+        assert!(bbox_intersects(&bb(0.1, 0.2, 0.2, 0.39999996), a, b));
+        assert!(!bbox_intersects(&bb(0.1, 0.2, 0.2, 0.39999994), a, b));
+        // a way just below the edge, outside the tolerance at one end only:
+        // no clipping (the ends are closer than the tolerance in latitude), whole extent
+        let (a, b) = ((0.1 - 6e-8, 0.0), (0.1 - 2e-8, 1.0));
+        assert!(bbox_intersects(&bb(0.1, 0.4, 0.2, 0.6), a, b));
+        let (a, b) = ((0.1 - 2e-7, 0.0), (0.1 - 1.5e-7, 1.0));
+        assert!(!bbox_intersects(&bb(0.1, 0.4, 0.2, 0.6), a, b));
+        // crossing ways are still clipped at the edges
+        let bx = bb(1.0, 1.0, 2.0, 2.0);
+        assert!(!bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 0.9)), "west of the box");
+        assert!(bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 3.0)), "through the box");
+        assert!(!bbox_intersects(&bx, p(0.0, 1.5), p(0.99, 1.5)), "south of the box");
+        assert!(!bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 0.5)), "north to south, west of the box");
+        assert!(bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 3.0)), "north to south, through");
+        // a box across the antimeridian, a way along its south edge
+        let am = bb(0.1, 170.0, 0.2, -170.0);
+        assert!(!bbox_intersects(&am, p(0.1, 160.0), p(0.1, 165.0)));
+        assert!(bbox_intersects(&am, p(0.1, 175.0), p(0.1, 178.0)));
+        assert!(bbox_intersects(&am, p(0.1, -178.0), p(0.1, -175.0)));
+        // a way across the antimeridian along the edge of a box across it
+        assert!(bbox_intersects(&bb(0.1, 179.5, 0.2, -179.5), p(0.1, 179.0), p(0.1, -179.0)));
+        // a box at the pole
+        assert!(bbox_intersects(&bb(89.9, 0.4, 90.0, 0.6), p(90.0, 0.0), p(90.0, 1.0)));
+        assert!(bbox_intersects(&bb(-90.0, 0.4, -89.9, 0.6), p(-90.0, 0.0), p(-90.0, 1.0)));
+    }
+
+    /// Away from the edges, the tolerance changes nothing: random segments and
+    /// boxes with every end more than 1e-6 from every edge give the answer of
+    /// the test without tolerance.
+    #[test]
+    fn box_tolerance_only_at_edges() {
+        fn exact(b: &BBox, from: (f64, f64), to: (f64, f64)) -> bool {
+            let (s, n, w, e) = (b.south, b.north, b.west, b.east);
+            let (mut fl, mut tl) = (from.1, to.1);
+            if from.1 < 0.0 && to.1 - from.1 > 180.0 {
+                fl += 360.0;
+            }
+            if to.1 < 0.0 && from.1 - to.1 > 180.0 {
+                tl += 360.0;
+            }
+            let mut d = 0.0;
+            if from.0 < s {
+                if to.0 < s {
+                    return false;
+                }
+                d = (tl - fl) * (s - from.0) / (to.0 - from.0);
+            } else if from.0 > n {
+                if to.0 > n {
+                    return false;
+                }
+                d = (tl - fl) * (n - from.0) / (to.0 - from.0);
+            }
+            if to.0 < s {
+                tl += (fl - tl) * (s - to.0) / (from.0 - to.0);
+            } else if to.0 > n {
+                tl += (fl - tl) * (n - to.0) / (from.0 - to.0);
+            }
+            fl += d;
+            let (lo, hi) = (fl.min(tl), fl.max(tl));
+            if w <= e {
+                if hi < 180.0 {
+                    return lo <= e && hi >= w;
+                }
+                if lo > 180.0 {
+                    return lo - 360.0 <= e && hi - 360.0 >= w;
+                }
+                return lo <= e && hi - 360.0 >= w;
+            }
+            if hi < 180.0 {
+                return lo <= e || hi >= w;
+            }
+            if lo > 180.0 {
+                return lo - 360.0 <= e || hi - 360.0 >= w;
+            }
+            true
+        }
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut r = |lo: f64, hi: f64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            lo + (x >> 11) as f64 / (1u64 << 53) as f64 * (hi - lo)
+        };
+        let (mut checked, mut hits) = (0, 0);
+        while checked < 200_000 {
+            let (s, n) = { let (a, b) = (r(-89.0, 89.0), r(0.0, 5.0)); (a, (a + b).min(90.0)) };
+            let w = r(-180.0, 180.0);
+            let e = if r(0.0, 1.0) < 0.2 { r(-180.0, 180.0) } else { (w + r(0.0, 5.0)).min(180.0) };
+            let b = BBox { south: s, west: w, north: n, east: e };
+            let c = (r(s - 3.0, n + 3.0).clamp(-90.0, 90.0), r(-180.0, 180.0));
+            let to = (r(c.0 - 4.0, c.0 + 4.0).clamp(-90.0, 90.0), if r(0.0, 1.0) < 0.05 { r(-180.0, 180.0) } else { (c.1 + r(-4.0, 4.0)).clamp(-180.0, 180.0) });
+            let near = |v: f64, edges: [f64; 2]| edges.iter().any(|&g| (v - g).abs() < 1e-6);
+            if near(c.0, [s, n]) || near(to.0, [s, n]) || near(c.1, [w, e]) || near(to.1, [w, e]) {
+                continue;
+            }
+            // skip segments whose clipped extent ends within 1e-6 of the west or east edge
+            let probe = |b: &BBox| exact(b, c, to);
+            let widen = BBox { south: s, west: w - 1e-6, north: n, east: e + 1e-6 };
+            let narrow = BBox { south: s, west: w + 1e-6, north: n, east: e - 1e-6 };
+            if (w > e || e - w > 3e-6) && probe(&widen) != probe(&narrow) {
+                continue;
+            }
+            checked += 1;
+            let want = exact(&b, c, to);
+            hits += want as u32;
+            assert_eq!(bbox_intersects(&b, c, to), want, "{b:?} {c:?} {to:?}");
+        }
+        assert!(hits > 10_000, "{hits}");
+    }
+
+
+    #[test]
+    fn bbox_intersects_quantized_south_edge() {
+        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let lat = lat_of(ilat(0.1));
+        assert!(lat < b.south);
+        assert!(bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
+    }
+
+    #[test]
+    fn bbox_intersects_quantized_north_edge() {
+        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let lat = lat_of(ilat(0.2));
+        assert!(lat > b.north);
+        assert!(bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
+    }
+
+    #[test]
+    fn bbox_intersects_rejects_segments_beyond_tolerance() {
+        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        for lat in [lat_of(ilat(0.1 - 2e-7)), lat_of(ilat(0.2 + 2e-7))] {
+            assert!(!bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
+        }
+    }
+
+    #[test]
+    fn bbox_intersects_nearly_horizontal_edges() {
+        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        // Ends less than EPS apart must not be extrapolated to the edge.
+        for (a, z) in [(0.1 - 6e-8, 0.1 - 4e-8), (0.2 + 6e-8, 0.2 + 4e-8)] {
+            assert!(bbox_intersects(&b, (a, 0.0), (z, 1.0)));
+            assert!(bbox_intersects(&b, (z, 1.0), (a, 0.0)));
+        }
+    }
+
+    #[test]
+    fn bbox_intersects_antimeridian() {
+        for (from, to) in [((0.0, 179.0), (0.0, -179.0)), ((0.0, -179.0), (0.0, 179.0))] {
+            assert!(bbox_across(from, to));
+            assert!(bbox_intersects(&BBox { south: -1.0, west: 170.0, north: 1.0, east: -170.0 }, from, to));
+            assert!(!bbox_intersects(&BBox { south: -1.0, west: -178.0, north: 1.0, east: 178.0 }, from, to));
+            assert!(bbox_intersects(&BBox { south: -1.0, west: -180.0, north: 1.0, east: 180.0 }, from, to));
+        }
+    }
 
     /// `intersect_ranges` keeps the cells that both lists hold: checked
     /// cell by cell on ranges from boxes over a few levels, and on the

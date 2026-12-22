@@ -1,0 +1,57 @@
+HTTP 200
+way	6065796	Adler-Kreisel
+relation	3989557	Via Alpina Green C2
+relation	3999447	Triesen Post - Alte Rheinbruecke - Vaduz
+relation	8133601	Bus 36E: Vaduz → Feldkirch
+relation	8134206	Bus 36E: Triesen → Feldkirch
+relation	8134581	"Bus 24: Sevelen, Büeli → Vaduz, Lettstrasse"
+relation	8138027	Bus 12: Triesen → Schaan → Buchs SG
+relation	8141251	Bus 14: Vaduz → Feldkirch
+relation	8156059	Bus 13E: Balzers → Rietstrasse → Mauren FL
+relation	8157529	Bus 13E: Balzers → Gagoz → Mauren FL
+relation	8863268	Bus 11: Sargans → Feldkirch
+relation	8910678	Bus 11: Balzers → Feldkirch
+relation	8910679	Bus 11: Trübbach → Feldkirch
+relation	9027505	"Flixbus 076: Milano, Lampugnano => München, ZOB"
+relation	9142317	Bus 13: Trübbach → Feldkirch
+relation	9345552	Bus 13: Balzers → Schaanwald
+relation	11326969	Bus 13: Trübbach → Schaanwald
+relation	12316353	"Bus 44: Vaduz, Wuhrstrasse → Schulzentrum"
+relation	12323357	"Skibus B: Malbun, Jöraboda → Schaanwald, Zollamt"
+relation	14132206	N2: Sargans → Feldkirch
+relation	17142790	N2: Balzers → Mauren FL
+way	6065796	Adler-Kreisel
+relation	285633	Via Alpina
+relation	1896878	Verkehrsbetrieb LIECHTENSTEINmobil
+relation	3989557	Via Alpina Green C2
+relation	3999447	Triesen Post - Alte Rheinbruecke - Vaduz
+relation	8133601	Bus 36E: Vaduz → Feldkirch
+relation	8133650	Bus 36E
+relation	8134206	Bus 36E: Triesen → Feldkirch
+relation	8134581	"Bus 24: Sevelen, Büeli → Vaduz, Lettstrasse"
+relation	8134582	Bus 24
+relation	8136314	Bus 12
+relation	8138027	Bus 12: Triesen → Schaan → Buchs SG
+relation	8139285	Bus 14
+relation	8141251	Bus 14: Vaduz → Feldkirch
+relation	8156059	Bus 13E: Balzers → Rietstrasse → Mauren FL
+relation	8157529	Bus 13E: Balzers → Gagoz → Mauren FL
+relation	8157855	Bus 13E
+relation	8863268	Bus 11: Sargans → Feldkirch
+relation	8910678	Bus 11: Balzers → Feldkirch
+relation	8910679	Bus 11: Trübbach → Feldkirch
+relation	8975532	Flixbus 076: München <=> Milano/Torino
+relation	9027505	"Flixbus 076: Milano, Lampugnano => München, ZOB"
+relation	9070104	Bus 11
+relation	9142317	Bus 13: Trübbach → Feldkirch
+relation	9345552	Bus 13: Balzers → Schaanwald
+relation	11326969	Bus 13: Trübbach → Schaanwald
+relation	11326972	Bus 13
+relation	12316352	Bus 44 (Ortsbus Vaduz)
+relation	12316353	"Bus 44: Vaduz, Wuhrstrasse → Schulzentrum"
+relation	12323357	"Skibus B: Malbun, Jöraboda → Schaanwald, Zollamt"
+relation	12323360	Skibus B
+relation	12579662	Via Alpina Grün
+relation	14132206	N2: Sargans → Feldkirch
+relation	14132207	Bus N2
+relation	17142790	N2: Balzers → Mauren FL

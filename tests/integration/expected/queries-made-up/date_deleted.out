@@ -1,0 +1,47 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+  <node id="1" lat="50.1000000" lon="7.1000000" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <tag k="name" v="New Bookshop"/>
+    <tag k="shop" v="books"/>
+  </node>
+  <node id="2" lat="50.7000000" lon="7.7000000" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben"/>
+  <node id="4" lat="50.5000000" lon="7.5000000" version="1" timestamp="2021-03-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <tag k="natural" v="tree"/>
+  </node>
+  <node id="11" lat="50.4000000" lon="7.4000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+  <node id="12" lat="50.4000000" lon="7.6000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+  <node id="13" lat="50.6000000" lon="7.6000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+  <node id="14" lat="50.6000000" lon="7.4000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+  <way id="1" version="2" timestamp="2021-12-31T00:00:00Z" changeset="3" uid="2" user="Ben">
+    <bounds minlat="50.1000000" minlon="7.1000000" maxlat="50.7000000" maxlon="7.7000000"/>
+    <nd ref="1" lat="50.1000000" lon="7.1000000"/>
+    <nd ref="2" lat="50.7000000" lon="7.7000000"/>
+    <tag k="highway" v="service"/>
+  </way>
+  <way id="2" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <bounds minlat="50.4000000" minlon="7.4000000" maxlat="50.6000000" maxlon="7.6000000"/>
+    <nd ref="11" lat="50.4000000" lon="7.4000000"/>
+    <nd ref="12" lat="50.4000000" lon="7.6000000"/>
+    <nd ref="13" lat="50.6000000" lon="7.6000000"/>
+    <nd ref="14" lat="50.6000000" lon="7.4000000"/>
+    <nd ref="11" lat="50.4000000" lon="7.4000000"/>
+  </way>
+  <relation id="1" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <bounds minlat="50.4000000" minlon="7.4000000" maxlat="50.6000000" maxlon="7.6000000"/>
+    <member type="way" ref="2" role="outer">
+      <nd lat="50.4000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.4000000"/>
+    </member>
+    <tag k="landuse" v="meadow"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+
+</osm>
