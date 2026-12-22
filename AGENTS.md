@@ -7,7 +7,7 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 
 ```sh
 cargo build --release --locked
-cargo test --release --locked                       # CI runs this, with Rust 1.99.1
+cargo test --release --locked                       # "unit tests" in CI, with Rust 1.99.1
 cargo test --release --locked --lib <name>          # one test
 cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow test
 ```
