@@ -148,7 +148,7 @@ fn fetch_diff(agent: &ureq::Agent, url: &str, seq: u64) -> Result<Vec<u8>> {
 /// Largest sequence whose state is not newer than `ts` (searching back from
 /// the latest state).
 pub fn sequence_for(agent: &ureq::Agent, url: &str, ts: i64) -> Result<u64> {
-    let latest = fetch_state(agent, url, None)?.context("the replication server has no state.txt")?;
+    let latest = fetch_state(agent, url, None)?.context("the replication server does not have a state.txt")?;
     if latest.timestamp <= ts {
         return Ok(latest.sequence);
     }
@@ -205,7 +205,7 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
         };
         (url, current)
     };
-    let latest = fetch_state(&agent, &url, None)?.context("the replication server has no state.txt")?;
+    let latest = fetch_state(&agent, &url, None)?.context("the replication server does not have a state.txt")?;
     if latest.sequence < current {
         bail!("{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one", latest.sequence);
     }
@@ -244,7 +244,7 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     let ts = match state {
         Some(st) => format_timestamp(st.timestamp),
         None => {
-            eprintln!("replicate: {url} has no state of sequence {last}; data timestamp from the newest element");
+            eprintln!("replicate: {url} does not have a state of sequence {last}; data timestamp from the newest element");
             let base = txn.info("osm_base")?.and_then(|t| parse_timestamp(&t)).unwrap_or(0);
             format_timestamp(report.max_timestamp.max(base))
         }

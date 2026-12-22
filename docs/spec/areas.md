@@ -88,7 +88,7 @@ foreach (into pivot):
   `osm_base_version` content. In dispatcher mode it is written to `area_version.shadow` and renamed on commit
   (`dispatch/dispatcher_stub.cc:201-223,282-287,394-405`). `--rules` also disables the query timeout (`osm3s_query.cc:83-86`).
 - `make-area` outside `--rules` is a hard error. The text is: `Specify --rules to execute a rule. make-area can only appear in rules.`
-  (`dispatch/scripting_core.cc:76-83`). `make-area` exists only in XML. QL has no syntax for it.
+  (`dispatch/scripting_core.cc:76-83`). `make-area` exists only in XML. QL does not have a syntax for it.
 
 ### 3.2 `<make-area from="_" into="_" pivot="" return-area="yes"/>` (`statements/make_area.cc`)
 - If `return-area` is not `yes`/`no`, this static error is raised: `For the attribute "return-area" of the element "make-area" the only allowed values are "yes" or "no", default is "yes".`
@@ -205,7 +205,7 @@ The blocks of one area within the point's block tile are evaluated in storage or
   Whether a border point counts therefore depends on how many blocks report HIT. Verified on a square
   with a hole: members on the outer edges, the hole edges and the hole vertices count. A member exactly on the outer corner
   (where two blocks meet, with no carry segment below) does **not** count. Implement the exact rule.
-- A point in a block tile that has no blocks of the area is outside.
+- A point in a block tile without blocks of the area is outside.
 
 ### 4.3 Ways against DB areas (`collect_ways`, `area_query.cc:824-979`; always `add_border=false`)
 Candidate ways are split with the §3.3 procedure (id = way id) into pieces per block tile. For each block tile T
@@ -216,7 +216,7 @@ that has blocks of a requested area (ascending T), with `areas_T` = requested ar
    the way is already inside), for each block b:
    `r = intersects_inner(piece, b)`. If `r == INTERSECT`, the way is inside: stop this area. If `r == HIT`, set `status[aid] = HIT`
    and stop this area. Otherwise run `has_inner_points(piece, b, &status[aid])`.
-   After all areas: if any `status` value is ≠ 0 and has no HIT bit, the way is inside.
+   After all areas: if any `status` value is ≠ 0 and does not have the HIT bit, the way is inside.
 3. `has_inner_points` (802-821): for each sub-segment (p,q) of the piece, the midpoint is
    `m = (south(T) + ⌊(p.lat_l+q.lat_l)/2⌋, west(T) + ⌊(p.lon_l+q.lon_l)/2⌋)`, where `x_l = x & 0xfffff` is tile-local.
    Then `c = check_area_block(b, m)`. If `c & HIT`, set `st = HIT` (this overwrites the earlier value), else `st ^= c`. All midpoints of a piece and all
@@ -392,7 +392,7 @@ Per element type (expensive filter, 262-392):
   ways inside the bbox. `area(bbox)` with no tag filter = **all areas**.
 - "Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar." is **not** emitted for the
   area half (the check at 1250 is unreachable since the 2022 `Id_Constraint` refactor). It *is* emitted by the closed-way half
-  when the way half has no index-able constraint, e.g. `area(if:id()>3000000000)`: the runtime error is printed, then
+  when the way half does not have an index-able constraint, e.g. `area(if:id()>3000000000)`: the runtime error is printed, then
   all areas still pass through the `if` (verified). `expected/area/area_bbox.err` still lists that error. That file is stale:
   the current binary prints only the way 602 output, with no error.
 - `area(ID)` / `area(id:A,B,…)` in QL is a query with an id constraint (id-query is not standalone for `area`). It returns DB areas with
@@ -418,7 +418,7 @@ input are ignored). Output = **DB areas** + **closed ways** (current) covering a
   `status != OUTSIDE` (**border counts**). Each way is reported once.
   - Verified: `is_in(10.25,20.25)` inside a multipolygon's hole returns the inner-ring **way** (closed) but not the area.
   - The lat/lon variant evaluates the first tile with id ≥ the point's tile, without checking equality. If the point's own tile
-    has no entry, a later tile's entry is evaluated against the point (the L-path test is not tile-checked). This can produce
+    does not have an entry, a later tile's entry is evaluated against the point (the L-path test is not tile-checked). This can produce
     rare false positives. The node-input variant checks the tiles exactly.
 - Fixtures: `is_in(51.2501,7.1501)` → ways 101, 201, 202 (`is_in_101_et_al.out`). `node(10114);is_in` gives the same.
 
@@ -427,7 +427,7 @@ Syntax: `map_to_area;`, `.s map_to_area->.t;`. XML: `<map-to-area from into/>`. 
 - the areas from the AREAS file whose id ∈ {u32(way_id+2400000000) for input ways} ∪ {u32(rel_id+3600000000) for input
   relations} (full scan, missing ids ignored, nodes ignored);
 - **plus** the closed ways of the input (passthrough, so they can serve as implicit areas). Relations do not pass through.
-  Verified: `way(900);way(1);rel(1);rel(2);map_to_area` → way 900 + area 3600000001 (rel 2 has no area).
+  Verified: `way(900);way(1);rel(1);rel(2);map_to_area` → way 900 + area 3600000001 (rel 2 does not have an area).
 
 ## 10. `pivot` (`statements/pivot.cc`)
 Area id → element: `id < 2400000000` → node `id`; `2400000000 < id < 3600000000` → way `id-2400000000`;
@@ -439,7 +439,7 @@ the current DB, and missing ones are skipped.
 - **Quirk**: `node(pivot.s)` *alone* is the standalone pivot statement (`can_standalone("node")`). It returns pivot nodes **and** pivot
   ways (plus input ways) **and** pivot relations. Verified: `area(id:101,2400000900,3600000001)->.a;node(pivot.a)` → node 101,
   way 900, relation 1. Combined with another filter, `node(pivot.s)[…]` returns nodes only.
-- XML `<pivot from into/>` is the standalone statement. QL has no bare `pivot;` (`Unknown type "pivot"`).
+- XML `<pivot from into/>` is the standalone statement. QL does not have a bare `pivot;` (`Unknown type "pivot"`).
 - Fixtures: `way(101);way(pivot)` → way 101 (input passthrough), and `way.b(pivot.a)` with an empty `.b` → empty.
 
 ## 11. Output of areas
@@ -452,7 +452,7 @@ as a derived-like object with no geometry and no metadata (print.cc:315-321):
 - CSV: `::type` = `area`, `::id` = id, tag columns. `::lat`/`::lon` etc. are empty.
 - Order: `out` sorts by id, while `out qt` sorts by area index and then storage order. `limit` counts areas.
 - `out count` adds the tag `areas` (between `relations` and `total`) **only if the query has area access** (area_level > 0),
-  and `total` includes the areas (print.cc:758-773). Verified: `node(101);out count;` has no `areas` tag.
+  and `total` includes the areas (print.cc:758-773). Verified: `node(101);out count;` does not have an `areas` tag.
 
 ## 12. Area timestamp and area_level
 - `area_level` (`scripting_core.cc:74-92`): 2 with `--rules`. Otherwise it is 1 if the parsed script contains `is_in`/coord-query,

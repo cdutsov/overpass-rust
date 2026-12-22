@@ -225,7 +225,7 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     }
     if attic {
         if !empty && !txn.has_attic()? {
-            anyhow::bail!("the database at {} keeps no attic data; import into an empty database", db.path().display());
+            anyhow::bail!("the database at {} does not keep attic data; import into an empty database", db.path().display());
         }
         txn.enable_attic()?;
     }

@@ -24,7 +24,7 @@ Conventions: `S` = the set a statement reads (`_` unless `.name` given), `R` = t
 | way | `u32` (`type_way.h:37`) | ids > 2^32−1 cannot exist; `way(5000000000)` matches nothing (`id_query.cc:112` drops ids > `u32::MAX`) |
 | relation | `u32` (`type_relation.h:56`) | same |
 
-Relation members: `(ref: u64, type ∈ {NODE=1, WAY=2, RELATION=3}, role_id)` (`type_relation.h:36-43`). Way member refs are truncated to 32 bit when looked up (`ref32()`). Roles are an interned string table; role comparison is exact byte equality on the role string (`collect_members.cc:781`). A role string that never occurs in the database has no id: every role-restricted recursion on it returns ∅ (but see §12 quirk Q-R2).
+Relation members: `(ref: u64, type ∈ {NODE=1, WAY=2, RELATION=3}, role_id)` (`type_relation.h:36-43`). Way member refs are truncated to 32 bit when looked up (`ref32()`). Roles are an interned string table; role comparison is exact byte equality on the role string (`collect_members.cc:781`). A role string that never occurs in the database does not have an id: every role-restricted recursion on it returns ∅ (but see §12 quirk Q-R2).
 
 Members/nodes that are referenced but do not exist are silently skipped by every recursion and by every spatial test (no error, no placeholder).
 
@@ -158,7 +158,7 @@ Result = all elements of the requested types that satisfy **every** clause (logi
 | `[k~re]` | key + value regex | it has `k` and `re` matches its value |
 | `[k~""]` | key | identical to `[k]` (empty `regv` is ignored, `query.cc:1357`) |
 | `[k!~re]` | not key+regex | NOT (has `k` and `re` matches value); elements without `k` pass |
-| `[!k]` | `[k!~".*"]` | it has no key `k` (`map_ql_parser.cc:1050`) |
+| `[!k]` | `[k!~".*"]` | it does not have the key `k` (`map_ql_parser.cc:1050`) |
 | `[~kre~vre]` | key regex + value regex | ∃ one tag `(k', v')` with `kre` matching `k'` **and** `vre` matching `v'` |
 | `[~kre!~vre]` | — | static error `In the element "has-kv" regular expressions on keys cannot be combined with negation.` |
 | `[~kre=v]`, `[~kre]` | — | parse error `A regular expression for a key can only be combined with a regular expression as value criterion` |

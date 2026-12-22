@@ -466,7 +466,7 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
     }
     lits.sort();
     lits.dedup();
-    // A prefix that extends another one adds no values.
+    // A prefix that extends another one does not add values.
     let mut out: Vec<Vec<u8>> = Vec::new();
     for l in lits {
         if !out.last().is_some_and(|p| l.starts_with(p)) {
@@ -480,7 +480,7 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
 /// spellings, each at least 3 bytes. The dotless `ı`, which `,i` matches for
 /// `i` as glibc does, counts as `i`: `mini` under `,i` has 36 spellings and
 /// counts 16, as before that rule. Longer sets, such as most words of 5
-/// letters and more under `,i`, give no prefilter.
+/// letters and more under `,i`, do not give a prefilter.
 fn literals_fit(v: &[Vec<u8>]) -> bool {
     if v.iter().any(|l| l.len() < 3) {
         return false;

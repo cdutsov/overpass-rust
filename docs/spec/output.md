@@ -114,8 +114,8 @@ Content-type: application/osm3s+xml        ← per format (§1 table)
 <payload>
 ```
 
-* Status 200, no `Status:` line. Content type has no charset parameter for any format.
-* HEAD / OPTIONS: the query is parsed but not executed (OPTIONS with empty query string uses dummy query `out;`). Headers as above (content type of the requested format), and the payload header is skipped. (C++ still writes the format footer, e.g. `\n</osm>\n`, as body; a correct server drops HEAD bodies anyway — recommended: send no body.)
+* Status 200, no `Status:` line. Content type does not have a charset parameter for any format.
+* HEAD / OPTIONS: the query is parsed but not executed (OPTIONS with empty query string uses dummy query `out;`). Headers as above (content type of the requested format), and the payload header is skipped. (C++ still writes the format footer, e.g. `\n</osm>\n`, as body; a correct server drops HEAD bodies anyway — recommended: do not send a body.)
 * **Runtime errors after the payload header was written** (query timeout, out of memory, missing meta files, …) keep status 200 and are embedded: XML `<remark> runtime error: <msg> </remark>` line at the current position; JSON appended to the `"remark"` member in the footer; CSV silently dropped.
 
 **Errors before the payload header** produce an HTML page (§2.3) regardless of the requested format:
@@ -251,7 +251,7 @@ Geometry adds: `geom` → GEOMETRY|BOUNDS; `bb` → BOUNDS; `center` → CENTER.
 
 Clip bbox validation (static errors, exact texts): `For the attribute "s" of the element "print" the only allowed values are floats between -90.0 and 90.0.` (same for `n`; `w`/`e` with `-180.0 and 180.0`), and `The value of attribute "n" of the element "print" must always be greater or equal than the value of attribute "s".` `w > e` is allowed (crosses the antimeridian). Without a bbox, clipping is disabled.
 
-Data fetched per flags: tags only if TAGS (otherwise elements have no tags at all, in every format); meta only if META; geometry stores only if GEOMETRY|BOUNDS|CENTER.
+Data fetched per flags: tags only if TAGS (otherwise elements do not have tags at all, in every format); meta only if META; geometry stores only if GEOMETRY|BOUNDS|CENTER.
 
 ---
 
@@ -278,7 +278,7 @@ Vertex list `V` = coordinates of `nds` in order. If **any** referenced node is m
 
 Clipping (only with an `out … (s,w,n,e)` bbox): vertex `i` is **kept** iff it is inside the bbox (inclusive integer comparison on `ilat`/`ilon`; if `w > e` longitude matches when `lon ≥ w || lon ≤ e`), or one of its incident segments `(i-1,i)`, `(i,i+1)` intersects the bbox (`Bbox_Double::intersects`, which includes segments with an endpoint inside). Dropped vertices become the missing sentinel (`Quad_Coord(0,0)`).
 
-* **`geom`**: if `V` has no sentinel (including empty `V`) → *Linestring* (all positions valid). Otherwise → *PartialWay*: positions with sentinel are invalid; `has_center/has_bbox` iff at least one valid vertex. Bounds/center from `calc_bounds` (7.4) over valid vertices. Empty-`V` quirk: Linestring with zero points ⇒ `has_bbox` is true with the invalid box `(100,200,100,200)` ⇒ XML/JSON print `minlat 100.0000000 minlon 200.0000000 maxlat 100.0000000 maxlon 200.0000000`, no nd coordinates, JSON `"geometry": [` + `\n  ]`.
+* **`geom`**: if `V` does not have a sentinel (including empty `V`) → *Linestring* (all positions valid). Otherwise → *PartialWay*: positions with sentinel are invalid; `has_center/has_bbox` iff at least one valid vertex. Bounds/center from `calc_bounds` (7.4) over valid vertices. Empty-`V` quirk: Linestring with zero points ⇒ `has_bbox` is true with the invalid box `(100,200,100,200)` ⇒ XML/JSON print `minlat 100.0000000 minlon 200.0000000 maxlat 100.0000000 maxlon 200.0000000`, no nd coordinates, JSON `"geometry": [` + `\n  ]`.
 * **`bb`**: plain min/max over **all** entries of `V` (no antimeridian logic, sentinels included — see 7.5) → box `(minlat,minlon,maxlat,maxlon)`; if `V` empty → no geometry.
 * **`center`**: same min/max, center = `((minlat+maxlat)/2, (minlon+maxlon)/2)`; if `V` empty → none.
 
@@ -342,7 +342,7 @@ If the query has a valid `[bbox:s,w,n,e]` (or `bbox=` CGI param substituted into
 ```
 
 ### 8.4 Element templates
-Opening line is indented 2 spaces. If the element has no child lines it is closed with `/>\n`; otherwise the opening tag ends with `>\n`, children (indented 4 spaces) follow, then `  </name>\n`. "Has children" is decided lazily: the first child printed emits the `>\n`.
+Opening line is indented 2 spaces. If the element does not have child lines it is closed with `/>\n`; otherwise the opening tag ends with `>\n`, children (indented 4 spaces) follow, then `  </name>\n`. "Has children" is decided lazily: the first child printed emits the `>\n`.
 
 **Attributes** (order fixed): `id` (if ID) → [node only: `lat`,`lon` if COORDS|GEOMETRY|BOUNDS|CENTER] → meta (if META and meta present): `version`, `timestamp`, `changeset`, `uid`, `user` (user only if known; escaped).
 
@@ -736,6 +736,6 @@ JSON equivalent: `{…"id": 1\n},\n{\n  "type": "way",…` (single array).
 7. CSV escaping ignores the separator and `\r`; `::user` is never escaped; `@` prefix only in the header.
 8. Every float is `%.7f`; coordinates are computed `ilat/1e7 - 91.0`, `ilon/1e7`; centers `(a+b)/2`.
 9. Order is nodes → ways → relations → areas (only with area level) → derived; `out N` limit spans all groups.
-10. JSON elements of consecutive `out` statements share one array; the first element has no leading comma, all others `,\n`.
+10. JSON elements of consecutive `out` statements share one array; the first element does not have a leading comma, all others `,\n`.
 11. XML document always ends `\n</osm>\n` and JSON `\n\n  ]…\n}\n`, also after runtime errors (footer is unconditional).
 12. Tags are sorted by key (bytewise) for OSM elements and areas; derived/count tags keep their own order.

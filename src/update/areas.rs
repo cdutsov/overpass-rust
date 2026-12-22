@@ -233,7 +233,7 @@ mod tests {
         (areas, blocks)
     }
 
-    /// `area` with `(pivot)` or a recursion clause gives no areas (it read
+    /// `area` with `(pivot)` or a recursion clause does not give areas (it read
     /// every area of the database).
     #[test]
     fn area_statement_with_pivot_or_recursion_gives_no_areas() {

@@ -1095,7 +1095,7 @@ impl<W: Write> Printer<W> {
 }
 
 fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
-    // C++ has no time for meta data it did not find.
+    // C++ does not have a time for meta data it did not find.
     let time = if m.meta.timestamp == 0 { "0000-00-00T00:00:00Z".to_string() } else { format_timestamp(m.meta.timestamp) };
     w!(b, " version=\"{}\" timestamp=\"{time}\" changeset=\"{}\" uid=\"{}\"", m.meta.version, m.meta.changeset, m.meta.uid);
     if let Some(u) = m.user {

@@ -88,7 +88,7 @@ fn latest_cell(cells: Option<&Vec<(Cell, Stamp)>>) -> Option<Cell> {
 /// A new version older than the current state of its element: the state came
 /// from a node or member change after that version, because the version was
 /// not known then (a later batch, or diffs out of order). Returns the time and
-/// version to `rewind` to; the old row then gives no stretch of its own.
+/// version to `rewind` to; the old row then does not give a stretch of its own.
 fn late_version<T>(old: &Option<(T, Meta, Stamp)>, versions: &[Change]) -> Option<(Stamp, u32)> {
     let (first, (_, meta, start)) = (versions.first()?, old.as_ref()?);
     let version = first.meta.map_or(0, |m| m.version);
@@ -141,7 +141,7 @@ impl<V: PartialEq + Copy> Spans<V> {
 
     /// Times inside `after < t < before` at which the value changes, with
     /// whether C++ also sees a change there: not for the end of a gap, which
-    /// leaves no attic entry.
+    /// does not leave an attic entry.
     pub(crate) fn changes(&self, after: Stamp, before: Stamp, out: &mut Vec<(Stamp, bool)>) {
         let mut push = |t: Stamp, seen: bool| {
             if after < t && t < before {
@@ -621,7 +621,7 @@ pub fn apply(txn: &mut WriteTxn, changes: Vec<Change>) -> Result<Stats> {
     let (mut nodes, mut ways, mut rels) = (Vec::new(), Vec::new(), Vec::new());
     for c in changes {
         let Some(m) = &c.meta.filter(|m| m.timestamp != 0) else {
-            anyhow::bail!("element {} has no timestamp, which attic data needs", c.elem.id());
+            anyhow::bail!("element {} does not have a timestamp, which attic data needs", c.elem.id());
         };
         txn.set_user(m.uid, c.user.as_deref().unwrap_or(""))?;
         match &c.elem {

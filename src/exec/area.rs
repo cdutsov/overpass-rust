@@ -385,7 +385,7 @@ impl AreaDb {
     /// Large areas (`pending`: (block tile, area id), ascending) whose
     /// tiles are read on demand; `tiles`: all their block tiles, ascending.
     /// The rectangles are the block tiles joined along their rows (an
-    /// area that large has no finer ones).
+    /// area that large does not have finer ones).
     fn on_demand(pending: Vec<(u32, u32)>, tiles: Vec<u32>) -> AreaDb {
         let rects = tile_rows(&tiles);
         let slots = tiles.iter().map(|_| std::sync::OnceLock::new()).collect();
@@ -1095,7 +1095,7 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(out)
     }
 
-    /// Elements the areas of a set were built from. Areas have no history:
+    /// Elements the areas of a set were built from. Areas do not have a history:
     /// as in C++ this reads current data at any date.
     pub fn pivot(&mut self, s: &Set) -> Result<Set> {
         let at = self.f.time();
@@ -1937,7 +1937,7 @@ mod review_tests {
     }
 
     /// An area whose ring is open (a member way left out because a node of
-    /// it has no position): the point test of the base changes along a line
+    /// it does not have a position): the point test of the base changes along a line
     /// north of the open end, away from any segment. Prints what the fine
     /// rectangles lose.
     #[test]

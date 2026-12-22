@@ -51,7 +51,7 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
             }
             for n in w.nodes.iter().filter(|n| !pos.contains_key(n)) {
                 if !snap.pending_ways(*n)?.contains(&w.id) {
-                    problems.push(Problem { way: w.id, what: format!("missing node {n} has no pending entry") });
+                    problems.push(Problem { way: w.id, what: format!("missing node {n} does not have a pending entry") });
                 }
             }
             // A move of each node must reach the way: its cell lies in the

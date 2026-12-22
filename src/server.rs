@@ -106,7 +106,7 @@ pub async fn serve(db: Arc<Db>, addr: &str, cfg: ServerConfig) -> anyhow::Result
     let listener = axum::serve::ListenerExt::tap_io(listener, |tcp: &mut tokio::net::TcpStream| {
         let _ = tcp.set_nodelay(true);
     });
-    // On SIGTERM (docker stop) or Ctrl-C: accept no new connections and let
+    // On SIGTERM (docker stop) or Ctrl-C: stop accepting connections and let
     // running queries finish (within the stop grace period of the container).
     let shutdown = async {
         let term = async {
@@ -227,7 +227,7 @@ fn substitute_bbox(q: &str, bbox: Option<&String>) -> String {
 
 /// Request parameters like the C++ CGI: the query string wins, except for
 /// a POST with a body (C++ reads the query string of GET, HEAD and OPTIONS
-/// only); otherwise a form-encoded body, or the raw body when it has no
+/// only); otherwise a form-encoded body, or the raw body when it does not have a
 /// `data` field.
 fn request_params(method: &Method, query_string: Option<&str>, body: &[u8]) -> HashMap<String, String> {
     if let Some(q) = query_string.filter(|q| !q.is_empty() && (*method != Method::POST || body.is_empty())) {

@@ -37,7 +37,7 @@ struct Slot {
     /// `size` plus derived elements, which C++ only meets through its
     /// address-space limit.
     bytes: u64,
-    /// The result of `compare`: the name holds no set then.
+    /// The result of `compare`: the name does not hold a set then.
     diff: Option<Rc<diff::DiffSet>>,
 }
 
@@ -421,7 +421,7 @@ pub fn par_map<I: Sync, T: Send>(items: &[I], min: usize, f: impl Fn(&I) -> T + 
 ///
 /// Sections of at least `min` items run on the thread pool while the host
 /// has room for it (`parallel_ok`). Rayon takes a job from the queue of
-/// the pool only when the jobs it runs have no work left to hand out, so
+/// the pool only when the jobs it runs do not have work left to hand out, so
 /// the section of a light query used to wait for the whole running section
 /// of another one (seconds). Hence: while another section is on the pool,
 /// a section starts on its own thread, where a small one ends; after TURN
@@ -1176,7 +1176,7 @@ pub(crate) mod tests {
         });
         let used = on_pool.load(SeqCst);
         if !used {
-            // vacuous when the host had no room for the pool
+            // vacuous when the host did not have room for the pool
             eprintln!("beside_a_long_section: the pool was not used");
         }
         (used, running)
@@ -1184,8 +1184,8 @@ pub(crate) mod tests {
 
     /// A small section does not wait for the long section of another
     /// query on the pool (with one rayon job per section it waited for all
-    /// of it: rayon takes a new job only when the running ones have no work
-    /// left to hand out).
+    /// of it: rayon takes a new job only when the running ones do not have
+    /// work left to hand out).
     #[test]
     fn small_section_does_not_wait_for_a_long_one() {
         let _one = pool_test();

@@ -720,7 +720,7 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     /// C++ "null task": an aggregator over a missing set, or over such an
-    /// aggregator, has no value at all.
+    /// aggregator, does not have a value at all.
     fn null_task(&self, e: &Expr) -> bool {
         match e {
             Expr::Agg { set, name, args } => name != "count" && (self.set_of(set.as_deref().unwrap_or("_")).is_none() || args.first().is_some_and(|a| self.null_task(a))),

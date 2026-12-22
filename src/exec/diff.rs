@@ -748,7 +748,7 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn print_diff(&mut self, d: &DiffSet, o: &OutOpts, deletions: bool) -> Result<()> {
         // `out count` keeps its tags for the count alone.
         let fl = super::print::out_flags(o) & if o.count { !TAGS } else { !0 };
-        // A node of which only the id is known has no position to show.
+        // A node of which only the id is known does not have a position to show.
         self.print_pairs("node", &d.nodes, fl, deletions, |e| (GeomOut::default(), if e.side == Side::Elsewhere { !ANY_POS } else { !0 }), |e| Item::Node(&e.elem))?;
         self.print_pairs("way", &d.ways, fl, deletions, |e| (way_out(&e.geom, fl), !0), |e| Item::Way(&e.elem))?;
         self.print_pairs("relation", &d.rels, fl, deletions, |e| (rel_out(&e.elem, &e.geom, fl), !0), |e| Item::Relation(&e.elem))?;

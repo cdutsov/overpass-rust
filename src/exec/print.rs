@@ -74,7 +74,7 @@ pub(crate) fn cpp_keeps_partial_way(idx: u32) -> bool {
 
 /// Way positions as the C++ geometry store yields them: with a missing
 /// node, only ways whose C++ index stores geometry (compound, bit 0 clear)
-/// keep their other positions; others have no geometry at all.
+/// keep their other positions; others do not have a geometry at all.
 pub fn cpp_way_positions(v: Vec<Option<Pt>>, idx: u32) -> Vec<Option<Pt>> {
     if v.iter().any(|p| p.is_none()) && !cpp_keeps_partial_way(idx) {
         return Vec::new();

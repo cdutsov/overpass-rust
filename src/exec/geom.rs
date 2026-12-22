@@ -1299,7 +1299,7 @@ impl PolyTest {
     }
 
     /// Way test at the three shifts. A line whose box misses the box of the
-    /// polygon at a shift has no vertex, midpoint or crossing there: the
+    /// polygon at a shift does not have a vertex, midpoint or crossing there: the
     /// even-odd ray of a point outside the box crosses the closed ring an
     /// even number of times, or not at all.
     pub fn matches_line(&self, v: &[Pt], add_border: bool) -> bool {

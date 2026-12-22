@@ -62,7 +62,7 @@ Suffix extraction `double_suffix(s)` (`utils.h:90`): if `s==""` → `""`. Run `s
 
 | name | C++ | rule |
 |---|---|---|
-| `I(n)` | `to_string(int64/uint64/uint32)` (`utils.h:46`; `setprecision` has no effect on integers) | plain decimal, `-` sign for negatives, no grouping |
+| `I(n)` | `to_string(int64/uint64/uint32)` (`utils.h:46`; `setprecision` does not have an effect on integers) | plain decimal, `-` sign for negatives, no grouping |
 | `G14(x)` | `to_string(double)` = `ostream << setprecision(14) << x` ≡ `printf("%.14g")` | see below |
 | `FIX(x,p)` | `fixed_to_string(x,p)` (`utils.h:55`) ≡ `printf("%.{p}f")` | exactly `p` decimals; used with p=3 (length, angle) and p=7 (lat/lon) |
 
@@ -171,7 +171,7 @@ allowed in every context. Element/member functions take **no arguments and no se
 When an element is "in context" the evaluator sees: element kind, the skeleton (id, way `nds`,
 relation `members`), its tags (vector of `(key,value)` in storage order), its geometry (§10.1, only
 loaded if some sub-expression needs geometry), its metadata (only for nodes/ways/relations and only
-if needed) and the user name. **Areas and deriveds have no metadata; areas have no geometry**
+if needed) and the user name. **Areas and deriveds do not have metadata; areas do not have a geometry**
 (`statements/evaluator.cc:431-444`). Derived elements' geometry is their stored `::geom` (may be
 absent).
 
@@ -332,7 +332,7 @@ Distinct-member counting for relations (`tag_value.cc:733-780`): filter members 
 count runs of adjacent entries that are **equal in `(ref, type, role)`**. Thus the same object
 referenced with two different roles counts twice. C++ uses `std::sort` (unstable); for ≤16 members
 libstdc++ is effectively stable — implement as a *stable* sort by `(type,ref)` then count adjacent
-distinct `(type,ref,role)`. Role lookup: a role string never seen in the database has no id → count
+distinct `(type,ref,role)`. Role lookup: a role string never seen in the database does not have an id → count
 `0`. `count_*` keyword arguments are bare words `nodes`, `ways`, `relations`, `rels`; the role must
 be a single literal.
 
@@ -750,7 +750,7 @@ sorted by `(key,value)` at creation; then special `_…` tags appended):
 * XML (`output_formats/output_xml.cc:555`): `<{type} id="{id}">` (every `out` mode includes the
   id); tags (modes with TAGS: body/tags/meta) `<tag k="…" v="…"/>` in stored order, XML-escaped, empty values
   printed; self-closing `<{type} id="…"/>` when nothing inside. Areas printed via the same path use
-  type `area` and no geometry. Derived elements have no metadata (`out meta` prints nothing extra).
+  type `area` and no geometry. Derived elements do not have metadata (`out meta` prints nothing extra).
 * Geometry (`output_xml.cc:191-284`), first matching branch, indent starts at 4 spaces, nested +2:
   1. `GEOMETRY` flag (`out geom`) and components → for each non-null component
      `<group>` … recursive … `</group>` (Null components give an empty group);

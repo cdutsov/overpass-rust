@@ -470,7 +470,7 @@ impl<'d> HistoryLoader<'d> {
 
     pub fn add(&mut self, c: Change) -> Result<()> {
         let Some(m) = c.meta.filter(|m| m.timestamp != 0) else {
-            bail!("element {} has no timestamp, which attic data needs", c.elem.id());
+            bail!("element {} does not have a timestamp, which attic data needs", c.elem.id());
         };
         let stage = stage_of(&c.elem);
         if let Some(l) = self.elem.last() {
