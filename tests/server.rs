@@ -6,8 +6,11 @@ use overpass::store::Db;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+/// The tests time their server: one at a time, also on a machine with few cores.
+static ONE: Mutex<()> = Mutex::new(());
 
 /// A database whose `out meta` answer is about 35 MB: more than the socket
 /// buffers of a loopback connection hold, so the server sees a slow client.
@@ -92,6 +95,7 @@ fn read_slowly(c: &mut TcpStream, pause: Duration, rounds: usize) -> Vec<u8> {
 
 #[test]
 fn slow_client_gets_the_whole_answer_and_does_not_hold_the_query() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (db, dir) = big_db("slow");
     let addr = start(db, ServerConfig { max_concurrent: 2, ..Default::default() });
 
@@ -116,6 +120,7 @@ fn slow_client_gets_the_whole_answer_and_does_not_hold_the_query() {
 
 #[test]
 fn stalled_client_loses_the_answer() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (db, dir) = big_db("stall");
     let cfg = ServerConfig { max_concurrent: 2, client_stall: Duration::from_secs(2), ..Default::default() };
     let addr = start(db, cfg);
@@ -133,6 +138,7 @@ fn stalled_client_loses_the_answer() {
 
 #[test]
 fn without_spool_the_query_waits_for_the_client() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     // --spool-max 0: the old behaviour, the time spent waiting counts against [timeout:]
     let (db, dir) = big_db("nospool");
     let addr = start(db, ServerConfig { max_concurrent: 2, spool_max: 0, ..Default::default() });
@@ -147,6 +153,7 @@ fn without_spool_the_query_waits_for_the_client() {
 
 #[test]
 fn query_that_gives_up_on_its_client_does_not_end_the_answer_regularly() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     // without a spool, a client that reads nothing until the query thread stops waiting
     // for it ([timeout:1] and 1 s more), then reads what there is
     let (db, dir) = big_db("giveup");
@@ -169,6 +176,7 @@ fn query_that_gives_up_on_its_client_does_not_end_the_answer_regularly() {
 
 #[test]
 fn client_that_goes_away_stops_its_query() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (db, dir) = big_db("gone");
     let addr = start(db, ServerConfig { max_concurrent: 2, ..Default::default() });
     // a query that computes for minutes before its first output
@@ -203,6 +211,7 @@ fn client_that_goes_away_stops_its_query() {
 
 #[test]
 fn post_with_a_query_string_runs_its_body() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (db, dir) = big_db("postqs");
     let addr = start(db, ServerConfig::default());
     let ask = |path: &str, body: &str| {
