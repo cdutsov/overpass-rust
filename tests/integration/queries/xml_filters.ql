@@ -1,0 +1,1 @@
+<osm-script output="csv" output-config="::type,::id,name;false"><query type="node"><has-kv k="amenity" v="restaurant"/><has-kv k="cuisine"/><has-kv k="cuisine" modv="not" v="italian"/><has-kv k="name" regv="^R" case="ignore"/><has-kv k="website" modv="not" regv="."/></query><print/></osm-script>

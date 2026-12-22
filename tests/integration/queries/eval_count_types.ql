@@ -1,0 +1,1 @@
+[out:json];(node(1107468612);way(6065796);rel(5217100);area[name=Planken];);make s nodes=count(nodes),ways=count(ways),relations=count(relations),deriveds=count(deriveds),nwr=count(nwr),nw=count(nw),wr=count(wr),nr=count(nr);out;

@@ -1,0 +1,1 @@
+[out:csv(class,n;false)];node[amenity=bench];for(lat()<47.06?"a":lat()<47.08?"b":lat()<47.10?"c":lat()<47.12?"d":lat()<47.14?"e":lat()<47.16?"f":lat()<47.18?"g":lat()<47.20?"h":lat()<47.22?"i":"j"){make s class=_.val,n=count(nodes);out;}

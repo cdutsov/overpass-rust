@@ -1,0 +1,231 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z" areas="2026-01-01T21:21:30Z"/>
+
+  <way id="484270256">
+    <nd ref="4770122045"/>
+    <nd ref="4770122082"/>
+    <nd ref="4770122083"/>
+    <nd ref="9220765924"/>
+    <nd ref="4770122057"/>
+    <nd ref="4770122058"/>
+    <nd ref="4770122049"/>
+    <nd ref="4770122067"/>
+    <nd ref="4770122061"/>
+    <nd ref="4770122063"/>
+    <nd ref="4770122038"/>
+    <nd ref="4770122051"/>
+    <nd ref="4770122052"/>
+    <nd ref="4770122046"/>
+    <nd ref="4770122050"/>
+    <nd ref="6196570933"/>
+    <nd ref="6196570931"/>
+    <nd ref="6218712310"/>
+    <nd ref="4770122070"/>
+    <nd ref="4770122055"/>
+    <nd ref="4770122084"/>
+    <nd ref="4770122073"/>
+    <nd ref="4770122060"/>
+    <nd ref="4770122024"/>
+    <nd ref="4770122078"/>
+    <nd ref="2504965247"/>
+    <nd ref="4770122035"/>
+    <nd ref="4770122064"/>
+    <nd ref="2504965785"/>
+    <nd ref="4786849480"/>
+    <nd ref="4770122026"/>
+    <nd ref="12474497803"/>
+    <nd ref="4770122036"/>
+    <nd ref="4770122025"/>
+    <nd ref="4770122042"/>
+    <nd ref="4786849441"/>
+    <nd ref="4770122041"/>
+    <nd ref="4770122074"/>
+    <nd ref="4770122069"/>
+    <nd ref="4770122059"/>
+    <nd ref="4770122072"/>
+    <nd ref="4770122027"/>
+    <nd ref="4770122086"/>
+    <nd ref="3668934110"/>
+    <nd ref="3668934111"/>
+    <nd ref="4107966590"/>
+    <nd ref="9726536995"/>
+    <nd ref="3668934112"/>
+    <nd ref="3015986354"/>
+    <nd ref="5181409205"/>
+    <nd ref="326090074"/>
+    <nd ref="5181409204"/>
+    <nd ref="3668934113"/>
+    <nd ref="3668934114"/>
+    <nd ref="4770122075"/>
+    <nd ref="4770122034"/>
+    <nd ref="4771132851"/>
+    <nd ref="4770122044"/>
+    <nd ref="4770122077"/>
+    <nd ref="4770122085"/>
+    <nd ref="4771132844"/>
+    <nd ref="4770122032"/>
+    <nd ref="4770122037"/>
+    <nd ref="4770122048"/>
+    <nd ref="10069314564"/>
+    <nd ref="10069314563"/>
+    <nd ref="4771132840"/>
+    <nd ref="4770122080"/>
+    <nd ref="4770122040"/>
+    <nd ref="4770122029"/>
+    <nd ref="4770122066"/>
+    <nd ref="4770122068"/>
+    <nd ref="4770122043"/>
+    <nd ref="4770122081"/>
+    <nd ref="4770122065"/>
+    <nd ref="4770122076"/>
+    <nd ref="4770122053"/>
+    <nd ref="4770122028"/>
+    <nd ref="4770122079"/>
+    <nd ref="4770122022"/>
+    <nd ref="4771132824"/>
+    <nd ref="4770122031"/>
+    <nd ref="4771132846"/>
+    <nd ref="4770122023"/>
+    <nd ref="4770122021"/>
+    <nd ref="336441353"/>
+    <nd ref="4770122045"/>
+    <tag k="landuse" v="retail"/>
+  </way>
+  <area id="3601155955">
+    <tag k="ISO3166-1" v="LI"/>
+    <tag k="ISO3166-1:alpha2" v="LI"/>
+    <tag k="ISO3166-1:alpha3" v="LIE"/>
+    <tag k="ISO3166-1:numeric" v="438"/>
+    <tag k="admin_level" v="2"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="default_language" v="de"/>
+    <tag k="flag" v="https://upload.wikimedia.org/wikipedia/commons/4/47/Flag_of_Liechtenstein.svg"/>
+    <tag k="int_name" v="Liechtenstein"/>
+    <tag k="land_area" v="administrative"/>
+    <tag k="name" v="Liechtenstein"/>
+    <tag k="name:ar" v="ليختنشتاين"/>
+    <tag k="name:arc" v="ܠܝܟܛܢܫܛܝܢ"/>
+    <tag k="name:be" v="Лiхтэнштэйн"/>
+    <tag k="name:bs" v="Lihtenštajn"/>
+    <tag k="name:ca" v="Liechtenstein"/>
+    <tag k="name:ckb" v="لیختنشتاین"/>
+    <tag k="name:cs" v="Lichtenštejnsko"/>
+    <tag k="name:de" v="Liechtenstein"/>
+    <tag k="name:el" v="Λίχτενσταϊν"/>
+    <tag k="name:en" v="Liechtenstein"/>
+    <tag k="name:eo" v="Liĥtenŝtejno"/>
+    <tag k="name:es" v="Liechtenstein"/>
+    <tag k="name:fa" v="لیختن‌اشتاین"/>
+    <tag k="name:fi" v="Liechtenstein"/>
+    <tag k="name:fo" v="Liktinstein"/>
+    <tag k="name:fr" v="Liechtenstein"/>
+    <tag k="name:fy" v="Lychtenstein"/>
+    <tag k="name:gn" v="Liechytenteĩ"/>
+    <tag k="name:grc" v="Λευχεντία"/>
+    <tag k="name:hr" v="Lihtenštajn"/>
+    <tag k="name:ia" v="Liechtenstein"/>
+    <tag k="name:io" v="Liechtenstein"/>
+    <tag k="name:is" v="Liechtenstein"/>
+    <tag k="name:it" v="Liechtenstein"/>
+    <tag k="name:ja" v="リヒテンシュタイン"/>
+    <tag k="name:jbo" v="lixtenctain"/>
+    <tag k="name:ku" v="Lînxiniştayn"/>
+    <tag k="name:la" v="Lichtenstenum"/>
+    <tag k="name:lt" v="Lichtenšteinas"/>
+    <tag k="name:lv" v="Lihtenšteina"/>
+    <tag k="name:mi" v="Rīkeneteina"/>
+    <tag k="name:mk" v="Лихтенштајн"/>
+    <tag k="name:nds" v="Liechtensteen"/>
+    <tag k="name:nl" v="Liechtenstein"/>
+    <tag k="name:pa" v="ਲੀਖਟਨਸ਼ਟਾਈਨ"/>
+    <tag k="name:pl" v="Liechtenstein"/>
+    <tag k="name:pt" v="Listenstaine"/>
+    <tag k="name:ru" v="Лихтенштейн"/>
+    <tag k="name:se" v="Liechtenstein"/>
+    <tag k="name:sk" v="Lichtenštajnsko"/>
+    <tag k="name:sl" v="Lihtenštajn"/>
+    <tag k="name:smn" v="Liechtenstein"/>
+    <tag k="name:sms" v="Liechtensteiʹnn"/>
+    <tag k="name:sr" v="Лихтенштајн"/>
+    <tag k="name:sr-Latn" v="Lihtenštajn"/>
+    <tag k="name:syc" v="ܠܝܟܛܢܫܛܝܢ"/>
+    <tag k="name:szl" v="Liechtenstein"/>
+    <tag k="name:ta" v="லீக்கின்ஸ்டைன்"/>
+    <tag k="name:th" v="ประเทศลีชเทินชไตน์"/>
+    <tag k="name:tok" v="ma Lisensan"/>
+    <tag k="name:tzl" v="Lic'htenschtain"/>
+    <tag k="name:uk" v="Ліхтенштейн"/>
+    <tag k="name:ur" v="لخٹنشٹائن"/>
+    <tag k="name:vo" v="Ligtänstän"/>
+    <tag k="name:zh" v="列支敦士登 / 列支敦斯登"/>
+    <tag k="name:zh-Hans" v="列支敦士登"/>
+    <tag k="name:zh-Hant" v="列支敦斯登"/>
+    <tag k="official_name" v="Fürstentum Liechtenstein"/>
+    <tag k="official_name:ca" v="Principat de Liechtenstein"/>
+    <tag k="official_name:cs" v="Lichtenštejnské knížectví"/>
+    <tag k="official_name:de" v="Fürstentum Liechtenstein"/>
+    <tag k="official_name:en" v="Principality of Liechtenstein"/>
+    <tag k="official_name:eo" v="Princlando Liĥtenŝtejno"/>
+    <tag k="official_name:es" v="Principado de Liechtenstein"/>
+    <tag k="official_name:fi" v="Liechtensteinin ruhtinaskunta"/>
+    <tag k="official_name:fr" v="Principauté du Liechtenstein"/>
+    <tag k="official_name:gn" v="Liechytenteĩ Mburuvichavete ra'y rekuái"/>
+    <tag k="official_name:grc" v="Πριγκιπᾶτον τῆς Λευχεντίας"/>
+    <tag k="official_name:is" v="Furstadæmið Liechtenstein"/>
+    <tag k="official_name:la" v="Principatus Lichtensteni"/>
+    <tag k="official_name:mk" v="Кнежевство Лихтенштајн"/>
+    <tag k="official_name:pl" v="Księstwo Liechtensteinu"/>
+    <tag k="official_name:pt" v="Principado de Liechtenstein"/>
+    <tag k="official_name:ru" v="Княжество Лихтенштейн"/>
+    <tag k="official_name:sk" v="Lichtenštajnské kniežatstvo"/>
+    <tag k="official_name:th" v="ราชรัฐลีชเทินชไตน์"/>
+    <tag k="ref:nuts" v="LI0;LI00;LI000"/>
+    <tag k="ref:nuts:1" v="LI0"/>
+    <tag k="ref:nuts:2" v="LI00"/>
+    <tag k="ref:nuts:3" v="LI000"/>
+    <tag k="timezone" v="Europe/Vaduz"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q347"/>
+    <tag k="wikipedia" v="de:Liechtenstein"/>
+  </area>
+  <area id="3601155956">
+    <tag k="ISO3166-2" v="LI-11"/>
+    <tag k="admin_level" v="8"/>
+    <tag k="bfs:BEZIRKSNR" v="0"/>
+    <tag k="bfs:GEMFLAECHE" v="1728"/>
+    <tag k="bfs:GEMNAME" v="Vaduz (LI)"/>
+    <tag k="bfs:KANTONSNR" v="0"/>
+    <tag k="bfs:OBJECTID" v="249965;249930;250080;250018;249890;249898;249884"/>
+    <tag k="bfs:OBJECTORIG" v="BFS"/>
+    <tag k="bfs:OBJECTVAL" v="7001"/>
+    <tag k="bfs:SEENR" v="0"/>
+    <tag k="bfs:YEAROFCHAN" v="1997"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="name" v="Vaduz"/>
+    <tag k="name:de" v="Vaduz"/>
+    <tag k="name:el" v="Βαντούζ"/>
+    <tag k="name:fr" v="Vaduz"/>
+    <tag k="name:grc" v="Ἡδεῖα Κοιλάς"/>
+    <tag k="name:it" v="Vaduz"/>
+    <tag k="name:pa" v="ਫ਼ਾਦੁਤਸ"/>
+    <tag k="name:sr" v="Вадуц"/>
+    <tag k="name:ur" v="فادوتس"/>
+    <tag k="source" v="GG25 swisstopo 2010"/>
+    <tag k="source:url" v="http://wiki.openstreetmap.org/wiki/DE:Grenzen_der_Schweiz"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q1844"/>
+    <tag k="wikipedia" v="de:Vaduz"/>
+  </area>
+  <area id="3601156142">
+    <tag k="admin_level" v="6"/>
+    <tag k="boundary" v="administrative"/>
+    <tag k="name" v="Oberland"/>
+    <tag k="type" v="boundary"/>
+    <tag k="wikidata" v="Q25619881"/>
+    <tag k="wikipedia" v="de:Oberland (Liechtenstein)"/>
+  </area>
+
+</osm>

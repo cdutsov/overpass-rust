@@ -1,0 +1,12 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-03-02T00:00:00Z"/>
+
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="6" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two">
+    <tag k="amenity" v="bar"/>
+    <tag k="name" v="Vanini Bar"/>
+  </node>
+
+</osm>

@@ -1,0 +1,1 @@
+<osm-script><id-query type="relation" ref="5217100" into="m"/><recurse type="down-rel" from="m"/><print mode="count"/><id-query type="node" ref="49939552" into="n"/><recurse type="up" from="n"/><print mode="count"/><recurse type="up-rel" from="n"/><print mode="count"/></osm-script>

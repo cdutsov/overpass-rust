@@ -1,0 +1,82 @@
+HTTP 200
+node	32011242	Planken
+node	240070712	Bendern
+node	240077147	Schellenberg
+node	240079149	Schaan
+node	240080206	Gamprin
+node	240092661	Triesen
+node	240100249	Balzers
+node	240106262	Triesenberg
+node	240120066	Ruggell
+node	347290636	Malbun
+node	935278222	Landtag des Fürstentums Liechtenstein
+node	1796218506	Steg
+node	1887823668	Forst Hilti
+node	1911099986	Jugendherberge Schaan-Vaduz
+node	1932181216	Vaduz
+node	3022807519	Eschen
+node	3022807520	Mauren
+node	3696525426	Liechtenstein
+node	4231615562	Schatzkammer Liechtenstein
+node	4233958501	Josef Gabriel von Rheinberger-Statue
+node	4348663297	Pfadibrunnen
+node	4473094316	Banque Havilland
+node	4788724038	Hotel Engel
+node	4831360283	Oberdorf
+node	5691208622	Geschichte seit der Gründung des Fürstentums
+node	5691208623	Geographie
+node	5691208624	Wirtschaft
+node	5691208625	Religion
+node	5691208626	Aus der Geschichte des Fürstenhauses
+node	5691208627	Die Fürstliche Familie
+node	5691244521	Der Staat
+node	5691244522	Die Geschichte bis zur Gründung des Fürstentums 1719
+node	5691244523	Schloss Vaduz
+node	5691245121	Vaduz
+node	5752404321	Russendenkmal
+node	6608977785	Liechtensteinische Treuhandkammer
+node	9723046434	Regierung des Fürstentums Liechtenstein
+node	9798887324	Schweizerisches Generalkonsulat
+node	9943405803	Staatsgerichtshof des Fürstentums Liechtenstein
+node	9990578417	Centrum für Kunst
+node	9993671652	Honorarkonsul der Bundesrepublik Deutschland
+node	12899535317	Republik Österreich
+way	144544492	Geografischer Mittelpunkt von Liechtenstein
+way	159018431	Rhein
+way	243055643	Liechtensteinisches Landesmuseum Vaduz
+way	424375869	Rhein
+way	437733962	Burg Gutenberg
+way	470409255	Hilti
+way	651764121	Schloss Vaduz
+way	1417928671	Rhein
+way	1417928672	Rhein
+relation	8497	Rhein-Route
+relation	12464	Seen-Route
+relation	16239	Österreich
+relation	19664	Seen-Route
+relation	27939	Cycling in Switzerland
+relation	51701	Schweiz/Suisse/Svizzera/Svizra
+relation	74942	Vorarlberg
+relation	75164	Frastanz
+relation	76682	Nenzing
+relation	102638	Rhein-Route
+relation	102666	Österreich - Schweiz
+relation	102877	Österreich — Liechtenstein
+relation	123924	Rhein
+relation	302442	Schweizer Hauptstrassen
+relation	1155955	Liechtenstein
+relation	1155956	Vaduz
+relation	1252853	Schloss Vaduz
+relation	1550322	Österreich — Schweiz / Suisse / Svizzera
+relation	1665395	Via Alpina Red
+relation	1686631	Graubünden/Grischun/Grigioni
+relation	1687006	St. Gallen
+relation	2128682	Rätikon
+relation	2171555	EuroVelo 15 - Rheinradweg
+relation	2668952	European Union / Union Européenne / Europäische Union
+relation	11342353	Appenzeller Alpen
+relation	12579662	Via Alpina Grün
+relation	12729625	Eurozone / Zone euro
+relation	13376469	European Union Member States / États membres de l'Union Européenne / Mitgliedstaaten der Europäischen Union
+relation	17439060	Westösterreich
+relation	17537071	Ostschweiz

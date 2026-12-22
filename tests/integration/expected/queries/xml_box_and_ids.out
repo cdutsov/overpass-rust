@@ -1,0 +1,38 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <node id="1107468612"/>
+  <node id="5029136073"/>
+  <node id="5029136074"/>
+  <node id="5029136076"/>
+  <way id="6065796">
+    <nd ref="5489321558"/>
+    <nd ref="49939552"/>
+    <nd ref="1338455806"/>
+    <nd ref="2484142829"/>
+    <nd ref="2484142831"/>
+    <nd ref="2484142833"/>
+    <nd ref="8427291838"/>
+    <nd ref="268235490"/>
+  </way>
+  <relation id="5217100">
+    <tag k="colour" v="#f1e800"/>
+    <tag k="gtfs:feed" v="AT-VVV"/>
+    <tag k="gtfs:route_id" v="at:vvv:470:"/>
+    <tag k="name" v="Bus 470"/>
+    <tag k="network" v="Verkehrsverbund Vorarlberg"/>
+    <tag k="network:guid" v="AT-VVV"/>
+    <tag k="network:short" v="VVV"/>
+    <tag k="network:wikidata" v="Q2516495"/>
+    <tag k="network:wikipedia" v="de:Verkehrsverbund Vorarlberg"/>
+    <tag k="operator" v="Landbus Oberes Rheintal"/>
+    <tag k="ref" v="470"/>
+    <tag k="route_master" v="bus"/>
+    <tag k="type" v="route_master"/>
+    <tag k="website" v="https://www.vmobil.at/"/>
+  </relation>
+
+</osm>

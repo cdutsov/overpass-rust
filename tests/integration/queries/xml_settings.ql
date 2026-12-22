@@ -1,0 +1,1 @@
+<osm-script output="json" timeout="25" element-limit="64000000" bbox="47.13,9.51,47.15,9.53" name="x"><query type="node"><has-kv k="amenity" v="pharmacy"/><newer than="2025-01-01T00:00:00Z"/></query><print/></osm-script>

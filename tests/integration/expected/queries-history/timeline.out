@@ -1,0 +1,47 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-03-02T00:00:00Z"/>
+
+  <timeline id="1">
+    <tag k="reftype" v="node"/>
+    <tag k="ref" v="4759902921"/>
+    <tag k="refversion" v="4"/>
+    <tag k="created" v="2024-09-18T19:17:09Z"/>
+    <tag k="expired" v="2026-02-01T12:00:00Z"/>
+  </timeline>
+  <timeline id="2">
+    <tag k="reftype" v="node"/>
+    <tag k="ref" v="4759902921"/>
+    <tag k="refversion" v="5"/>
+    <tag k="created" v="2026-02-01T12:00:00Z"/>
+    <tag k="expired" v="2026-03-01T12:00:00Z"/>
+  </timeline>
+  <timeline id="3">
+    <tag k="reftype" v="node"/>
+    <tag k="ref" v="4759902921"/>
+    <tag k="refversion" v="6"/>
+    <tag k="created" v="2026-03-01T12:00:00Z"/>
+  </timeline>
+  <timeline id="4">
+    <tag k="reftype" v="node"/>
+    <tag k="ref" v="4759754443"/>
+    <tag k="refversion" v="10"/>
+    <tag k="created" v="2024-08-28T18:34:42Z"/>
+    <tag k="expired" v="2026-03-01T12:00:00Z"/>
+  </timeline>
+  <timeline id="5">
+    <tag k="reftype" v="node"/>
+    <tag k="ref" v="4759754443"/>
+    <tag k="refversion" v="11"/>
+    <tag k="created" v="2026-03-01T12:00:00Z"/>
+  </timeline>
+  <timeline id="6">
+    <tag k="reftype" v="way"/>
+    <tag k="ref" v="6065796"/>
+    <tag k="refversion" v="28"/>
+    <tag k="created" v="2025-07-04T07:07:11Z"/>
+  </timeline>
+
+</osm>

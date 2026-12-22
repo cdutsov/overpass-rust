@@ -1,0 +1,17 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <place id="42">
+    <point lat="47.1400000" lon="9.5200000"/>
+    <tag k="name" v="here"/>
+  </place>
+  <place id="42">
+    <center lat="47.1400000" lon="9.5200000"/>
+    <tag k="name" v="here"/>
+  </place>
+  <place id="42"/>
+
+</osm>

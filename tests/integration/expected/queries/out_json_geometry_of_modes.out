@@ -1,0 +1,160 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "way",
+  "id": 28712183,
+  "bounds": {
+    "minlat": 47.1405751,
+    "minlon": 9.5217126,
+    "maxlat": 47.1408438,
+    "maxlon": 9.5220764
+  }
+},
+{
+  "type": "way",
+  "id": 28712183,
+  "center": {
+    "lat": 47.1407095,
+    "lon": 9.5218945
+  },
+  "tags": {
+    "addr:city": "Vaduz",
+    "addr:country": "LI",
+    "addr:housenumber": "6",
+    "addr:postcode": "9490",
+    "addr:street": "Städtle",
+    "amenity": "townhall",
+    "building": "public",
+    "building:colour": "lightyellow",
+    "building:levels": "4",
+    "image": "https://photos.app.goo.gl/fBRMG3AZtZCPQyS86",
+    "name": "Rathaus Vaduz",
+    "opening_hours": "Mo-Fr 08:30-11:30,14:00-17:00",
+    "roof:levels": "0",
+    "roof:shape": "gabled",
+    "wheelchair": "yes",
+    "wikidata": "Q1795304",
+    "wikimedia_commons": "Category:Rathaus, Vaduz",
+    "wikipedia": "de:Rathaus (Vaduz)"
+  }
+},
+{
+  "type": "way",
+  "id": 28712183,
+  "bounds": {
+    "minlat": 47.1405751,
+    "minlon": 9.5217126,
+    "maxlat": 47.1408438,
+    "maxlon": 9.5220764
+  },
+  "nodes": [
+    315636973,
+    315636974,
+    3015986426,
+    9723046556,
+    2504965186,
+    315636975,
+    9723046557,
+    315636976,
+    9718035608,
+    9718035609,
+    9723046558,
+    9718035610,
+    9718035607,
+    315636973
+  ],
+  "geometry": [
+    { "lat": 47.1406526, "lon": 9.5217126 },
+    { "lat": 47.1405751, "lon": 9.5218435 },
+    { "lat": 47.1406033, "lon": 9.5218795 },
+    { "lat": 47.1406168, "lon": 9.5218968 },
+    { "lat": 47.1407265, "lon": 9.5220371 },
+    { "lat": 47.1407572, "lon": 9.5220764 },
+    { "lat": 47.1407957, "lon": 9.5220114 },
+    { "lat": 47.1408341, "lon": 9.5219463 },
+    { "lat": 47.1408155, "lon": 9.5219225 },
+    { "lat": 47.1408438, "lon": 9.5218747 },
+    { "lat": 47.1408249, "lon": 9.5218506 },
+    { "lat": 47.1408061, "lon": 9.5218264 },
+    { "lat": 47.1407783, "lon": 9.5218734 },
+    { "lat": 47.1406526, "lon": 9.5217126 }
+  ]
+},
+{
+  "type": "way",
+  "id": 28712183,
+  "timestamp": "2025-12-01T11:25:36Z",
+  "version": 17,
+  "changeset": 0,
+  "user": "",
+  "uid": 0,
+  "bounds": {
+    "minlat": 47.1405751,
+    "minlon": 9.5217126,
+    "maxlat": 47.1408438,
+    "maxlon": 9.5220764
+  },
+  "nodes": [
+    315636973,
+    315636974,
+    3015986426,
+    9723046556,
+    2504965186,
+    315636975,
+    9723046557,
+    315636976,
+    9718035608,
+    9718035609,
+    9723046558,
+    9718035610,
+    9718035607,
+    315636973
+  ],
+  "geometry": [
+    { "lat": 47.1406526, "lon": 9.5217126 },
+    { "lat": 47.1405751, "lon": 9.5218435 },
+    { "lat": 47.1406033, "lon": 9.5218795 },
+    { "lat": 47.1406168, "lon": 9.5218968 },
+    { "lat": 47.1407265, "lon": 9.5220371 },
+    { "lat": 47.1407572, "lon": 9.5220764 },
+    { "lat": 47.1407957, "lon": 9.5220114 },
+    { "lat": 47.1408341, "lon": 9.5219463 },
+    { "lat": 47.1408155, "lon": 9.5219225 },
+    { "lat": 47.1408438, "lon": 9.5218747 },
+    { "lat": 47.1408249, "lon": 9.5218506 },
+    { "lat": 47.1408061, "lon": 9.5218264 },
+    { "lat": 47.1407783, "lon": 9.5218734 },
+    { "lat": 47.1406526, "lon": 9.5217126 }
+  ],
+  "tags": {
+    "addr:city": "Vaduz",
+    "addr:country": "LI",
+    "addr:housenumber": "6",
+    "addr:postcode": "9490",
+    "addr:street": "Städtle",
+    "amenity": "townhall",
+    "building": "public",
+    "building:colour": "lightyellow",
+    "building:levels": "4",
+    "image": "https://photos.app.goo.gl/fBRMG3AZtZCPQyS86",
+    "name": "Rathaus Vaduz",
+    "opening_hours": "Mo-Fr 08:30-11:30,14:00-17:00",
+    "roof:levels": "0",
+    "roof:shape": "gabled",
+    "wheelchair": "yes",
+    "wikidata": "Q1795304",
+    "wikimedia_commons": "Category:Rathaus, Vaduz",
+    "wikipedia": "de:Rathaus (Vaduz)"
+  }
+}
+
+  ]
+}

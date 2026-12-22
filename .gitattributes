@@ -1,0 +1,2 @@
+# Line ends are part of the queries and the recorded answers.
+tests/integration/** -text

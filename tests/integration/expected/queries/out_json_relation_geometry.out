@@ -1,0 +1,104 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "relation",
+  "id": 7301248,
+  "bounds": {
+    "minlat": 47.1674328,
+    "minlon": 9.5104442,
+    "maxlat": 47.1676041,
+    "maxlon": 9.5107057
+  },
+  "members": [
+    {
+      "type": "way",
+      "ref": 305885954,
+      "role": "from",
+      "geometry": [
+         { "lat": 47.1674328, "lon": 9.5104442 },
+         { "lat": 47.1675074, "lon": 9.5105745 },
+         { "lat": 47.1675463, "lon": 9.5106367 },
+         { "lat": 47.1675963, "lon": 9.5107057 }
+      ]
+    },
+    {
+      "type": "node",
+      "ref": 316511091,
+      "role": "via",
+      "lat": 47.1675963,
+      "lon": 9.5107057
+    },
+    {
+      "type": "way",
+      "ref": 46659067,
+      "role": "to",
+      "geometry": [
+         { "lat": 47.1675963, "lon": 9.5107057 },
+         { "lat": 47.1675811, "lon": 9.5106598 },
+         { "lat": 47.1675780, "lon": 9.5106280 },
+         { "lat": 47.1675817, "lon": 9.5105655 },
+         { "lat": 47.1675847, "lon": 9.5105352 },
+         { "lat": 47.1675917, "lon": 9.5104892 },
+         { "lat": 47.1676041, "lon": 9.5104474 }
+      ]
+    }
+  ],
+  "tags": {
+    "restriction": "no_u_turn",
+    "type": "restriction"
+  }
+},
+{
+  "type": "relation",
+  "id": 7301248,
+  "bounds": {
+    "minlat": 47.1674328,
+    "minlon": 9.5104442,
+    "maxlat": 47.1676041,
+    "maxlon": 9.5107057
+  },
+  "members": [
+    {
+      "type": "way",
+      "ref": 305885954,
+      "role": "from"
+    },
+    {
+      "type": "node",
+      "ref": 316511091,
+      "role": "via"
+    },
+    {
+      "type": "way",
+      "ref": 46659067,
+      "role": "to"
+    }
+  ],
+  "tags": {
+    "restriction": "no_u_turn",
+    "type": "restriction"
+  }
+},
+{
+  "type": "relation",
+  "id": 7301248,
+  "center": {
+    "lat": 47.1675185,
+    "lon": 9.5105750
+  },
+  "tags": {
+    "restriction": "no_u_turn",
+    "type": "restriction"
+  }
+}
+
+  ]
+}

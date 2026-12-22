@@ -1,0 +1,25 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "s",
+  "id": 1,
+  "tags": {
+    "n": "57",
+    "lo": "695",
+    "hi": "2599",
+    "sum": "114673",
+    "names": "Alpspitz;Augstenberg;Chrüppel;Drei Kapuziner;Drei Schwestern;Eschnerberg;Falknis;Frastanzersand;Gafleispitz;Galinakopf;Garselli-Turm 1;Garselli-Turm 2;Garselli-Turm 3;Garsellikopf;Girastein;Glegghorn;Goldlochspitz;Gorfion;Gurtisspitze;Helwangspitz;Heubüal;Hinter Grauspitz;Hinterer Gantenstein;Hochspeler;Jahnturm;Kirchlespitz;Kolm;Koraspitz;Kuhgrat;Langspetz;Langspitz;Mazorakopf;Mittagspitze;Mittlerspitz;Naafkopf;Nospitz;Ober Band;Ochsenkopf;Plasteikopf;Plattenspitz;Rappastein;Rot Spitz;Saroja;Sattelspitz;Scheienkopf;Schönberg;Silberhorn;Spitz;Spitztäle;Stachlerkopf;Vorder Grauspitz;Wissa Schrofa;Wolan;Wurmtalkopf;Wörznerhorn;Zäwas-Heil Spitze",
+    "one": "peak"
+  }
+}
+
+  ]
+}

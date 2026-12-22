@@ -1,0 +1,343 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-03-02T00:00:00Z"/>
+
+<action type="modify">
+<old>
+  <node id="49939552" lat="47.1409487" lon="9.5209885" version="7" timestamp="2013-11-16T11:29:15Z" changeset="0" uid="0" user=""/>
+</old>
+<new>
+  <node id="49939552" lat="47.1408100" lon="9.5211000" version="90" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One"/>
+</new>
+</action>
+<action type="modify">
+<old>
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="4" timestamp="2024-09-18T19:17:09Z" changeset="0" uid="0" user="">
+    <tag k="amenity" v="cafe"/>
+    <tag k="diet:vegetarian" v="yes"/>
+    <tag k="name" v="Vanini"/>
+    <tag k="name:de" v="Vanini"/>
+    <tag k="opening_hours" v="Mo-Fr 08:00-23:00"/>
+  </node>
+</old>
+<new>
+  <node id="4759902921" lat="47.1413077" lon="9.5210520" version="5" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Vanini Bar"/>
+  </node>
+</new>
+</action>
+<action type="create">
+  <node id="990000000001" lat="47.1420000" lon="9.5210000" version="1" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Neues Café"/>
+  </node>
+</action>
+<action type="modify">
+<old>
+  <way id="6065796" version="28" timestamp="2025-07-04T07:07:11Z" changeset="0" uid="0" user="">
+    <bounds minlat="47.1409399" minlon="9.5209664" maxlat="47.1410792" maxlon="9.5210776"/>
+    <nd ref="5489321558" lat="47.1409399" lon="9.5209664"/>
+    <nd ref="49939552" lat="47.1409487" lon="9.5209885"/>
+    <nd ref="1338455806" lat="47.1409872" lon="9.5210384"/>
+    <nd ref="2484142829" lat="47.1410135" lon="9.5210640"/>
+    <nd ref="2484142831" lat="47.1410341" lon="9.5210759"/>
+    <nd ref="2484142833" lat="47.1410575" lon="9.5210776"/>
+    <nd ref="8427291838" lat="47.1410686" lon="9.5210762"/>
+    <nd ref="268235490" lat="47.1410792" lon="9.5210723"/>
+    <tag k="bicycle" v="yes"/>
+    <tag k="cycleway:both" v="no"/>
+    <tag k="foot" v="yes"/>
+    <tag k="highway" v="primary"/>
+    <tag k="junction" v="roundabout"/>
+    <tag k="lane_markings" v="no"/>
+    <tag k="lit" v="yes"/>
+    <tag k="maxspeed" v="50"/>
+    <tag k="motorcar" v="yes"/>
+    <tag k="motorcycle" v="yes"/>
+    <tag k="name" v="Adler-Kreisel"/>
+    <tag k="sidewalk:left" v="no"/>
+    <tag k="sidewalk:right" v="separate"/>
+    <tag k="sidewalk:right:surface" v="paving_stones"/>
+    <tag k="smoothness" v="good"/>
+    <tag k="source:maxspeed" v="sign"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+</old>
+<new>
+  <way id="6065796" version="28" timestamp="2025-07-04T07:07:11Z" changeset="0" uid="0" user="">
+    <bounds minlat="47.1408100" minlon="9.5209664" maxlat="47.1410792" maxlon="9.5211000"/>
+    <nd ref="5489321558" lat="47.1409399" lon="9.5209664"/>
+    <nd ref="49939552" lat="47.1408100" lon="9.5211000"/>
+    <nd ref="1338455806" lat="47.1409872" lon="9.5210384"/>
+    <nd ref="2484142829" lat="47.1410135" lon="9.5210640"/>
+    <nd ref="2484142831" lat="47.1410341" lon="9.5210759"/>
+    <nd ref="2484142833" lat="47.1410575" lon="9.5210776"/>
+    <nd ref="8427291838" lat="47.1410686" lon="9.5210762"/>
+    <nd ref="268235490" lat="47.1410792" lon="9.5210723"/>
+    <tag k="bicycle" v="yes"/>
+    <tag k="cycleway:both" v="no"/>
+    <tag k="foot" v="yes"/>
+    <tag k="highway" v="primary"/>
+    <tag k="junction" v="roundabout"/>
+    <tag k="lane_markings" v="no"/>
+    <tag k="lit" v="yes"/>
+    <tag k="maxspeed" v="50"/>
+    <tag k="motorcar" v="yes"/>
+    <tag k="motorcycle" v="yes"/>
+    <tag k="name" v="Adler-Kreisel"/>
+    <tag k="sidewalk:left" v="no"/>
+    <tag k="sidewalk:right" v="separate"/>
+    <tag k="sidewalk:right:surface" v="paving_stones"/>
+    <tag k="smoothness" v="good"/>
+    <tag k="source:maxspeed" v="sign"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+</new>
+</action>
+<action type="create">
+  <way id="1800000010" version="1" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One">
+    <bounds minlat="47.1420000" minlon="9.5210000" maxlat="47.1424000" maxlon="9.5212000"/>
+    <nd ref="990000000001" lat="47.1420000" lon="9.5210000"/>
+    <nd ref="990000000002" lat="47.1422000" lon="9.5212000"/>
+    <nd ref="990000000003" lat="47.1424000" lon="9.5211000"/>
+    <tag k="highway" v="footway"/>
+    <tag k="name" v="Testweg"/>
+  </way>
+</action>
+<action type="modify">
+<old>
+  <relation id="1252853" version="15" timestamp="2025-03-06T17:12:33Z" changeset="0" uid="0" user="">
+    <bounds minlat="47.1392325" minlon="9.5239916" maxlat="47.1399120" maxlon="9.5247002"/>
+    <member type="way" ref="83758674" role="outer">
+      <nd lat="47.1398030" lon="9.5240598"/>
+      <nd lat="47.1398003" lon="9.5241250"/>
+      <nd lat="47.1398133" lon="9.5241832"/>
+      <nd lat="47.1398262" lon="9.5243099"/>
+      <nd lat="47.1398832" lon="9.5243641"/>
+      <nd lat="47.1399120" lon="9.5244404"/>
+      <nd lat="47.1399108" lon="9.5245509"/>
+      <nd lat="47.1398954" lon="9.5245984"/>
+      <nd lat="47.1398569" lon="9.5246514"/>
+      <nd lat="47.1398188" lon="9.5246920"/>
+      <nd lat="47.1397681" lon="9.5247002"/>
+      <nd lat="47.1396975" lon="9.5246692"/>
+      <nd lat="47.1396646" lon="9.5246207"/>
+      <nd lat="47.1396514" lon="9.5245817"/>
+      <nd lat="47.1395599" lon="9.5245957"/>
+      <nd lat="47.1394393" lon="9.5246328"/>
+      <nd lat="47.1394200" lon="9.5246684"/>
+      <nd lat="47.1393904" lon="9.5246809"/>
+      <nd lat="47.1393700" lon="9.5246840"/>
+      <nd lat="47.1393372" lon="9.5246865"/>
+      <nd lat="47.1393025" lon="9.5246855"/>
+      <nd lat="47.1392628" lon="9.5246607"/>
+      <nd lat="47.1392427" lon="9.5246185"/>
+      <nd lat="47.1392325" lon="9.5245768"/>
+      <nd lat="47.1392353" lon="9.5245035"/>
+      <nd lat="47.1392599" lon="9.5244461"/>
+      <nd lat="47.1392897" lon="9.5244098"/>
+      <nd lat="47.1393486" lon="9.5243970"/>
+      <nd lat="47.1393490" lon="9.5242892"/>
+      <nd lat="47.1393491" lon="9.5242786"/>
+      <nd lat="47.1393492" lon="9.5242516"/>
+      <nd lat="47.1392912" lon="9.5242154"/>
+      <nd lat="47.1392608" lon="9.5241946"/>
+      <nd lat="47.1392711" lon="9.5241600"/>
+      <nd lat="47.1392960" lon="9.5241076"/>
+      <nd lat="47.1393373" lon="9.5240908"/>
+      <nd lat="47.1393372" lon="9.5240563"/>
+      <nd lat="47.1393359" lon="9.5240359"/>
+      <nd lat="47.1393329" lon="9.5239918"/>
+      <nd lat="47.1393968" lon="9.5239916"/>
+      <nd lat="47.1393965" lon="9.5240233"/>
+      <nd lat="47.1393962" lon="9.5240608"/>
+      <nd lat="47.1393960" lon="9.5240807"/>
+      <nd lat="47.1394829" lon="9.5240851"/>
+      <nd lat="47.1394861" lon="9.5241609"/>
+      <nd lat="47.1395789" lon="9.5241592"/>
+      <nd lat="47.1396910" lon="9.5241936"/>
+      <nd lat="47.1396965" lon="9.5241846"/>
+      <nd lat="47.1397024" lon="9.5241750"/>
+      <nd lat="47.1397018" lon="9.5241424"/>
+      <nd lat="47.1396232" lon="9.5240904"/>
+      <nd lat="47.1396256" lon="9.5240551"/>
+      <nd lat="47.1395807" lon="9.5240419"/>
+      <nd lat="47.1395789" lon="9.5240200"/>
+      <nd lat="47.1395773" lon="9.5239997"/>
+      <nd lat="47.1396305" lon="9.5240096"/>
+      <nd lat="47.1397498" lon="9.5240319"/>
+      <nd lat="47.1398030" lon="9.5240598"/>
+    </member>
+    <member type="way" ref="83758670" role="inner">
+      <nd lat="47.1394358" lon="9.5244605"/>
+      <nd lat="47.1394334" lon="9.5244211"/>
+      <nd lat="47.1394454" lon="9.5244196"/>
+      <nd lat="47.1394441" lon="9.5243135"/>
+      <nd lat="47.1394356" lon="9.5243148"/>
+      <nd lat="47.1394344" lon="9.5242823"/>
+      <nd lat="47.1394810" lon="9.5242809"/>
+      <nd lat="47.1394807" lon="9.5242982"/>
+      <nd lat="47.1395525" lon="9.5243084"/>
+      <nd lat="47.1396227" lon="9.5243178"/>
+      <nd lat="47.1396724" lon="9.5243244"/>
+      <nd lat="47.1396792" lon="9.5242694"/>
+      <nd lat="47.1396970" lon="9.5242686"/>
+      <nd lat="47.1397171" lon="9.5242676"/>
+      <nd lat="47.1397343" lon="9.5243425"/>
+      <nd lat="47.1396853" lon="9.5243941"/>
+      <nd lat="47.1396670" lon="9.5244228"/>
+      <nd lat="47.1396511" lon="9.5243913"/>
+      <nd lat="47.1395509" lon="9.5244469"/>
+      <nd lat="47.1395499" lon="9.5244382"/>
+      <nd lat="47.1394358" lon="9.5244605"/>
+    </member>
+    <member type="way" ref="134222984" role="inner">
+      <nd lat="47.1397870" lon="9.5244346"/>
+      <nd lat="47.1397355" lon="9.5245007"/>
+      <nd lat="47.1397625" lon="9.5245440"/>
+      <nd lat="47.1397911" lon="9.5245512"/>
+      <nd lat="47.1398083" lon="9.5245380"/>
+      <nd lat="47.1398189" lon="9.5245127"/>
+      <nd lat="47.1398189" lon="9.5244851"/>
+      <nd lat="47.1397870" lon="9.5244346"/>
+    </member>
+    <member type="way" ref="490914217" role="inner">
+      <nd lat="47.1393532" lon="9.5241160"/>
+      <nd lat="47.1393306" lon="9.5241213"/>
+      <nd lat="47.1393060" lon="9.5241336"/>
+      <nd lat="47.1392958" lon="9.5241468"/>
+      <nd lat="47.1392868" lon="9.5241786"/>
+      <nd lat="47.1393042" lon="9.5241874"/>
+      <nd lat="47.1393282" lon="9.5241363"/>
+      <nd lat="47.1393520" lon="9.5241556"/>
+      <nd lat="47.1393532" lon="9.5241160"/>
+    </member>
+    <tag k="access" v="private"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housename" v="Schloss Vaduz"/>
+    <tag k="addr:housenumber" v="150"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Fürst-Franz-Josef-Strasse"/>
+    <tag k="building" v="yes"/>
+    <tag k="castle_type" v="stately"/>
+    <tag k="description:en" v="Palace and official residence of the Prince of Liechtenstein. Source: Wikipedia"/>
+    <tag k="description:fr" v="Palais et résidence officielle du Prince de Liechtenstein."/>
+    <tag k="ele" v="570"/>
+    <tag k="height" v="30"/>
+    <tag k="heritage" v="yes"/>
+    <tag k="heritage:ref" v="5512.0065"/>
+    <tag k="heritage:since" v="1952-09-30"/>
+    <tag k="historic" v="castle"/>
+    <tag k="historic:civilization" v="medieval"/>
+    <tag k="image" v="https://photos.app.goo.gl/hZ2CaeWS6WeJoHq77"/>
+    <tag k="name" v="Schloss Vaduz"/>
+    <tag k="name:de" v="Schloss Vaduz"/>
+    <tag k="name:en" v="Vaduz Castle"/>
+    <tag k="name:fr" v="Château de Vaduz"/>
+    <tag k="name:uk" v="Замок Вадуц"/>
+    <tag k="name:zh" v="瓦杜茨城堡"/>
+    <tag k="old_name" v="Hohenliechtenstein"/>
+    <tag k="source" v="GeoImage.at"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="wikidata" v="Q694782"/>
+    <tag k="wikipedia" v="de:Schloss Vaduz"/>
+  </relation>
+</old>
+<new>
+  <relation id="1252853" version="16" timestamp="2026-02-01T12:00:00Z" changeset="990000001" uid="900001" user="Mapper One">
+    <bounds minlat="47.1392325" minlon="9.5239916" maxlat="47.1399120" maxlon="9.5247002"/>
+    <member type="way" ref="83758674" role="outer">
+      <nd lat="47.1398030" lon="9.5240598"/>
+      <nd lat="47.1398003" lon="9.5241250"/>
+      <nd lat="47.1398133" lon="9.5241832"/>
+      <nd lat="47.1398262" lon="9.5243099"/>
+      <nd lat="47.1398832" lon="9.5243641"/>
+      <nd lat="47.1399120" lon="9.5244404"/>
+      <nd lat="47.1399108" lon="9.5245509"/>
+      <nd lat="47.1398954" lon="9.5245984"/>
+      <nd lat="47.1398569" lon="9.5246514"/>
+      <nd lat="47.1398188" lon="9.5246920"/>
+      <nd lat="47.1397681" lon="9.5247002"/>
+      <nd lat="47.1396975" lon="9.5246692"/>
+      <nd lat="47.1396646" lon="9.5246207"/>
+      <nd lat="47.1396514" lon="9.5245817"/>
+      <nd lat="47.1395599" lon="9.5245957"/>
+      <nd lat="47.1394393" lon="9.5246328"/>
+      <nd lat="47.1394200" lon="9.5246684"/>
+      <nd lat="47.1393904" lon="9.5246809"/>
+      <nd lat="47.1393700" lon="9.5246840"/>
+      <nd lat="47.1393372" lon="9.5246865"/>
+      <nd lat="47.1393025" lon="9.5246855"/>
+      <nd lat="47.1392628" lon="9.5246607"/>
+      <nd lat="47.1392427" lon="9.5246185"/>
+      <nd lat="47.1392325" lon="9.5245768"/>
+      <nd lat="47.1392353" lon="9.5245035"/>
+      <nd lat="47.1392599" lon="9.5244461"/>
+      <nd lat="47.1392897" lon="9.5244098"/>
+      <nd lat="47.1393486" lon="9.5243970"/>
+      <nd lat="47.1393490" lon="9.5242892"/>
+      <nd lat="47.1393491" lon="9.5242786"/>
+      <nd lat="47.1393492" lon="9.5242516"/>
+      <nd lat="47.1392912" lon="9.5242154"/>
+      <nd lat="47.1392608" lon="9.5241946"/>
+      <nd lat="47.1392711" lon="9.5241600"/>
+      <nd lat="47.1392960" lon="9.5241076"/>
+      <nd lat="47.1393373" lon="9.5240908"/>
+      <nd lat="47.1393372" lon="9.5240563"/>
+      <nd lat="47.1393359" lon="9.5240359"/>
+      <nd lat="47.1393329" lon="9.5239918"/>
+      <nd lat="47.1393968" lon="9.5239916"/>
+      <nd lat="47.1393965" lon="9.5240233"/>
+      <nd lat="47.1393962" lon="9.5240608"/>
+      <nd lat="47.1393960" lon="9.5240807"/>
+      <nd lat="47.1394829" lon="9.5240851"/>
+      <nd lat="47.1394861" lon="9.5241609"/>
+      <nd lat="47.1395789" lon="9.5241592"/>
+      <nd lat="47.1396910" lon="9.5241936"/>
+      <nd lat="47.1396965" lon="9.5241846"/>
+      <nd lat="47.1397024" lon="9.5241750"/>
+      <nd lat="47.1397018" lon="9.5241424"/>
+      <nd lat="47.1396232" lon="9.5240904"/>
+      <nd lat="47.1396256" lon="9.5240551"/>
+      <nd lat="47.1395807" lon="9.5240419"/>
+      <nd lat="47.1395789" lon="9.5240200"/>
+      <nd lat="47.1395773" lon="9.5239997"/>
+      <nd lat="47.1396305" lon="9.5240096"/>
+      <nd lat="47.1397498" lon="9.5240319"/>
+      <nd lat="47.1398030" lon="9.5240598"/>
+    </member>
+    <member type="way" ref="83758670" role="inner">
+      <nd lat="47.1394358" lon="9.5244605"/>
+      <nd lat="47.1394334" lon="9.5244211"/>
+      <nd lat="47.1394454" lon="9.5244196"/>
+      <nd lat="47.1394441" lon="9.5243135"/>
+      <nd lat="47.1394356" lon="9.5243148"/>
+      <nd lat="47.1394344" lon="9.5242823"/>
+      <nd lat="47.1394810" lon="9.5242809"/>
+      <nd lat="47.1394807" lon="9.5242982"/>
+      <nd lat="47.1395525" lon="9.5243084"/>
+      <nd lat="47.1396227" lon="9.5243178"/>
+      <nd lat="47.1396724" lon="9.5243244"/>
+      <nd lat="47.1396792" lon="9.5242694"/>
+      <nd lat="47.1396970" lon="9.5242686"/>
+      <nd lat="47.1397171" lon="9.5242676"/>
+      <nd lat="47.1397343" lon="9.5243425"/>
+      <nd lat="47.1396853" lon="9.5243941"/>
+      <nd lat="47.1396670" lon="9.5244228"/>
+      <nd lat="47.1396511" lon="9.5243913"/>
+      <nd lat="47.1395509" lon="9.5244469"/>
+      <nd lat="47.1395499" lon="9.5244382"/>
+      <nd lat="47.1394358" lon="9.5244605"/>
+    </member>
+    <tag k="building" v="yes"/>
+    <tag k="name" v="Schloss Vaduz"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+</new>
+</action>
+
+</osm>

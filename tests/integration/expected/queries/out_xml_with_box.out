@@ -1,0 +1,17 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <bounds minlat="47.1385000" minlon="9.5214000" maxlat="47.1387000" maxlon="9.5215000"/>
+
+  <node id="1107468612" lat="47.1386132" lon="9.5214334">
+    <tag k="amenity" v="pharmacy"/>
+    <tag k="check_date:opening_hours" v="2025-07-25"/>
+    <tag k="healthcare" v="pharmacy"/>
+    <tag k="name" v="Schloss Apotheke"/>
+    <tag k="opening_hours" v="Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30"/>
+  </node>
+
+</osm>

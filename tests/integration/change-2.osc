@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osmChange version="0.6">
+  <modify>
+    <node id="990000000001" version="2" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two" lat="47.1421" lon="9.5210">
+      <tag k="amenity" v="cafe"/>
+      <tag k="name" v="Neues Café"/>
+      <tag k="cuisine" v="cake"/>
+    </node>
+    <node id="4759902921" version="6" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two" lat="47.1413077" lon="9.5210520">
+      <tag k="amenity" v="bar"/>
+      <tag k="name" v="Vanini Bar"/>
+    </node>
+  </modify>
+  <delete>
+    <way id="1800000010" version="2" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two"/>
+    <node id="4759754443" version="11" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two" lat="47.1405133" lon="9.5229116"/>
+  </delete>
+</osmChange>

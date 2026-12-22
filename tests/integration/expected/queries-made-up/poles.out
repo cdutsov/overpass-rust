@@ -1,0 +1,16 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+  <node id="105" lat="90.0000000" lon="0.0000000">
+    <tag k="name" v="North Pole"/>
+  </node>
+  <node id="106" lat="-90.0000000" lon="0.0000000">
+    <tag k="name" v="South Pole"/>
+  </node>
+  <node id="105"/>
+  <node id="106"/>
+
+</osm>

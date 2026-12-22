@@ -1,0 +1,50 @@
+HTTP 200
+node	32011279	Schaanwald Zuschg
+node	32020981	Eschen Presta
+node	33645328	Eschen Brühl
+node	341536852	Eschen Sportpark
+node	654132478	Bendern Post
+node	995356783	Schaan Bahnhof
+node	1844762237	Bendern Widagass
+node	3557252866	Schaan Bahnhof
+node	3557252867	Schaan Ivoclar
+node	3557252868	Schaan Ivoclar
+node	3557252870	Schaan Hilcona
+node	3557252871	Schaan Hilcona
+node	3557252874	Schaan Rosengarten
+node	3557252875	Bendern Pinocchio
+node	3557252876	Bendern Pinocchio
+node	3557252877	Nendeln Bahnhof
+node	3557252878	Nendeln Kohlmahd
+node	3557252879	Nendeln Kohlmahd
+node	3557252883	Bendern Under Atzig
+node	3557252884	Eschen Presta
+node	3557252886	Bendern Under Atzig
+node	3557252887	Schaanwald Waldstrasse
+node	3557252889	Schaanwald Waldstrasse
+node	3557252898	Eschen Haldengass
+node	3557252907	Eschen Brühl
+node	3557252911	Bendern Post
+node	3557252915	Bendern Widagass
+node	3557252929	Schaanwald Zollamt
+node	3557281914	Schaanwald Zuschg
+node	4799703968	Bendern Post
+node	4799703969	Bendern Post
+node	5478602530	Schaan Rosengarten
+node	5478623879	Schaan Bahnhof
+node	5478623884	Schaan Bahnhof
+node	5478623885	Schaan Bahnhof
+node	5480831099	Schaanwald Zollamt
+node	8427282908	Schaan Bahnhof
+node	8427294568	Eschen Haldengass
+relation	8133650	Bus 36E
+relation	8134582	Bus 24
+relation	8136314	Bus 12
+relation	8139285	Bus 14
+relation	8157855	Bus 13E
+relation	8975532	Flixbus 076: München <=> Milano/Torino
+relation	9070104	Bus 11
+relation	11326972	Bus 13
+relation	12316352	Bus 44 (Ortsbus Vaduz)
+relation	12323360	Skibus B
+relation	14132207	Bus N2

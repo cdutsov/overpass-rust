@@ -1,0 +1,1 @@
+<osm-script output="json"><query type="node"><has-kv k="description" v="Auf dem höchsten Punkt des &quot;Falknis&quot;"/></query><print mode="ids_only"/><query type="node"><has-kv k="name" regv="^\S+\s&amp;\s\S+$"/><has-kv k="shop"/></query><print mode="ids_only"/></osm-script>
