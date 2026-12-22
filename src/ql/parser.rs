@@ -962,7 +962,6 @@ impl Parser {
             if self.eat_p("]") {
                 return Ok(None);
             }
-            // `[k=a|b]`: one of the values (Overpass API takes a single value)
             let mut values = vec![self.text("Value")?];
             while self.eat_p("|") {
                 values.push(self.text("Value")?);
@@ -1909,8 +1908,6 @@ mod tests {
         }
     }
 
-    /// `[k=a|b]` and `[k!=a|b]`: values in any TEXT form, sorted, each
-    /// once, without empty ones. A `|` in quotes is part of the value.
     #[test]
     fn value_lists() {
         let eq = |vs: &[&str]| Filter::Eq("k".into(), vs.iter().map(|v| v.to_string()).collect());
@@ -1926,7 +1923,6 @@ mod tests {
             assert_eq!(filter_of(&format!("node{f};out;")), want, "{f}");
         }
         assert_eq!(filter_of("node[k!=b|a|b];out;"), Filter::Ne("k".into(), vec!["a".into(), "b".into()]));
-        // only empty values: the filter is dropped, as `[k=""]` is
         for f in ["[k=\"\"|\"\"]", "[k!=\"\"|'']"] {
             assert_eq!(filter_of(&format!("node{f}[x];out;")), Filter::HasKey("x".into()), "{f}");
         }
@@ -1947,7 +1943,6 @@ mod tests {
             let got = parse(&format!("node{f};out;")).unwrap_err().to_string();
             assert!(got.ends_with(e), "{f}: {got}");
         }
-        // XML: the value is one string
         let xml = parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
         assert!(matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"])));
     }

@@ -3318,7 +3318,6 @@ mod tests {
         tagged_grid_with(name, "", "")
     }
 
-    /// `tagged_grid` with more ways and relations.
     fn tagged_grid_with(name: &str, more: &str, rels: &str) -> (crate::store::Db, std::path::PathBuf) {
         let m = "{m}";
         let mut nodes = String::new();
@@ -3451,7 +3450,6 @@ mod tests {
             let mut positive = false;
             for _ in 0..1 + next(3) {
                 let k = ql(keys[next(keys.len() as u64) as usize]);
-                // one value or a list
                 let v = (0..1 + next(4)).map(|_| format!("\"{}\"", ql(vals[next(vals.len() as u64) as usize]))).collect::<Vec<_>>().join("|");
                 let re = ql(res[next(res.len() as u64) as usize]);
                 let ci = if next(2) == 0 { ",i" } else { "" };
@@ -4546,9 +4544,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The forms of a statement with a list of values: `{}` in `q` stands
-    /// for the filter. The list, the regex `^(a|b)$`, and the union of
-    /// single values or, for `!=`, a filter per value.
+    /// The list, the regex and the single values; `{}` in `q` stands for the filter.
     fn list_forms(q: &str, key: &str, op: &str, values: &[&str]) -> [String; 3] {
         let quoted: Vec<String> = values.iter().map(|v| format!("\"{v}\"")).collect();
         let list = q.replace("{}", &format!("[\"{key}\"{op}{}]", quoted.join("|")));
@@ -4558,12 +4554,8 @@ mod tests {
         [list, regex, single]
     }
 
-    /// `[k=a|b]` gives the elements of `[k~"^(a|b)$"]` and of the union of
-    /// `[k=a]` and `[k=b]`, and `[k!=a|b]` those of `[k!=a][k!=b]`,
-    /// wherever the candidates come from.
     #[test]
     fn value_lists_answer_as_the_regex_and_the_union() {
-        // an area over a quarter of the named nodes
         let ring: String = [464, 466, 526, 524, 464].iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
         let rels = relation(50, &[("way", 5000)], &[("type", "boundary"), ("name", "Quarter")])
             + &relation(51, &[("way", 1015), ("node", 200_008)], &[("route", "bus")])
@@ -4575,7 +4567,7 @@ mod tests {
         let notes: Vec<&str> = notes.iter().map(|s| s.as_str()).collect();
         let places = &["town", "village", "absent"][..];
         let small = "(48.849,2.349,48.851,2.351)";
-        // the statement, key, operator, values, elements (0: only that the forms agree)
+        // statement, key, operator, values, elements (0: only that the forms agree)
         let cases: Vec<(String, &str, &str, &[&str], usize)> = vec![
             ("node{};".into(), "place", "=", places, 20),
             (format!("node{{}}{small};"), "place", "=", places, 0),
@@ -4586,10 +4578,8 @@ mod tests {
             ("node{}(poly:\"48.848 2.348 48.852 2.348 48.852 2.352\");".into(), "place", "=", places, 0),
             ("rel{}(around:500,48.85,2.35);".into(), "route", "=", &["bus", "tram"], 2),
             ("area{};".into(), "name", "=", &["Quarter", "Half"], 1),
-            // more values than a prefilter or a small region takes
             ("node{};".into(), "note", "=", &notes, 60),
             ("node{}(10.0,10.0,10.3,10.3);".into(), "note", "=", &notes, 0),
-            // with other filters
             ("node{}[\"name\"=\"Gamma7\"];".into(), "place", "=", places, 1),
             ("node[\"name\"=\"alpha9\"]{};".into(), "place", "=", places, 1),
             ("node{}[\"name\"~\"^Gamma\"];".into(), "place", "=", places, 10),
@@ -4600,9 +4590,7 @@ mod tests {
             ("node[\"place\"]{};".into(), "name", "=", &["Gamma7", "Alpha8", "Beta2"], 2),
             ("node{}[\"name\"=\"Gamma7\"|\"alpha9\"|\"Beta2\"];".into(), "place", "=", places, 2),
             ("way{}[\"name\"=\"Way 3\"|\"Way 4\"|\"Way 5\"];".into(), "highway", "=", &["primary", "service"], 2),
-            // from a set
             ("node.named{};".into(), "place", "=", places, 20),
-            // none of the values
             (format!("node{{}}{small};"), "place", "!=", places, 0),
             ("way[\"highway\"]{};".into(), "highway", "!=", &["residential", "primary", "service"], 7),
             ("node[\"name\"]{};".into(), "place", "!=", places, 380),
@@ -4615,8 +4603,6 @@ mod tests {
             assert!(!reference.is_empty() || list.contains("[!"), "{q}");
             assert!(*n == 0 || reference.lines().count() == *n, "{q} {key}: {reference}");
             assert_eq!(run(&single), reference, "{single}");
-            // the choices of the planner: narrow candidates or not, stop
-            // counting early or not
             for (narrow, cap) in [(None, None), (Some(0), None), (None, Some(2)), (Some(0), Some(2))] {
                 NARROW.set(narrow);
                 COUNT_CAP.set(cap);
@@ -4625,12 +4611,9 @@ mod tests {
                 COUNT_CAP.set(None);
             }
         }
-        // the candidates are the entries of the values, not of the key
         FIRST.set(None);
         output(&db, "node[place=village|town];out ids;");
         assert_eq!(FIRST.take().as_deref(), Some("Eq(\"place\", [\"town\", \"village\"])"));
-        // [k!=a|b] alone: refused as [k!=a] is while no element has one of
-        // the values
         let weak = |f: &str| {
             let r = crate::exec::run(&db, &format!("way[highway!={f}];out ids;"), Vec::new(), &crate::exec::RunOptions::default());
             String::from_utf8(r.map(|p| p.w).unwrap_or_default()).unwrap().contains("Filters too weak")
@@ -4639,13 +4622,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Values longer than the tag index holds: two of a list may share an
-    /// index entry, which gives each element once, and only those with a
-    /// value of the list.
     #[test]
     fn value_lists_of_long_values() {
-        // two values that differ after the part kept in the index and have
-        // the same hash (`store::index_part`)
+        // two values with the same index entry
         let part = |s: &str| {
             let mut p = Vec::new();
             crate::store::index_part(s, &mut p);
@@ -4674,9 +4653,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Each value of a list is a step of the index scan, also one that no
-    /// element has: the step limits hold, and a long list stops at the
-    /// deadline of the query.
     #[test]
     fn long_value_lists_stop_at_the_limits() {
         let (db, dir) = tagged_grid("long-lists");
@@ -4700,7 +4676,6 @@ mod tests {
             assert_eq!(f.tag_intersect(Kind::Node, &t, r, &all, 1000).unwrap(), Some(all.clone()));
             assert_eq!(f.tag_count_capped(Kind::Node, &t, r, 50).unwrap(), 51);
             assert_eq!(f.tag_count_capped(Kind::Node, &t, r, 1000).unwrap(), all.len());
-            // no further value is read once the time is up
             let t = list(100_000);
             f.limits.deadline = Some(std::time::Instant::now());
             let expired = |r: Result<()>| assert!(r.unwrap_err().downcast_ref::<super::super::fetch::Interrupted>().is_some());
@@ -4715,8 +4690,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Lists of values in queries on the past: elements that had one of
-    /// the values then, whatever they have now.
     #[test]
     fn value_lists_in_history() {
         let dir = std::env::temp_dir().join(format!("overpass-value-list-history-{}", std::process::id()));
@@ -4726,7 +4699,6 @@ mod tests {
             format!("<node id=\"{id}\" lat=\"10.00{id}\" lon=\"10\" version=\"{version}\" timestamp=\"{date}T00:00:00Z\" uid=\"1\" user=\"a\" changeset=\"1\"><tag k=\"place\" v=\"{place}\"/><tag k=\"name\" v=\"N{id}\"/></node>\n")
         };
         let old: String = [(1, "town"), (2, "village"), (3, "hamlet"), (4, "town"), (5, "city"), (6, "village")].iter().map(|(id, p)| node(*id, 1, "2020-01-01", p)).collect();
-        // 1 leaves the list, 2 changes within it, 3 enters it, 4 is deleted
         let new: String = [(1, "city"), (2, "town"), (3, "town")].iter().map(|(id, p)| node(*id, 2, "2021-01-01", p)).collect();
         let (osm, osc) = (dir.join("in.osm"), dir.join("in.osc"));
         std::fs::write(&osm, format!("<osm version=\"0.6\">{old}</osm>")).unwrap();
