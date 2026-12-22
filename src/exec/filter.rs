@@ -476,7 +476,6 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
-/// Most byte strings of a prefilter (`literals_fit`, `TagFilter::value_literals`).
 const MAX_LITERALS: usize = 16;
 
 /// Whether a literal set tells enough for a prefilter: at most 16
@@ -539,9 +538,8 @@ pub fn required_literals(re: &str) -> Option<Vec<Vec<u8>>> {
 pub enum TagFilter {
     HasKey(String),
     NotKey(String),
-    /// One of the values (sorted, see `Filter::Eq`).
+    /// The values are sorted.
     Eq(String, Vec<String>),
-    /// None of the values.
     Ne(String, Vec<String>),
     /// `prefixes`: see `anchored_prefixes` (for the tag index);
     /// `literals`: see `required_literals`.
@@ -553,7 +551,6 @@ fn get<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
     crate::model::tag(tags, key)
 }
 
-/// Whether `v` is one of the values of an `Eq` or `Ne` filter.
 #[inline]
 fn listed(values: &[String], v: &str) -> bool {
     match values {
@@ -763,15 +760,12 @@ mod tests {
         for (v, hit) in [("bus", true), ("stop", true), ("tram", true), ("", false), ("bu", false), ("bus|tram", false), ("train", false), ("zoo", false)] {
             assert_eq!((eq.matches(&tags(v)), ne.matches(&tags(v))), (hit, !hit), "{v}");
         }
-        // without the key
         let other = Tags::from_pairs([("z", "bus")]);
         assert!(!eq.matches(&other) && ne.matches(&other));
-        // a key with two values, one of them listed
         let two = Tags::from_pairs([("k", "bus"), ("k", "ferry")]);
         assert!(eq.matches(&two) && !ne.matches(&two));
         assert_eq!(eq.value_literals(), Some(vec![&b"bus"[..], b"stop", b"tram"]));
         assert!(eq.is_positive() && !ne.is_positive() && ne.value_literals().is_none());
-        // a value of under 3 bytes, or more than 16 values: no prefilter
         assert_eq!(TagFilter::Eq("k".into(), list(&["bus", "no"])).value_literals(), None);
         let many: Vec<String> = (10..27).map(|k| format!("w{k}")).collect();
         assert_eq!(TagFilter::Eq("k".into(), many[..16].to_vec()).value_literals().map(|v| v.len()), Some(16));

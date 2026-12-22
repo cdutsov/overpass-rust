@@ -647,9 +647,8 @@ fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
 /// of searches per tag value, also for a value with one entry, and a
 /// region scan as many per element kind. `next` is the first entry after
 /// `last` (the last one visited or stepped over) once the cursor is
-/// placed: a range that ends before its cell costs one comparison. Where
-/// no two ranges overlap (`apart`), a binary search passes over all that
-/// end before it (the ranges of a country, once per value of a list).
+/// placed: a range that ends before its cell costs one comparison, or less
+/// where no two ranges overlap (`apart`).
 /// Entries before the one that holds the low key of a range are stepped
 /// over, up to STEPS of them per range; then a search places the cursor
 /// anew (few ranges among many entries).
@@ -1367,8 +1366,7 @@ impl<'e> Snapshot<'e> {
             }
             return Ok(Scan::Next);
         };
-        // The entries of the value along the ranges (`walk_ranges`), which
-        // lie apart: `cell_in_ranges` (`visit_entry`) needs that too.
+        // The entries of the value along the ranges (`walk_ranges`).
         let past = successor(p);
         let upper = if past.is_empty() { Bound::Unbounded } else { Bound::Excluded(&past[..]) };
         let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
