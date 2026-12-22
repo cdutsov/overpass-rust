@@ -217,9 +217,7 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[c
     let ways = if f.time() == NOW {
         // The current cell contains the current way box. A wide cell can
         // still reach the query across the antimeridian.
-        let locs = f.snap.cells_of(Kind::Way, &way_ids)?.into_iter()
-            .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
-            .collect();
+        let locs = f.cells_near(Kind::Way, &way_ids, &grown, near)?;
         f.ways_untagged_at(locs)?
     } else {
         // A way at a historical date may have moved or been deleted since.

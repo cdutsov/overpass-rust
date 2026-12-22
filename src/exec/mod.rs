@@ -243,7 +243,7 @@ pub fn set_threads(n: usize) {
 /// Pool size: as set, else half the CPUs of this process, at most 8.
 /// Larger pools cost more in idle spinning of the workers between parallel
 /// sections than they gain (measured on 16 threads: 8 is fastest).
-fn threads() -> usize {
+pub(crate) fn threads() -> usize {
     match THREADS.load(std::sync::atomic::Ordering::Relaxed) {
         0 => (cpus() / 2).clamp(1, 8),
         n => n,

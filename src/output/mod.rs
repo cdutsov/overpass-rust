@@ -112,6 +112,20 @@ impl<'a> TagList<'a> {
             TagList::Pairs(p) => p.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()),
         }
     }
+
+    /// Calls `f` with each key and value as bytes, in order: a plain loop
+    /// per kind instead of `iter`'s chain (the printers' hot path).
+    #[inline]
+    fn for_each_bytes(&self, mut f: impl FnMut(&[u8], &[u8])) {
+        match *self {
+            TagList::Sorted(t) => t.for_each_bytes(f),
+            TagList::Pairs(p) => {
+                for (k, v) in p {
+                    f(k.as_bytes(), v.as_bytes());
+                }
+            }
+        }
+    }
 }
 
 macro_rules! w {
@@ -201,13 +215,11 @@ fn put_e7(b: &mut Vec<u8>, v: i64) {
     }
     let a = v.unsigned_abs();
     put_u64(b, a / 10_000_000);
-    let mut f = a % 10_000_000;
-    let mut buf = [b'.'; 8];
-    for d in buf[1..].iter_mut().rev() {
-        *d = b'0' + (f % 10) as u8;
-        f /= 10;
-    }
-    b.extend_from_slice(&buf);
+    // the 7 decimals as one digit and three pairs
+    let f = (a % 10_000_000) as usize;
+    let (p1, r) = (f / 10_000 % 100 * 2, f % 10_000);
+    let (p2, p3) = (r / 100 * 2, r % 100 * 2);
+    b.extend_from_slice(&[b'.', b'0' + (f / 1_000_000) as u8, PAIRS[p1], PAIRS[p1 + 1], PAIRS[p2], PAIRS[p2 + 1], PAIRS[p3], PAIRS[p3 + 1]]);
 }
 
 /// `F7` into a byte buffer.
@@ -244,24 +256,56 @@ fn put_lon(b: &mut Vec<u8>, ilon: i32) {
     put_e7(b, ilon as i64);
 }
 
+const LOW: u64 = 0x0101_0101_0101_0101;
+const HIGH: u64 = 0x8080_8080_8080_8080;
+
+/// Whether one of the 8 bytes of `x` is below `n` (n <= 128; exact).
+#[inline(always)]
+fn any_below(x: u64, n: u8) -> bool {
+    x.wrapping_sub(LOW * n as u64) & !x & HIGH != 0
+}
+
+/// Whether one of the 8 bytes of `x` is `c` (exact).
+#[inline(always)]
+fn any_eq(x: u64, c: u8) -> bool {
+    let y = x ^ (LOW * c as u64);
+    y.wrapping_sub(LOW) & !y & HIGH != 0
+}
+
 /// Copy `s`, with `esc(byte)` in place of each byte it names; the bytes
-/// between go as runs (most strings have nothing to replace).
-#[inline]
-fn escape_with(s: &str, out: &mut Vec<u8>, esc: impl Fn(u8) -> Option<&'static [u8]>) {
-    let bytes = s.as_bytes();
+/// between go as runs (most strings have nothing to replace). Eight bytes
+/// at a time are passed over when `clean` says none of them needs a
+/// replacement.
+#[inline(always)]
+fn escape_with(s: &[u8], out: &mut Vec<u8>, clean: impl Fn(u64) -> bool, esc: impl Fn(u8) -> Option<&'static [u8]>) {
     let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        if let Some(r) = esc(b) {
-            out.extend_from_slice(&bytes[start..i]);
-            out.extend_from_slice(r);
-            start = i + 1;
+    let mut i = 0;
+    while i < s.len() {
+        if i + 8 <= s.len() && clean(u64::from_le_bytes(s[i..i + 8].try_into().unwrap())) {
+            i += 8;
+            continue;
+        }
+        let end = (i + 8).min(s.len());
+        while i < end {
+            if let Some(r) = esc(s[i]) {
+                out.extend_from_slice(&s[start..i]);
+                out.extend_from_slice(r);
+                start = i + 1;
+            }
+            i += 1;
         }
     }
-    out.extend_from_slice(&bytes[start..]);
+    out.extend_from_slice(&s[start..]);
 }
 
 pub fn escape_xml(s: &str, out: &mut Vec<u8>) {
-    escape_with(s, out, |b| {
+    escape_xml_bytes(s.as_bytes(), out)
+}
+
+#[inline]
+fn escape_xml_bytes(s: &[u8], out: &mut Vec<u8>) {
+    let clean = |x| !(any_below(x, 0x20) || any_eq(x, b'&') || any_eq(x, b'"') || any_eq(x, b'<') || any_eq(x, b'>'));
+    escape_with(s, out, clean, |b| {
         let r: &'static [u8] = match b {
             b'&' => b"&amp;",
             b'"' => b"&quot;",
@@ -278,7 +322,13 @@ pub fn escape_xml(s: &str, out: &mut Vec<u8>) {
 }
 
 pub fn escape_json(s: &str, out: &mut Vec<u8>) {
-    escape_with(s, out, |b| {
+    escape_json_bytes(s.as_bytes(), out)
+}
+
+#[inline]
+fn escape_json_bytes(s: &[u8], out: &mut Vec<u8>) {
+    let clean = |x| !(any_below(x, 0x20) || any_eq(x, b'"') || any_eq(x, b'\\'));
+    escape_with(s, out, clean, |b| {
         let r: &'static [u8] = match b {
             b'"' => b"\\\"",
             b'\\' => b"\\\\",
@@ -486,11 +536,48 @@ impl DGeom {
     }
 }
 
+/// Takes the finished output buffers of a printer as they are, without a
+/// copy (the HTTP server makes response chunks of them).
+pub type Handoff = Box<dyn FnMut(Vec<u8>) -> io::Result<()>>;
+
+thread_local! {
+    static NEXT_HANDOFF: std::cell::Cell<Option<Handoff>> = const { std::cell::Cell::new(None) };
+}
+
+/// The next `Printer` made on this thread hands its buffers to `h` instead
+/// of writing them to its writer; it flushes the writer first, so what was
+/// written to the writer comes first. `None` takes a hand-off back that no
+/// printer took. (The query engine is generic over its writer; this keeps
+/// the engine's `Write` bound as it is.)
+pub fn set_next_handoff(h: Option<Handoff>) {
+    NEXT_HANDOFF.set(h);
+}
+
+/// Capacity of a new output buffer after one was handed off.
+const BUF_CAP: usize = (1 << 16) + (1 << 13);
+
+/// Passes `buf` on and leaves it empty: to the hand-off as it is (a new
+/// buffer takes its place), else written to `w`.
+fn pass_on<W: Write>(w: &mut W, handoff: &mut Option<Handoff>, buf: &mut Vec<u8>) -> io::Result<()> {
+    match handoff {
+        Some(h) => {
+            w.flush()?;
+            h(std::mem::replace(buf, Vec::with_capacity(BUF_CAP)))
+        }
+        None => {
+            w.write_all(buf)?;
+            buf.clear();
+            Ok(())
+        }
+    }
+}
+
 /// Output sink for one query.
 pub struct Printer<W: Write> {
     pub w: W,
     fmt: OutFormat,
     buf: Vec<u8>,
+    handoff: Option<Handoff>,
     first_elem: bool,
     remarks: String,
     /// Bytes per element of the last large batch (`items`).
@@ -504,7 +591,8 @@ pub struct Printer<W: Write> {
 
 impl<W: Write> Printer<W> {
     pub fn new(w: W, fmt: OutFormat) -> Printer<W> {
-        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None }
+        let handoff = NEXT_HANDOFF.take();
+        Printer { w, fmt, buf: Vec::with_capacity(BUF_CAP), handoff, first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None }
     }
 
     pub fn format(&self) -> &OutFormat {
@@ -521,15 +609,15 @@ impl<W: Write> Printer<W> {
 
     fn flush_if_big(&mut self) -> io::Result<()> {
         if self.buf.len() >= 1 << 16 {
-            self.w.write_all(&self.buf)?;
-            self.buf.clear();
+            pass_on(&mut self.w, &mut self.handoff, &mut self.buf)?;
         }
         Ok(())
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
-        self.w.write_all(&self.buf)?;
-        self.buf.clear();
+        if !self.buf.is_empty() {
+            pass_on(&mut self.w, &mut self.handoff, &mut self.buf)?;
+        }
         self.w.flush()
     }
 
@@ -665,7 +753,7 @@ impl<W: Write> Printer<W> {
         // each chunk with whether an element comes before it in the document
         let lead = !std::mem::replace(&mut self.first_elem, false);
         let chunks: Vec<(bool, &[(Item, GeomOut, Option<MetaOut>)])> = list.chunks(CHUNK).enumerate().map(|(i, c)| (i > 0 || lead, c)).collect();
-        let Printer { w, fmt, buf, per_item, .. } = self;
+        let Printer { w, fmt, buf, handoff, per_item, .. } = self;
         let fmt = &*fmt;
         // room for a chunk as the last call needed it: a buffer that grows
         // is copied again and again
@@ -688,17 +776,21 @@ impl<W: Write> Printer<W> {
             if p.len() < 1 << 15 {
                 buf.extend_from_slice(&p);
                 if buf.len() >= 1 << 16 {
-                    w.write_all(buf)?;
-                    buf.clear();
+                    pass_on(w, handoff, buf)?;
                 }
                 return Ok(());
             }
-            // a large part goes to the writer as it is, after what waits
+            // a large part goes on as it is, after what waits
             if !buf.is_empty() {
-                w.write_all(buf)?;
-                buf.clear();
+                pass_on(w, handoff, buf)?;
             }
-            w.write_all(&p)
+            match handoff {
+                Some(h) => {
+                    w.flush()?;
+                    h(p)
+                }
+                None => w.write_all(&p),
+            }
         });
         *per_item = (bytes / list.len()).clamp(64, 1 << 16);
         r
@@ -829,14 +921,14 @@ impl<W: Write> Printer<W> {
                 Item::Relation(r) => TagList::Sorted(&r.tags),
                 Item::Derived { tags, .. } => *tags,
             };
-            for (k, v) in tags.iter() {
+            tags.for_each_bytes(|k, v| {
                 child(b, &mut open);
                 b.extend_from_slice(b"    <tag k=\"");
-                escape_xml(k, b);
+                escape_xml_bytes(k, b);
                 b.extend_from_slice(b"\" v=\"");
-                escape_xml(v, b);
+                escape_xml_bytes(v, b);
                 b.extend_from_slice(b"\"/>\n");
-            }
+            });
         }
         if open {
             b.extend_from_slice(b"  </");
@@ -1003,17 +1095,19 @@ impl<W: Write> Printer<W> {
                 Item::Derived { tags, .. } => *tags,
             };
             if !tags.is_empty() {
-                b.extend_from_slice(b",\n  \"tags\": {");
-                for (i, (k, v)) in tags.iter().enumerate() {
-                    if i > 0 {
-                        b.push(b',');
-                    }
+                // the comma before each tag but the first: the opening brace
+                // goes out without its last byte, which the first tag adds
+                b.extend_from_slice(b",\n  \"tags\": ");
+                let mut sep = b'{';
+                tags.for_each_bytes(|k, v| {
+                    b.push(sep);
+                    sep = b',';
                     b.extend_from_slice(b"\n    \"");
-                    escape_json(k, b);
+                    escape_json_bytes(k, b);
                     b.extend_from_slice(b"\": \"");
-                    escape_json(v, b);
+                    escape_json_bytes(v, b);
                     b.push(b'"');
-                }
+                });
                 b.extend_from_slice(b"\n  }");
             }
         }
@@ -1417,7 +1511,29 @@ mod tests {
         put_u64(&mut b, 0);
         put_u64(&mut b, u64::MAX);
         assert_eq!(b, b"018446744073709551615");
-        for t in ["", "plain", "a\"b\\c\nd\te\rf\u{1}g", "\"", "x\"", "<&>\"'", "\u{7f}é\u{1f}"] {
+        // short and long strings, the special bytes at every position of
+        // the 8-byte steps
+        let mut texts: Vec<String> = ["", "plain", "a\"b\\c\nd\te\rf\u{1}g", "\"", "x\"", "<&>\"'", "\u{7f}é\u{1f}", "a value without anything to escape", "Straße – ÄÖÜ äöü 中文 ~!@#$%^*()_+{}|:?[];',./`"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let alphabet = ['a', 'Z', '0', ' ', '"', '\\', '\n', '\t', '\r', '\u{1}', '\u{1f}', '&', '<', '>', '\'', '\u{7f}', 'é', '中', '!', '#', '?', '@', '`', '~'];
+        for _ in 0..3000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 41) as usize;
+            let mut y = x;
+            let mut s = String::new();
+            for i in 0..len {
+                // mostly plain letters, so that clean 8-byte steps occur
+                let c = if (y >> (i % 40)) & 7 == 0 { alphabet[(y % alphabet.len() as u64) as usize] } else { (b'a' + (y % 26) as u8) as char };
+                y = y.rotate_left(7) ^ 0x9E37_79B9_7F4A_7C15;
+                s.push(c);
+            }
+            texts.push(s);
+        }
+        for t in texts.iter().map(|s| s.as_str()) {
             let (mut j, mut x) = (Vec::new(), Vec::new());
             escape_json(t, &mut j);
             escape_xml(t, &mut x);
@@ -1468,6 +1584,46 @@ mod tests {
             }
             assert_eq!(String::from_utf8(j).unwrap(), ej);
             assert_eq!(String::from_utf8(x).unwrap(), ex);
+        }
+    }
+
+    /// A printer with a hand-off gives the same bytes as one that writes
+    /// to its writer, also after text written to the writer before (the
+    /// JSONP opening), for small and large (parallel) batches.
+    #[test]
+    fn handoff_gives_the_same_bytes() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let nodes: Vec<Node> = (0..7000u64)
+            .map(|i| Node { expires: crate::model::NOW, id: i + 1, pos: Pt::from_ll(47.0 + i as f64 * 1e-5, 8.0), tags: Tags::from_pairs([("name", format!("n{i}")), ("k", "v".to_string())]) })
+            .collect();
+        for fmt in [OutFormat::Json, OutFormat::Xml] {
+            for len in [10, 3000, 7000] {
+                let print = |p: &mut Printer<Vec<u8>>| {
+                    p.header("t", None);
+                    let list: Vec<(Item, GeomOut, Option<MetaOut>)> = nodes[..len].iter().map(|n| (Item::Node(n), GeomOut::default(), None)).collect();
+                    p.items(&list, ID | COORDS | TAGS).unwrap();
+                    for n in &nodes[..len] {
+                        p.item(&Item::Node(n), ID | TAGS, &GeomOut::default(), None).unwrap();
+                    }
+                    p.footer().unwrap();
+                };
+                let mut plain = Printer::new(b"cb(".to_vec(), fmt.clone());
+                print(&mut plain);
+                // what the hand-off gets goes after what the writer holds
+                let got = Rc::new(RefCell::new(Vec::new()));
+                let g = got.clone();
+                set_next_handoff(Some(Box::new(move |v: Vec<u8>| {
+                    g.borrow_mut().extend_from_slice(&v);
+                    Ok(())
+                })));
+                let mut handed = Printer::new(b"cb(".to_vec(), fmt.clone());
+                assert!(NEXT_HANDOFF.take().is_none(), "the printer takes the hand-off");
+                print(&mut handed);
+                let mut all = handed.w.clone();
+                all.extend_from_slice(&got.borrow());
+                assert!(all == plain.w, "{fmt:?} {len}");
+            }
         }
     }
 

@@ -449,7 +449,10 @@ impl<'d> HistoryLoader<'d> {
         }
         let (tmp, memory) = (opts.tmp.clone(), opts.memory);
         // Current tables get 40% of the memory budget, the attic ones the rest.
-        let base = Loader::new(db, BulkOptions { attic: true, memory: memory * 4 / 10, ..opts })?;
+        let mut base = Loader::new(db, BulkOptions { attic: true, memory: memory * 4 / 10, ..opts })?;
+        // The ids go through the sorter: this loader reads and writes in the
+        // transaction of the base loader while it reads the file.
+        base.stream_ids = false;
         Ok(HistoryLoader {
             base,
             attic: AtticPhase::new(&tmp, memory, Kind::Node),

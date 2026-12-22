@@ -377,11 +377,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn print_meta<T: crate::update::Stored>(&self, elems: &[&T]) -> Result<Vec<Option<Meta>>> {
-        if !self.f.has_read_history() || elems.iter().all(|e| e.expires() == NOW) {
-            return self.f.meta_in_order(T::KIND, &elems.iter().map(|e| (e.cell(), e.id())).collect::<Vec<_>>());
-        }
-        let metas = self.f.metas_of(elems)?;
-        Ok(elems.iter().map(|e| metas.get(&e.set_key()).copied()).collect())
+        self.f.metas_in_order(elems)
     }
 
     fn users_for<'m>(&self, metas: impl Iterator<Item = &'m Meta>) -> Result<HashMap<u32, String>> {

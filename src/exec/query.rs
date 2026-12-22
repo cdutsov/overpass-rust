@@ -726,6 +726,9 @@ impl<'s, W: Write> Engine<'s, W> {
     fn query_type<T: QElem>(&mut self, plan: &Plan, (area_ctxs, arounds): (&[std::rc::Rc<super::area::AreaCtx>], &[(AroundSource, f64)])) -> Result<Vec<T>> {
         let kind = T::KIND;
         let collected = self.collected::<T>(plan)?;
+        // whether the candidates have passed all tag filters already (a
+        // region scan or a scan of everything tests them as it decodes)
+        let mut tested = false;
         let mut cands: Vec<T> = match collected {
             Some(c) => c,
             None => {
@@ -758,10 +761,16 @@ impl<'s, W: Write> Engine<'s, W> {
                     // after as many index steps and the region is decoded.
                     let indexed = plan.tags.iter().any(|t| matches!(t, TagFilter::HasKey(_) | TagFilter::Regex { neg: false, .. }));
                     let pairs = if indexed {
-                        let (region, total) = self.f.chunk_share(kind, r)?;
-                        if total > 0 && region > (total as f64 * 0.1).ceil() as usize {
-                            self.index_candidates(kind, plan, Some(r))?
-                        } else {
+                        // The chunks of the region are counted up to a tenth
+                        // of the table only: a walk over all of them (most of
+                        // a country, 10^5 chunks of 4 KiB) cost 6 ms of the
+                        // 37 ms of `node[name~"x"](bbox)` over most of BW.
+                        let total = self.f.snap.chunk_count(kind)?;
+                        let share = match total {
+                            0 => Some(0),
+                            _ => self.f.snap.chunks_in_ranges_upto(kind, r, (total as f64 * 0.1).ceil() as usize)?.map(|c| c.len()),
+                        };
+                        if let Some(region) = share {
                             #[cfg(test)]
                             let region = tests::INDEX_STEPS.get().unwrap_or(region);
                             let probes = plan.tags.iter().filter(|t| anchored(t))
@@ -782,6 +791,8 @@ impl<'s, W: Write> Engine<'s, W> {
                                 }
                             }
                             found
+                        } else {
+                            self.index_candidates(kind, plan, Some(r))?
                         }
                     } else {
                         None
@@ -793,7 +804,16 @@ impl<'s, W: Write> Engine<'s, W> {
                             self.check()?;
                             self.at_tagged::<T>(plan, pairs, &[t])?
                         }
-                        None => self.in_ranges_tagged::<T>(plan, r)?,
+                        None => match self.meta_candidates::<T>(plan, r)? {
+                            Some(pairs) => {
+                                self.check()?;
+                                self.f.at::<T>(pairs)?
+                            }
+                            None => {
+                                tested = true;
+                                self.in_ranges_tagged::<T>(plan, r)?
+                            }
+                        },
                     }
                 } else if let Some((pairs, t)) = self.index_candidates(kind, plan, None)? {
                     self.check()?;
@@ -803,12 +823,15 @@ impl<'s, W: Write> Engine<'s, W> {
                     if kind != Kind::Relation && !by_user && !self.negated_tags_exist(kind, plan)? {
                         self.report("runtime error: Filters too weak in query statement: specify in addition a bbox, a tag filter, or similar.");
                     }
+                    tested = true;
                     self.f.all::<T>(|e| plan.tags.iter().all(|t| t.matches(e.tags_of())))?
                 }
             }
         };
         self.check()?;
-        cands.retain(|e| plan.tags.iter().all(|t| t.matches(e.tags_of())));
+        if !tested {
+            cands.retain(|e| plan.tags.iter().all(|t| t.matches(e.tags_of())));
+        }
         // (if:) is a per-element test, so its place among the filters does
         // not change the result; one that needs neither geometry nor meta
         // data is cheaper than the spatial tests and runs first.
@@ -927,7 +950,7 @@ impl<'s, W: Write> Engine<'s, W> {
             if !undecided.is_empty() {
                 // Batches of neighbours: a batch then reads the node chunks
                 // of its own region, and few chunks are read for two
-                // batches (candidates from a set come ordered by id).
+                // batches (candidates come in chunk or id order, not by place).
                 if undecided.len() > geom_batch() {
                     undecided.sort_by_cached_key(|&i| cands[i].stored_bbox().map_or(0, |b| crate::geo::morton(b.y0 >> 16, b.x0 >> 16)));
                 }
@@ -1029,12 +1052,16 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         // Meta clauses.
         if !plan.newer.is_empty() || !plan.users.is_empty() || !plan.uids.is_empty() {
-            let metas = self.f.metas_of(&cands.iter().collect::<Vec<_>>())?;
+            // in the order of the candidates: no map of the meta data of
+            // a box of 10^6 nodes (`node(newer:..)(bbox)`)
+            let metas = self.f.metas_in_order(&cands.iter().collect::<Vec<_>>())?;
             let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
             for names in &plan.users {
                 uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
             }
-            cands.retain(|e| match metas.get(&e.set_key()) {
+            let mut metas = metas.into_iter();
+            // retain visits the candidates once each, in order
+            cands.retain(|_| match metas.next().flatten() {
                 None => false,
                 Some(m) => plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)),
             });
@@ -1045,7 +1072,16 @@ impl<'s, W: Write> Engine<'s, W> {
         if !plan.ifs.is_empty() && !ifs_early {
             cands = self.filter_if::<T>(cands, &plan.ifs)?;
         }
-        cands.sort_by_key(|e| e.set_key());
+        // Candidates from a region come in the order of their chunks
+        // (`in_ranges_tagged`); a large set is sorted by keys with places
+        // (`sort_by_cached_key`, stable as `sort_by_key`).
+        if !cands.is_sorted_by_key(|e| e.set_key()) {
+            if cands.len() > 1 << 14 {
+                cands.sort_by_cached_key(|e| e.set_key());
+            } else {
+                cands.sort_by_key(|e| e.set_key());
+            }
+        }
         cands.dedup_by_key(|e| e.set_key());
         // filters above may have dropped most candidates; the set is kept
         cands.shrink_to_fit();
@@ -1611,7 +1647,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let needs = rest.iter().filter_map(|t| t.value_literals()).map(|lits| literal_search(&lits)).collect::<Result<Vec<_>>>()?;
         let chunk = |data: &[u8]| needs.iter().all(|re| re.is_match(data));
         let keep = |tags: &Tags| rest.iter().all(|t| t.matches(tags));
-        self.f.at_where::<T>(pairs, Some(TagTest { chunk: &chunk, keep: &keep, keys: &super::fetch::required_keys(rest.iter().copied()), key_tests: &[] }))
+        let refs: Vec<codec::RefTest> = rest.iter().map(|t| t.ref_test()).collect();
+        self.f.at_where::<T>(pairs, Some(TagTest { chunk: &chunk, keep: &keep, keys: &super::fetch::required_keys(rest.iter().copied()), key_tests: &[], refs: Some(&refs) }))
     }
 
     /// The elements stored in the ranges that pass the tag filters of the
@@ -1621,7 +1658,9 @@ impl<'s, W: Write> Engine<'s, W> {
     /// not occur (`TagFilter::value_literals`, as for index candidates in
     /// `at_tagged`), is not read further. `nwr(area.a)[name][name~"x"]`
     /// builds the few elements with such a name, not every element of the
-    /// region.
+    /// region. They come in the order of the chunks, not sorted by id
+    /// (`Fetch::in_ranges_unsorted`): `query_type` sorts the candidates
+    /// that pass all its filters.
     fn in_ranges_tagged<T: QElem>(&self, plan: &Plan, ranges: &[CodeRange]) -> Result<Vec<T>> {
         #[cfg(test)]
         let plain = tests::RANGES_PLAIN.get();
@@ -1630,19 +1669,63 @@ impl<'s, W: Write> Engine<'s, W> {
         if plan.tags.is_empty() || plain {
             // The cells of the ranges reach beyond the boxes of the
             // statement: the nodes outside a box are dropped chunk by
-            // chunk, before they are collected and sorted (`node(bbox)`
-            // reads up to several times the nodes it returns).
+            // chunk, before they are collected (`node(bbox)` reads up to
+            // several times the nodes it returns).
             #[cfg(test)]
             if tests::NODE_BOX_PLAIN.get() {
                 return self.f.in_ranges::<T>(ranges, |e| plan.tags.iter().all(|t| t.matches(e.tags_of())));
             }
             let inside: Vec<_> = plan.bboxes.iter().map(node_test).collect();
-            return self.f.in_ranges::<T>(ranges, |e| plan.tags.iter().all(|t| t.matches(e.tags_of())) && e.point().is_none_or(|p| inside.iter().all(|t| t(p))));
+            return self.f.in_ranges_unsorted::<T>(ranges, |e| plan.tags.iter().all(|t| t.matches(e.tags_of())) && e.point().is_none_or(|p| inside.iter().all(|t| t(p))));
         }
         let needs = plan.tags.iter().filter_map(|t| t.value_literals()).map(|lits| literal_search(&lits)).collect::<Result<Vec<_>>>()?;
         let chunk = |data: &[u8]| needs.iter().all(|re| re.is_match(data));
         let keep = |t: &Tags| plan.tags.iter().all(|f| f.matches(t));
-        self.f.in_ranges_tagged::<T>(ranges, &plan.tags, &chunk, &keep)
+        self.f.in_ranges_tagged::<T>(ranges, &plan.tags, &chunk, &keep, false)
+    }
+
+    /// For a statement with meta clauses (`newer`, `user`, `uid`) and no
+    /// tag filter over a region: the (cell, id) of the elements of the
+    /// ranges whose meta data passes these clauses, read from the meta
+    /// chunks of the region (only the head and the timestamp and uid
+    /// columns, `codec::decode_meta_keys_where`), so that only those
+    /// elements are decoded. Meta data lies under the key of its element.
+    /// `query_type` still tests the clauses on the full meta data of the
+    /// elements it gets. None where this does not apply (also when reading
+    /// history: the attic holds the meta data of past states).
+    /// `node(newer:..)(bbox)` decoded the 1.5 x 10^6 nodes of its box with
+    /// their tags and the meta data of all of them for a few thousand.
+    fn meta_candidates<T: QElem>(&self, plan: &Plan, ranges: &[CodeRange]) -> Result<Option<Vec<(Cell, Id)>>> {
+        if !plan.tags.is_empty() || (plan.newer.is_empty() && plan.users.is_empty() && plan.uids.is_empty()) || self.f.has_read_history() {
+            return Ok(None);
+        }
+        let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
+        for names in &plan.users {
+            uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
+        }
+        let newer = plan.newer.iter().copied().max().unwrap_or(i64::MIN);
+        let keep = |time: i64, uid: u32| time >= newer && uid_sets.iter().all(|s| s.contains(&uid));
+        let uids = !uid_sets.is_empty();
+        // Only over at most a tenth of the table: the scan of a larger
+        // region decodes (and counts against the memory limit) every element
+        // of it, and `newer` over all of a country runs out of memory there,
+        // as before.
+        let Some(chunks) = self.f.snap.meta_chunks_in_ranges_upto(T::KIND, ranges, 0.1)? else {
+            return Ok(None);
+        };
+        let limits = &self.f.limits;
+        let mut out: Vec<(Cell, Id)> = Vec::new();
+        super::par_run(&chunks, 8, |v| {
+            limits.check()?;
+            codec::decode_meta_keys_where(v, codec::Pick::Cells(ranges), uids, keep)
+        }, |part| {
+            if let Some(mem) = &limits.mem {
+                mem.add(0, (part.len() * std::mem::size_of::<(Cell, Id)>()) as u64)?;
+            }
+            out.extend(part);
+            Ok(())
+        })?;
+        Ok(Some(out))
     }
 
     fn negated_tags_exist(&self, kind: Kind, plan: &Plan) -> Result<bool> {

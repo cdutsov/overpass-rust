@@ -52,6 +52,13 @@ const READERS: u32 = 1022;
 
 /// `info` key present while a bulk import runs.
 pub const IMPORT_RUNNING: &str = "import_running";
+/// File next to `data.mdb` while a bulk import runs. The import commits
+/// without syncing (`Db::unsynced`): after a system crash, the meta page
+/// LMDB finds may name pages that never reached the disk, or pages used
+/// again since, so `import_running` in `info` may be lost. The file is
+/// synced before the first unsynced commit and removed after the last,
+/// synced one.
+const IMPORT_MARKER: &str = "import-running";
 /// Info key counting the commits: two read transactions with the same
 /// count see the same data (`Snapshot::sibling`).
 const COMMITS: &str = "commits";
@@ -99,6 +106,7 @@ pub enum Index {
     Attic,
 }
 
+#[derive(Clone)]
 struct KindDbs {
     data: Database<Bytes, Bytes>,
     meta: Database<Bytes, Bytes>,
@@ -116,6 +124,7 @@ struct AtticDbs {
     changes: Database<Bytes, Bytes>,
 }
 
+#[derive(Clone)]
 pub struct Db {
     env: Env,
     kinds: Vec<KindDbs>,
@@ -287,11 +296,106 @@ fn map_size() -> usize {
     std::env::var("OVERPASS_MAP_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 40)
 }
 
+/// Fail if a bulk import into the database at `path` did not finish (the
+/// marker file: what LMDB holds may not be readable).
+fn check_marker(path: &Path) -> Result<()> {
+    if path.join(IMPORT_MARKER).exists() {
+        bail!("the import into {} did not finish; delete the database and import again", path.display());
+    }
+    Ok(())
+}
+
+/// Sync the directory of the database: a file created or removed in it
+/// stays so after a system crash.
+fn sync_dir(path: &Path) -> Result<()> {
+    std::fs::File::open(path).and_then(|d| d.sync_all()).with_context(|| format!("syncing {}", path.display()))
+}
+
+/// Commits of the bulk import that do not wait for the disk (`Db::unsynced`).
+pub struct Unsynced {
+    env: Env,
+    on: bool,
+    /// The thread that writes what was committed to the disk meanwhile,
+    /// and the flag that stops it.
+    flusher: Option<(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>, std::thread::JoinHandle<Result<()>>)>,
+}
+
+/// Seconds between the syncs of the flusher thread.
+const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Unsynced {
+    /// Sync the file every `FLUSH_EVERY` on a thread of its own: with much
+    /// memory, the kernel starts writing dirty pages only when they are 30
+    /// s old, and the final sync waited for all younger ones (Germany:
+    /// 4.4 s). The commits do not wait for these syncs.
+    fn start_flusher(&mut self) -> Result<()> {
+        let stop = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (env, flag) = (self.env.clone(), stop.clone());
+        let t = std::thread::Builder::new().name("import sync".into()).spawn(move || -> Result<()> {
+            let (lock, wake) = &*flag;
+            let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                stopped = wake.wait_timeout(stopped, FLUSH_EVERY).unwrap_or_else(|e| e.into_inner()).0;
+                if *stopped {
+                    return Ok(());
+                }
+                drop(stopped);
+                env.force_sync().context("syncing the database")?;
+                stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+            }
+        })?;
+        self.flusher = Some((stop, t));
+        Ok(())
+    }
+
+    /// Stop the flusher thread; its error, if it failed.
+    fn stop_flusher(&mut self) -> Result<()> {
+        let Some((stop, t)) = self.flusher.take() else { return Ok(()) };
+        *stop.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        stop.1.notify_all();
+        t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the thread syncing the database panicked")))
+    }
+
+    fn set(&mut self, on: bool) -> Result<()> {
+        let mode = if on { heed::FlagSetMode::Enable } else { heed::FlagSetMode::Disable };
+        // SAFETY: LMDB reads the flags without a lock (transaction begin,
+        // commit, env sync), so they change only while no other thread of
+        // this process uses the environment: the
+        // import's writing thread starts after `Db::unsynced` and is joined
+        // before `sync` (and before a loader given up drops this), and the
+        // flusher thread runs only between the two calls. Neither flag
+        // changes what is written, only whether commits sync it.
+        unsafe { self.env.set_flags(heed::EnvFlags::NO_SYNC | heed::EnvFlags::NO_META_SYNC, mode)? };
+        self.on = on;
+        Ok(())
+    }
+
+    /// Write everything committed so far to the disk, and sync the commits
+    /// from now on again (the final commit of the import).
+    pub fn sync(mut self) -> Result<()> {
+        self.stop_flusher()?;
+        self.env.force_sync()?;
+        self.set(false)
+    }
+}
+
+/// An import given up: later commits of this process sync again. What it
+/// committed unsynced stays marked as unfinished.
+impl Drop for Unsynced {
+    fn drop(&mut self) {
+        let _ = self.stop_flusher();
+        if self.on {
+            let _ = self.set(false);
+        }
+    }
+}
+
 impl Db {
     /// Open a database for writing, creating it if needed (import, update,
     /// make-areas).
     pub fn open(path: &Path) -> Result<Db> {
         std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+        check_marker(path)?;
         let env = unsafe {
             EnvOpenOptions::new()
                 .map_size(map_size())
@@ -344,6 +448,7 @@ impl Db {
         if !path.join("data.mdb").exists() {
             anyhow::bail!("no database at {}; create one with `overpass import`", path.display());
         }
+        check_marker(path)?;
         let env = unsafe {
             let mut o = EnvOpenOptions::new();
             o.map_size(map_size()).max_dbs(48).max_readers(readers.max(READERS));
@@ -582,6 +687,33 @@ impl Db {
         Ok(())
     }
 
+    /// Mark the database as an unfinished import with the marker file,
+    /// synced with its directory: from now on it is refused whatever LMDB
+    /// holds after a crash (`end_import` takes the mark away).
+    pub fn begin_import(&self) -> Result<()> {
+        let marker = self.path().join(IMPORT_MARKER);
+        std::fs::File::create(&marker).and_then(|f| f.sync_all()).with_context(|| format!("creating {}", marker.display()))?;
+        sync_dir(self.path())
+    }
+
+    /// Remove the mark of `begin_import`, once the import is committed and synced.
+    pub fn end_import(&self) -> Result<()> {
+        let marker = self.path().join(IMPORT_MARKER);
+        std::fs::remove_file(&marker).with_context(|| format!("removing {}", marker.display()))?;
+        sync_dir(self.path())
+    }
+
+    /// Commit without syncing until `Unsynced::sync` (bulk import, between
+    /// `begin_import` and `end_import`): a commit then costs only its
+    /// writes, and the disk takes them at its pace (Germany: the writing
+    /// thread half as busy; planet: about 6 minutes of syncs less).
+    pub fn unsynced(&self) -> Result<Unsynced> {
+        let mut u = Unsynced { env: self.env.clone(), on: false, flusher: None };
+        u.set(true)?;
+        u.start_flusher()?;
+        Ok(u)
+    }
+
     /// Bytes in use and file size.
     pub fn usage(&self) -> Result<(u64, u64)> {
         Ok((self.env.non_free_pages_size()?, self.env.real_disk_size()?))
@@ -749,16 +881,41 @@ fn walk_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, upper: Bound<&[u8
 /// each once, in key order (`walk_ranges`).
 fn chunks_in_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange]) -> Result<Vec<&'t [u8]>> {
     let mut out = Vec::new();
+    walk_chunks(db, txn, ranges, |_, v| {
+        out.push(v);
+        true
+    })?;
+    Ok(out)
+}
+
+/// `chunks_in_ranges`, or None as soon as there are more than `max`.
+fn chunks_in_ranges_upto<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange], max: usize) -> Result<Option<Vec<&'t [u8]>>> {
+    let mut out = Vec::new();
+    let all = walk_chunks(db, txn, ranges, |_, v| {
+        out.push(v);
+        out.len() <= max
+    })?;
+    Ok(all.then_some(out))
+}
+
+/// `chunks_in_ranges` with the key of each chunk.
+fn chunks_in_ranges_keyed<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange]) -> Result<Vec<(ChunkKey, &'t [u8])>> {
+    let mut out = Vec::new();
+    walk_chunks(db, txn, ranges, |k, v| {
+        out.push((k, v));
+        true
+    })?;
+    Ok(out)
+}
+
+/// `f(key, value)` for each chunk of `chunks_in_ranges`, in key order,
+/// until `f` returns false (then false).
+fn walk_chunks<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[CodeRange], mut f: impl FnMut(ChunkKey, &'t [u8]) -> bool) -> Result<bool> {
     let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
         k.clear();
         k.extend_from_slice(&if high { chunk_key(Cell { level: r.level, code: r.hi }, u64::MAX) } else { chunk_key(Cell { level: r.level, code: r.lo }, 0) });
     };
-    walk_ranges(db, txn, Bound::Unbounded, None, ranges, 0, key, |_| true, |k, v| {
-        to_chunk_key(k)?;
-        out.push(v);
-        Ok(true)
-    })?;
-    Ok(out)
+    walk_ranges(db, txn, Bound::Unbounded, None, ranges, 0, key, |_| true, |k, v| Ok(f(to_chunk_key(k)?, v)))
 }
 
 /// Chunks holding the given (cell, id) positions (sorted), with the ids
@@ -969,6 +1126,26 @@ impl<'e> Snapshot<'e> {
     /// them with `Pick::Cells(ranges)`.
     pub fn chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
         chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
+    }
+
+    /// `chunks_in_ranges_upto` of the meta data table (stored under the
+    /// keys of the elements), with `max` a share of its chunks; decode them
+    /// with `Pick::Cells(ranges)`.
+    pub fn meta_chunks_in_ranges_upto(&self, kind: Kind, ranges: &[CodeRange], share: f64) -> Result<Option<Vec<&[u8]>>> {
+        let meta = self.db.k(kind).meta;
+        let max = (meta.len(&self.txn)? as f64 * share).ceil() as usize;
+        chunks_in_ranges_upto(meta, &self.txn, ranges, max)
+    }
+
+    /// `chunks_in_ranges`, or None as soon as there are more than `max`
+    /// (the walk stops there).
+    pub fn chunks_in_ranges_upto(&self, kind: Kind, ranges: &[CodeRange], max: usize) -> Result<Option<Vec<&[u8]>>> {
+        chunks_in_ranges_upto(self.db.k(kind).data, &self.txn, ranges, max)
+    }
+
+    /// `chunks_in_ranges` with the key of each chunk, in key order.
+    pub fn chunks_in_ranges_keyed(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<(ChunkKey, &[u8])>> {
+        chunks_in_ranges_keyed(self.db.k(kind).data, &self.txn, ranges)
     }
 
     /// Number of chunks of a kind (from the LMDB statistics, O(1)).
@@ -1592,7 +1769,7 @@ pub struct ChunkSpan {
 }
 
 /// Tables written in key order by bulk loads (`WriteTxn::append`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Raw {
     Chunks(Table),
     Ids(Kind),
@@ -2091,6 +2268,15 @@ impl<'e> WriteTxn<'e> {
     pub fn append(&mut self, t: Raw, key: &[u8], value: &[u8]) -> Result<()> {
         let db = self.raw(t);
         db.put_with_flags(&mut self.txn, heed::PutFlags::APPEND, key, value).with_context(|| format!("appending to {t:?}"))?;
+        Ok(())
+    }
+
+    /// Every record of a table, in key order, to `f`.
+    pub fn visit(&self, t: Raw, mut f: impl FnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
+        for item in self.raw(t).iter(&self.txn)? {
+            let (k, v) = item?;
+            f(k, v)?;
+        }
         Ok(())
     }
 
