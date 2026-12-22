@@ -11,9 +11,6 @@ reproduces.
 - Ways lying on the edge of a bounding box are included by bbox queries and
   keep their nodes in `out geom(s,w,n,e)`, as on Overpass API 0.7.62.4 and
   later. The segment test allows for coordinate rounding.
-- `replicate` counts each read of a diff as progress. Before, a daily diff
-  that took longer than 15 minutes to apply stopped the replication before
-  its commit, and each start applied the same diff again.
 
 ## 0.3.7 (2026-12-13)
 
@@ -27,6 +24,12 @@ reproduces.
 - Historical queries skip decoding the final geometry of archive records
   whose last state had ended by the requested date. The decoder also
   passes tags directly to the selected states.
+
+### Fixes
+
+- `replicate` counts each read of a diff as progress. Before, a daily diff
+  that took longer than 15 minutes to apply stopped the replication before
+  its commit, and each start applied the same diff again.
 
 ## 0.3.6 (2026-12-10)
 
