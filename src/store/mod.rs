@@ -355,7 +355,7 @@ impl Db {
         env.clear_stale_readers()?;
         let rtxn = env.read_txn()?;
         let open = |name: &str| -> Result<Database<Bytes, Bytes>> {
-            env.open_database::<Bytes, Bytes>(&rtxn, Some(name))?.with_context(|| format!("database at {} has no table {name}", path.display()))
+            env.open_database::<Bytes, Bytes>(&rtxn, Some(name))?.with_context(|| format!("database at {} does not have the table {name}", path.display()))
         };
         let info = open("info")?;
         check_format(path, info.get(&rtxn, "format".as_bytes())?)?;
@@ -385,7 +385,7 @@ impl Db {
     }
 
     fn a(&self, kind: Kind) -> Result<AtticDbs> {
-        self.k(kind).attic.context("this database has no attic tables")
+        self.k(kind).attic.context("this database does not have attic tables")
     }
 
     fn chunks(&self, t: Table) -> Database<Bytes, Bytes> {
@@ -407,7 +407,7 @@ impl Db {
     fn member_db(&self, index: Index) -> Result<Database<Bytes, Bytes>> {
         match index {
             Index::Current => Ok(self.relmembers),
-            Index::Attic => self.arelmembers.context("this database has no attic tables"),
+            Index::Attic => self.arelmembers.context("this database does not have attic tables"),
         }
     }
 
@@ -557,7 +557,7 @@ impl Db {
         self.env.path()
     }
 
-    /// Whether the database holds no elements (a bulk import can start).
+    /// Whether the database is empty (a bulk import can start).
     pub fn is_empty(&self) -> Result<bool> {
         let txn = self.env.read_txn()?;
         for k in &self.kinds {
@@ -1285,7 +1285,7 @@ impl<'e> Snapshot<'e> {
                 if !k.starts_with(within) {
                     return Ok(Scan::Next);
                 }
-                // Entry keys are `key 0 value 0 cell(5)`; values hold no NUL.
+                // Entry keys are `key 0 value 0 cell(5)`; values do not hold a NUL.
                 if k.len() < vstart + 6 || k[k.len() - 6] != 0 {
                     continue;
                 }
@@ -1483,7 +1483,7 @@ impl<'e> Snapshot<'e> {
     }
 
     /// For the given ids (sorted, unique): the cells with attic records and
-    /// the latest `expires` in each. Ids without attic records have no entry.
+    /// the latest `expires` in each. Ids without attic records do not have an entry.
     pub fn attic_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell, Stamp)>> {
         let db = self.db.a(kind)?.ids;
         let mut out = Vec::new();

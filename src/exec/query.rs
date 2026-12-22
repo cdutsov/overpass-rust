@@ -300,7 +300,7 @@ fn node_test(b: &BBox) -> impl Fn(crate::geo::Pt) -> bool {
     }
 }
 
-/// Way test: ways with a missing node have no geometry and never match.
+/// Way test: ways with a missing node do not have a geometry and never match.
 /// A way passes when an end of one of its segments passes the node test,
 /// so a node on a box edge takes its way (the f64 latitude of such a node
 /// can lie 1e-14 outside the edge), and otherwise when a segment crosses
@@ -505,8 +505,8 @@ impl<'s, W: Write> Engine<'s, W> {
         // The ways of a large set are known by their stored box until a
         // candidate comes near (`AroundSource::add_lazy`). Not the ways over
         // more than a few tiles: the box of a long way or a large polygon
-        // holds much that is far from its line. A way without a box has no
-        // node in the database and no geometry.
+        // holds much that is far from its line. A way without a box has neither
+        // a node in the database nor a geometry.
         let lazy = |w: &Way| !w.bbox.may_cross() && (w.bbox.y1 >> 16) - (w.bbox.y0 >> 16) < LAZY_TILES && (w.bbox.x1 >> 16) - (w.bbox.x0 >> 16) < LAZY_TILES;
         if set.ways.len() + member_ways.len() >= lazy_min() {
             let mut whole: Vec<&Way> = Vec::new();
@@ -2110,7 +2110,7 @@ fn lazy_min() -> usize {
 const LAZY_TILES: u32 = 3;
 
 /// The box of a geometry for `AroundSource::lazy_near`, with the bulge of
-/// its edges; None when it has no point that an `around` test can pass (a
+/// its edges; None when it does not have a point that an `around` test can pass (a
 /// way with a missing node never passes).
 fn geom_box(g: &EGeom) -> Option<Rect> {
     let line = |b: &mut Rect, v: &[Option<crate::geo::Pt>]| {
@@ -2164,7 +2164,7 @@ fn around_cost(src: &AroundSource, rects: &[Rect]) -> u64 {
 pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
     use crate::geo::{Segment, cartesian, great_circle_dist};
     // a source of lazy ways only (`around_match_with` tests those): its
-    // index holds no item to test
+    // index does not hold an item to test
     if src.points.is_empty() && src.segments.is_empty() {
         return false;
     }

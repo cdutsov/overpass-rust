@@ -244,7 +244,7 @@ csv-field  = [ "::" ] TEXT ;          (* "::" marks a special field: ::id, ::typ
 - Special-field names are not validated by the parser.
 
 `[out:popup(…)]` has its own mini-grammar (`output_popup_factory.cc`); `custom`/`popup` are web-frontend formats —
-port may reject them with `Unknown output format`. `xml`/`json` take no config; `[out:json(…)]` →
+port may reject them with `Unknown output format`. `xml`/`json` do not take a config; `[out:json(…)]` →
 `']' expected - '(' found.`
 
 ---

@@ -1031,7 +1031,7 @@ impl<'s> Fetch<'s> {
     /// The elements of `src` that pass `keep` (as `in_ranges` and `at`), or
     /// None as soon as those read so far are too many: after each chunk
     /// `over` gets their number and the sum of their `weight`, and once it
-    /// holds no further chunk is decoded. `over` must not turn false again
+    /// holds, no further chunk is decoded. `over` must not turn false again
     /// as both grow. Lets a caller try a source whose cost only shows while
     /// it is read (relations with their members), and lose about what it
     /// allows. The pairs of `At` are read in one batch (see `at`).
@@ -1537,8 +1537,8 @@ impl<'s> Fetch<'s> {
     /// `meta` for elements in hand, given as (cell, id) with the cell of
     /// `Stored::cell`, in the order given (None: no meta data). An element
     /// and its meta data are stored under that cell, so the id index is
-    /// not read (a bucket of 512 ids per lookup), and the answer needs no
-    /// map: the elements are put in the order of the chunks (`by_cell`),
+    /// not read (a bucket of 512 ids per lookup), and the answer does not need
+    /// a map: the elements are put in the order of the chunks (`by_cell`),
     /// which is the order the chunks give their records in. An element
     /// without meta data at its cell is looked up by the id index, as
     /// `meta` does.
@@ -1759,7 +1759,7 @@ mod tests {
     /// change ways and relations: (1) the meta data of every element lies
     /// at its cell, as `meta_in_order` assumes, and `meta_in_order` gives
     /// what `meta` gives; (2) `ways_with_nodes` with its box test gives the
-    /// ways that use the nodes; (3) `check_ways` finds no problem.
+    /// ways that use the nodes; (3) `check_ways` does not find a problem.
     #[test]
     fn rv_meta_cells_and_way_boxes_after_diffs() {
         use std::io::BufReader;
