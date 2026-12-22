@@ -311,6 +311,17 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
   `For the attribute "k" of the element "has-kv" the only allowed values are non-empty strings.`
 - Unquoted values: `[k=Foo-Bar]` fails; `[k=.5]` fails (`Value expected - '.' found.`); `[k=-12.5]`, `[1=2]` work.
 
+**Lists of values, in overpass-rust only.** `[K=V|V…]` matches elements whose value of `K` is one of the values,
+`[K!=V|V…]` those with none of them (elements without `K` included). Overpass API 0.7.62 rejects both
+(`']' expected - '|' found.`), so no query that it accepts changes.
+- Each `V` is a TEXT: `[place="isolated dwelling"|hamlet]`, `[layer=-1|-2]`. A `|` inside quotes belongs to the
+  value: `[K="a|b"]` is the one value `a|b`.
+- Empty values are left out: `[K=a|""]` ≡ `[K=a]`, and `[K=""|""]` is dropped, as `[K=""]` is. A value given twice
+  counts once.
+- `[K=a|]` → `Value expected - ']' found.`; `[K=|a]` → `Value expected - '|' found.`; `[K=a||b]` →
+  `']' expected - '||' found.` (one token, §2.3); `[K=a|b,i]` → `']' expected - ',' found.`
+- The XML query language does not have lists: `v="a|b"` is one value.
+
 ### 6.4 Parenthesised filters — dispatch (`Factory::create_criterion`, statements/statement.cc:315-340)
 The tree is built with the full operator table (§8.2: `,`<`:`<`.`). The criterion is chosen by the **leftmost
 leaf** of the tree; if that leaf is a `NUMTOK`, it is `bbox` when the root is `,`, else `id`. Unknown → parse error
@@ -613,6 +624,8 @@ filter dispatch by leftmost token (quoted first bbox value fails).
 SHOULD fix but flag (treat as errors in the port, document divergence): `(poly)`/`(newer)` without `:` silently
 yielding nothing; non-numeric bbox/around coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names;
 decoder-B `\u` bug; unpaired surrogates; `[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
+
+Added: lists of values in tag filters, `[K=V|V…]` and `[K!=V|V…]` (§6.3).
 
 Unsupported (parse, then reject with a static error): `[date:]`, `[diff:]`, `[adiff:]`, `retro`, `timeline`,
 `compare`, `(changed…)`, `(user_touched:…)`, `(uid_touched:…)`.

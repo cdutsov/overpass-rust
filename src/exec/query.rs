@@ -1648,7 +1648,7 @@ impl<'s, W: Write> Engine<'s, W> {
     fn negated_tags_exist(&self, kind: Kind, plan: &Plan) -> Result<bool> {
         for t in &plan.tags {
             let probe = match t {
-                TagFilter::Ne(k, v) => TagFilter::Eq(k.clone(), v.clone()),
+                TagFilter::Ne(k, vs) => TagFilter::Eq(k.clone(), vs.clone()),
                 TagFilter::NotKey(k) => TagFilter::HasKey(k.clone()),
                 TagFilter::Regex { key, re, neg: true, prefixes, literals } => TagFilter::Regex { key: key.clone(), re: re.clone(), neg: false, prefixes: prefixes.clone(), literals: literals.clone() },
                 _ => continue,
@@ -3315,6 +3315,11 @@ mod tests {
     /// 4000), and 20,000 nodes with a note far away, so that the centre
     /// holds few of the chunks.
     fn tagged_grid(name: &str) -> (crate::store::Db, std::path::PathBuf) {
+        tagged_grid_with(name, "", "")
+    }
+
+    /// `tagged_grid` with more ways and relations.
+    fn tagged_grid_with(name: &str, more: &str, rels: &str) -> (crate::store::Db, std::path::PathBuf) {
         let m = "{m}";
         let mut nodes = String::new();
         for k in 0..20_000 {
@@ -3335,7 +3340,7 @@ mod tests {
             let nds: String = (0..20).map(|j| format!("<nd ref=\"{}\"/>", 200_001 + i * 20 + j)).collect();
             ways += &format!("<way id=\"{}\" {m}>{nds}<tag k=\"highway\" v=\"{}\"/><tag k=\"name\" v=\"Way {i}\"/></way>\n", 4000 + i, ["primary", "secondary", "service"][i % 3]);
         }
-        osm_db(name, &grid_osm_with(&nodes, &ways, ""))
+        osm_db(name, &grid_osm_with(&nodes, &(ways + more), rels))
     }
 
     /// Comparisons of `lat()` and `lon()` of a node with a literal give
@@ -3446,14 +3451,15 @@ mod tests {
             let mut positive = false;
             for _ in 0..1 + next(3) {
                 let k = ql(keys[next(keys.len() as u64) as usize]);
-                let v = ql(vals[next(vals.len() as u64) as usize]);
+                // one value or a list
+                let v = (0..1 + next(4)).map(|_| format!("\"{}\"", ql(vals[next(vals.len() as u64) as usize]))).collect::<Vec<_>>().join("|");
                 let re = ql(res[next(res.len() as u64) as usize]);
                 let ci = if next(2) == 0 { ",i" } else { "" };
                 f += &match next(9) {
                     0 => { positive = true; format!("[\"{k}\"]") }
                     1 => format!("[!\"{k}\"]"),
-                    2 => { positive = true; format!("[\"{k}\"=\"{v}\"]") }
-                    3 => format!("[\"{k}\"!=\"{v}\"]"),
+                    2 => { positive = true; format!("[\"{k}\"={v}]") }
+                    3 => format!("[\"{k}\"!={v}]"),
                     4 | 5 => { positive = true; format!("[\"{k}\"~\"{re}\"{ci}]") }
                     6 => format!("[\"{k}\"!~\"{re}\"{ci}]"),
                     _ => { positive = true; format!("[~\"{}\"~\"{re}\"{ci}]", ql(kres[next(kres.len() as u64) as usize])) }
@@ -4143,11 +4149,11 @@ mod tests {
         let (b, sb) = source("area[\"name:en\"=\"Seventh\"][\"boundary\"=\"administrative\"];out ids;");
         assert_eq!(a, "area\t3600000017\n");
         assert_eq!(a, b);
-        assert_eq!(sa, Some("Eq(\"name:en\", \"Seventh\")".to_string()));
+        assert_eq!(sa, Some("Eq(\"name:en\", [\"Seventh\"])".to_string()));
         assert_eq!(sa, sb);
         // One key=value filter, or none: as before.
         let (all, s) = source("area[\"boundary\"=\"administrative\"][\"name\"~\"^Town\"];out ids;");
-        assert_eq!((all.lines().count(), s), (40, Some("Eq(\"boundary\", \"administrative\")".to_string())));
+        assert_eq!((all.lines().count(), s), (40, Some("Eq(\"boundary\", [\"administrative\"])".to_string())));
         let (one, s) = source("area[\"name\"~\"^Town 3\"][\"admin_level\"];out ids;");
         assert_eq!(one.lines().count(), 11, "{one}");
         assert!(s.is_some_and(|s| s.starts_with("Regex")), "{one}");
@@ -4167,7 +4173,7 @@ mod tests {
         for (q, n) in [("area[\"boundary\"=\"administrative\"][\"name\"~\"own 7\"];out ids;", 1), ("area[\"name\"~\"Town\"][\"boundary\"=\"administrative\"];out ids;", 40), ("area[\"name\"~\"Zürich\"][\"boundary\"=\"administrative\"];out ids;", 0)] {
             TESTED_FIRST.set(0);
             let (out, s) = source(q);
-            assert_eq!((out.lines().count(), s.as_deref()), (n, Some("Eq(\"boundary\", \"administrative\")")), "{q}");
+            assert_eq!((out.lines().count(), s.as_deref()), (n, Some("Eq(\"boundary\", [\"administrative\"])")), "{q}");
             assert_eq!(TESTED_FIRST.get(), 1, "{q}");
         }
         // NARROW 0: the areas of both filters
@@ -4537,6 +4543,220 @@ mod tests {
         assert_eq!(output(&db, &format!(r#"{c}node["kind"="common"]["tile_key"];out ids;"#)), reference);
         assert!(FIRST.take().is_some_and(|f| f.starts_with("HasKey")));
         COUNT_CAP.set(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The forms of a statement with a list of values: `{}` in `q` stands
+    /// for the filter. The list, the regex `^(a|b)$`, and the union of
+    /// single values or, for `!=`, a filter per value.
+    fn list_forms(q: &str, key: &str, op: &str, values: &[&str]) -> [String; 3] {
+        let quoted: Vec<String> = values.iter().map(|v| format!("\"{v}\"")).collect();
+        let list = q.replace("{}", &format!("[\"{key}\"{op}{}]", quoted.join("|")));
+        let regex = q.replace("{}", &format!("[\"{key}\"{}\"^({})$\"]", if op == "=" { "~" } else { "!~" }, values.join("|")));
+        let single: Vec<String> = quoted.iter().map(|v| format!("[\"{key}\"{op}{v}]")).collect();
+        let single = if op == "=" { format!("({});", single.iter().map(|f| q.replace("{}", f)).collect::<String>()) } else { q.replace("{}", &single.concat()) };
+        [list, regex, single]
+    }
+
+    /// `[k=a|b]` gives the elements of `[k~"^(a|b)$"]` and of the union of
+    /// `[k=a]` and `[k=b]`, and `[k!=a|b]` those of `[k!=a][k!=b]`,
+    /// wherever the candidates come from.
+    #[test]
+    fn value_lists_answer_as_the_regex_and_the_union() {
+        // an area over a quarter of the named nodes
+        let ring: String = [464, 466, 526, 524, 464].iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
+        let rels = relation(50, &[("way", 5000)], &[("type", "boundary"), ("name", "Quarter")])
+            + &relation(51, &[("way", 1015), ("node", 200_008)], &[("route", "bus")])
+            + &relation(52, &[("node", 200_009)], &[("route", "tram")])
+            + &relation(53, &[("node", 1)], &[("route", "bus")]);
+        let (db, dir) = tagged_grid_with("value-lists", &format!("<way id=\"5000\" {{m}}>{ring}</way>\n"), &rels);
+        crate::update::areas::make_areas(&db).unwrap();
+        let notes: Vec<String> = (0..60).map(|k| format!("far away from the grid, number {}", k * 333)).collect();
+        let notes: Vec<&str> = notes.iter().map(|s| s.as_str()).collect();
+        let places = &["town", "village", "absent"][..];
+        let small = "(48.849,2.349,48.851,2.351)";
+        // the statement, key, operator, values, elements (0: only that the forms agree)
+        let cases: Vec<(String, &str, &str, &[&str], usize)> = vec![
+            ("node{};".into(), "place", "=", places, 20),
+            (format!("node{{}}{small};"), "place", "=", places, 0),
+            ("node{}(-80,-170,80,170);".into(), "place", "=", places, 20),
+            ("nwr{}(48,2,49,3);".into(), "highway", "=", &["primary", "secondary"], 14),
+            ("node(area:3600000050){};".into(), "place", "=", places, 10),
+            ("node{}(around:150,48.85,2.35);".into(), "place", "=", places, 0),
+            ("node{}(poly:\"48.848 2.348 48.852 2.348 48.852 2.352\");".into(), "place", "=", places, 0),
+            ("rel{}(around:500,48.85,2.35);".into(), "route", "=", &["bus", "tram"], 2),
+            ("area{};".into(), "name", "=", &["Quarter", "Half"], 1),
+            // more values than a prefilter or a small region takes
+            ("node{};".into(), "note", "=", &notes, 60),
+            ("node{}(10.0,10.0,10.3,10.3);".into(), "note", "=", &notes, 0),
+            // with other filters
+            ("node{}[\"name\"=\"Gamma7\"];".into(), "place", "=", places, 1),
+            ("node[\"name\"=\"alpha9\"]{};".into(), "place", "=", places, 1),
+            ("node{}[\"name\"~\"^Gamma\"];".into(), "place", "=", places, 10),
+            ("node{}[\"name\"~\"amma\"];".into(), "place", "=", places, 10),
+            (format!("node{{}}[\"name\"~\"^GAMMA\",i]{small};"), "place", "=", places, 0),
+            ("node{}[\"name\"];".into(), "place", "=", places, 20),
+            ("node{}[!\"name\"];".into(), "place", "=", places, 0),
+            ("node[\"place\"]{};".into(), "name", "=", &["Gamma7", "Alpha8", "Beta2"], 2),
+            ("node{}[\"name\"=\"Gamma7\"|\"alpha9\"|\"Beta2\"];".into(), "place", "=", places, 2),
+            ("way{}[\"name\"=\"Way 3\"|\"Way 4\"|\"Way 5\"];".into(), "highway", "=", &["primary", "service"], 2),
+            // from a set
+            ("node.named{};".into(), "place", "=", places, 20),
+            // none of the values
+            (format!("node{{}}{small};"), "place", "!=", places, 0),
+            ("way[\"highway\"]{};".into(), "highway", "!=", &["residential", "primary", "service"], 7),
+            ("node[\"name\"]{};".into(), "place", "!=", places, 380),
+            ("node[\"place\"]{};".into(), "place", "!=", places, 10),
+        ];
+        for (q, key, op, values, n) in &cases {
+            let run = |q: &str| output(&db, &format!("[out:csv(::type,::id;false)];node[\"name\"]->.named;{q}out ids;"));
+            let [list, regex, single] = list_forms(q, key, op, values);
+            let reference = run(&regex);
+            assert!(!reference.is_empty() || list.contains("[!"), "{q}");
+            assert!(*n == 0 || reference.lines().count() == *n, "{q} {key}: {reference}");
+            assert_eq!(run(&single), reference, "{single}");
+            // the choices of the planner: narrow candidates or not, stop
+            // counting early or not
+            for (narrow, cap) in [(None, None), (Some(0), None), (None, Some(2)), (Some(0), Some(2))] {
+                NARROW.set(narrow);
+                COUNT_CAP.set(cap);
+                assert_eq!(run(&list), reference, "{list} {narrow:?} {cap:?}");
+                NARROW.set(None);
+                COUNT_CAP.set(None);
+            }
+        }
+        // the candidates are the entries of the values, not of the key
+        FIRST.set(None);
+        output(&db, "node[place=village|town];out ids;");
+        assert_eq!(FIRST.take().as_deref(), Some("Eq(\"place\", [\"town\", \"village\"])"));
+        // [k!=a|b] alone: refused as [k!=a] is while no element has one of
+        // the values
+        let weak = |f: &str| {
+            let r = crate::exec::run(&db, &format!("way[highway!={f}];out ids;"), Vec::new(), &crate::exec::RunOptions::default());
+            String::from_utf8(r.map(|p| p.w).unwrap_or_default()).unwrap().contains("Filters too weak")
+        };
+        assert!(weak("x") && weak("x|y") && !weak("primary") && !weak("x|primary"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Values longer than the tag index holds: two of a list may share an
+    /// index entry, which gives each element once, and only those with a
+    /// value of the list.
+    #[test]
+    fn value_lists_of_long_values() {
+        // two values that differ after the part kept in the index and have
+        // the same hash (`store::index_part`)
+        let part = |s: &str| {
+            let mut p = Vec::new();
+            crate::store::index_part(s, &mut p);
+            p
+        };
+        let head = "long value ".repeat(20);
+        let mut seen = std::collections::HashMap::new();
+        let (a, b) = (0..2_000_000u32)
+            .find_map(|i| {
+                let v = format!("{head}{i}");
+                seen.insert(part(&v), i).map(|j| (format!("{head}{j}"), v))
+            })
+            .unwrap();
+        assert!(a != b && part(&a) == part(&b));
+        let node = |id: usize, v: &str| format!("<node id=\"{id}\" lat=\"10\" lon=\"10\" {{m}}><tag k=\"k\" v=\"{v}\"/></node>\n");
+        let (db, dir) = osm_db("long-values", &grid_osm_with(&(node(300_001, &a) + &node(300_002, &b) + &node(300_003, "short") + &node(300_004, &format!("{head}x"))), "", ""));
+        let ids = |f: &str| output(&db, &format!("[out:csv(::id;false)];node[k{f}](9,9,11,11);out ids;")).lines().map(|l| l[4..].to_string()).collect::<Vec<_>>().join(" ");
+        assert_eq!(ids(&format!("=\"{a}\"|\"{b}\"")), "01 02");
+        assert_eq!(ids(&format!("=\"{b}\"|short")), "02 03");
+        assert_eq!(ids(&format!("=\"{a}\"|\"{head}\"")), "01");
+        assert_eq!(ids(&format!("!=\"{a}\"|short")), "02 04");
+        let snap = db.snapshot().unwrap();
+        let f = Fetch::new(&snap);
+        let t = TagFilter::Eq("k".into(), vec![a, b]);
+        assert_eq!(f.tag_candidates(Kind::Node, &t, None).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each value of a list is a step of the index scan, also one that no
+    /// element has: the step limits hold, and a long list stops at the
+    /// deadline of the query.
+    #[test]
+    fn long_value_lists_stop_at_the_limits() {
+        let (db, dir) = tagged_grid("long-lists");
+        let snap = db.snapshot().unwrap();
+        let mut f = Fetch::new(&snap);
+        let rects = BBox { south: 48.849, west: 2.349, north: 48.851, east: 2.351 }.rects();
+        let ranges = ranges_for(Kind::Node, &rects);
+        let list = |n: usize| {
+            let mut v: Vec<String> = (0..n).map(|k| format!("absent {k}")).chain(["town".to_string()]).collect();
+            v.sort_unstable();
+            TagFilter::Eq("place".into(), v)
+        };
+        for r in [None, Some(&ranges[..])] {
+            let t = list(100);
+            let all = f.tag_candidates(Kind::Node, &t, r).unwrap();
+            assert_eq!(all, f.tag_candidates(Kind::Node, &TagFilter::Eq("place".into(), vec!["town".into()]), r).unwrap());
+            assert!(!all.is_empty());
+            assert_eq!(f.tag_candidates_bounded(Kind::Node, &t, r, 50).unwrap(), None);
+            assert_eq!(f.tag_candidates_bounded(Kind::Node, &t, r, 1000).unwrap(), Some(all.clone()));
+            assert_eq!(f.tag_intersect(Kind::Node, &t, r, &all, 50).unwrap(), None);
+            assert_eq!(f.tag_intersect(Kind::Node, &t, r, &all, 1000).unwrap(), Some(all.clone()));
+            assert_eq!(f.tag_count_capped(Kind::Node, &t, r, 50).unwrap(), 51);
+            assert_eq!(f.tag_count_capped(Kind::Node, &t, r, 1000).unwrap(), all.len());
+            // no further value is read once the time is up
+            let t = list(100_000);
+            f.limits.deadline = Some(std::time::Instant::now());
+            let expired = |r: Result<()>| assert!(r.unwrap_err().downcast_ref::<super::super::fetch::Interrupted>().is_some());
+            expired(f.tag_candidates(Kind::Node, &t, r).map(|_| ()));
+            expired(f.tag_candidates_in(Kind::Node, &t, r, usize::MAX).map(|_| ()));
+            expired(f.tag_candidates_bounded(Kind::Node, &t, r, usize::MAX).map(|_| ()));
+            expired(f.tag_intersect(Kind::Node, &t, r, &all, usize::MAX).map(|_| ()));
+            expired(f.tag_count_capped(Kind::Node, &t, r, usize::MAX).map(|_| ()));
+            expired(f.tag_exists(Kind::Node, &t).map(|_| ()));
+            f.limits.deadline = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lists of values in queries on the past: elements that had one of
+    /// the values then, whatever they have now.
+    #[test]
+    fn value_lists_in_history() {
+        let dir = std::env::temp_dir().join(format!("overpass-value-list-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node = |id: usize, version: usize, date: &str, place: &str| {
+            format!("<node id=\"{id}\" lat=\"10.00{id}\" lon=\"10\" version=\"{version}\" timestamp=\"{date}T00:00:00Z\" uid=\"1\" user=\"a\" changeset=\"1\"><tag k=\"place\" v=\"{place}\"/><tag k=\"name\" v=\"N{id}\"/></node>\n")
+        };
+        let old: String = [(1, "town"), (2, "village"), (3, "hamlet"), (4, "town"), (5, "city"), (6, "village")].iter().map(|(id, p)| node(*id, 1, "2020-01-01", p)).collect();
+        // 1 leaves the list, 2 changes within it, 3 enters it, 4 is deleted
+        let new: String = [(1, "city"), (2, "town"), (3, "town")].iter().map(|(id, p)| node(*id, 2, "2021-01-01", p)).collect();
+        let (osm, osc) = (dir.join("in.osm"), dir.join("in.osc"));
+        std::fs::write(&osm, format!("<osm version=\"0.6\">{old}</osm>")).unwrap();
+        std::fs::write(&osc, format!("<osmChange version=\"0.6\"><modify>{new}</modify><delete>{}</delete></osmChange>", node(4, 2, "2021-01-01", "town"))).unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        let mut report = crate::import::ImportReport::default();
+        crate::import::import_file_with(&db, &osm, &crate::import::ImportOptions { attic: true, ..Default::default() }, &mut report).unwrap();
+        crate::import::import_file(&db, &osc, &mut report).unwrap();
+        crate::import::set_base_timestamp(&db, Some("2021-06-01T00:00:00Z"), &report).unwrap();
+        let (then, now) = ("2020-06-01T00:00:00Z", "2021-02-01T00:00:00Z");
+        let csv = "out:csv(::id;false)";
+        let box_ = "(9,9,11,11)";
+        for region in ["", box_] {
+            let q = format!("node{{}}{region};");
+            let forms = list_forms(&q, "place", "=", &["town", "village"]);
+            let settings = [format!("[{csv}]"), format!("[{csv}][date:\"{now}\"]"), format!("[{csv}][date:\"{then}\"]"), format!("[out:xml][adiff:\"{then}\",\"{now}\"]"), format!("[out:xml][diff:\"{then}\",\"{now}\"]")];
+            for (s, ids) in settings.iter().zip([Some("2\n3\n6\n"), Some("2\n3\n6\n"), Some("1\n2\n4\n6\n"), None, None]) {
+                let out: Vec<String> = forms.iter().map(|f| output(&db, &format!("{s};{f}out meta;"))).collect();
+                assert_eq!((&out[0], &out[0]), (&out[1], &out[2]), "{s} {region}");
+                match ids {
+                    Some(ids) => assert_eq!(out[0], ids, "{s} {region}"),
+                    None => assert!(out[0].contains("<action"), "{}", out[0]),
+                }
+            }
+            let retro = format!("[{csv}];retro(\"{then}\"){{{}out;}}", forms[0]);
+            assert_eq!(output(&db, &retro), "1\n2\n4\n6\n", "{retro}");
+            let none = format!("[{csv}][date:\"{then}\"];node[name][place!=town|village]{region};out;");
+            assert_eq!(output(&db, &none), "3\n5\n");
+        }
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

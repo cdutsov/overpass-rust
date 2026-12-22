@@ -147,6 +147,13 @@ of their nodes changes, or finds nothing with `around` at a pole. On the Germany
 programs applied 36 hours of diffs, and the answers stayed identical except where the Overpass API
 database itself became inconsistent.
 
+A tag filter also takes several values, separated by `|`, which Overpass API answers with a parse error.
+`node[place=city|town|village]` finds nodes with one of the three values,
+`way[highway][highway!=footway|steps]` highways with neither of the two. The first gives the elements of
+the regular expression `[place~"^(city|town|village)$"]`, but the values are plain text: `.` and `(` stand
+for themselves. Values with spaces or punctuation go in quotes, one pair for each value:
+`[name="Bad Ragaz"|Sargans]`.
+
 ## Build and run
 
 ```sh

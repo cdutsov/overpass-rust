@@ -27,7 +27,7 @@ pub struct AreaReport {
 /// The relation selections of `rules/areas.osm3s`.
 fn rules() -> Vec<Vec<TagFilter>> {
     let has = |k: &str| TagFilter::HasKey(k.into());
-    let eq = |k: &str, v: &str| TagFilter::Eq(k.into(), v.into());
+    let eq = |k: &str, v: &str| TagFilter::Eq(k.into(), vec![v.into()]);
     vec![
         vec![eq("type", "multipolygon"), has("name")],
         vec![eq("type", "boundary"), has("name")],

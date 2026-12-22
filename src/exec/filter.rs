@@ -476,6 +476,9 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
+/// Most byte strings of a prefilter (`literals_fit`, `TagFilter::value_literals`).
+const MAX_LITERALS: usize = 16;
+
 /// Whether a literal set tells enough for a prefilter: at most 16
 /// spellings, each at least 3 bytes. The dotless `ı`, which `,i` matches for
 /// `i` as glibc does, counts as `i`: `mini` under `,i` has 36 spellings and
@@ -504,7 +507,7 @@ fn literals_fit(v: &[Vec<u8>]) -> bool {
         .collect();
     counted.sort();
     counted.dedup();
-    counted.len() <= 16
+    counted.len() <= MAX_LITERALS
 }
 
 /// Byte strings one of which every value matched by `re` (a translated
@@ -536,8 +539,10 @@ pub fn required_literals(re: &str) -> Option<Vec<Vec<u8>>> {
 pub enum TagFilter {
     HasKey(String),
     NotKey(String),
-    Eq(String, String),
-    Ne(String, String),
+    /// One of the values (sorted, see `Filter::Eq`).
+    Eq(String, Vec<String>),
+    /// None of the values.
+    Ne(String, Vec<String>),
     /// `prefixes`: see `anchored_prefixes` (for the tag index);
     /// `literals`: see `required_literals`.
     Regex { key: String, re: Ere, neg: bool, prefixes: Option<Vec<Vec<u8>>>, literals: Option<Vec<Vec<u8>>> },
@@ -548,13 +553,22 @@ fn get<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
     crate::model::tag(tags, key)
 }
 
+/// Whether `v` is one of the values of an `Eq` or `Ne` filter.
+#[inline]
+fn listed(values: &[String], v: &str) -> bool {
+    match values {
+        [one] => one == v,
+        _ => values.binary_search_by(|x| x.as_str().cmp(v)).is_ok(),
+    }
+}
+
 impl TagFilter {
     pub fn from_ast(f: &Filter) -> Result<Option<TagFilter>> {
         Ok(Some(match f {
             Filter::HasKey(k) => TagFilter::HasKey(k.clone()),
             Filter::NotKey(k) => TagFilter::NotKey(k.clone()),
-            Filter::Eq(k, v) => TagFilter::Eq(k.clone(), v.clone()),
-            Filter::Ne(k, v) => TagFilter::Ne(k.clone(), v.clone()),
+            Filter::Eq(k, vs) => TagFilter::Eq(k.clone(), vs.clone()),
+            Filter::Ne(k, vs) => TagFilter::Ne(k.clone(), vs.clone()),
             Filter::Regex { key, re, ci, neg } => {
                 let re = compile_regex(re, *ci)?;
                 let prefixes = anchored_prefixes(re.as_str());
@@ -574,8 +588,8 @@ impl TagFilter {
         match self {
             TagFilter::HasKey(k) => get(tags, k).is_some(),
             TagFilter::NotKey(k) => get(tags, k).is_none(),
-            TagFilter::Eq(k, v) => tags.values(k).any(|x| x == v),
-            TagFilter::Ne(k, v) => !tags.values(k).any(|x| x == v),
+            TagFilter::Eq(k, vs) => tags.values(k).any(|x| listed(vs, x)),
+            TagFilter::Ne(k, vs) => !tags.values(k).any(|x| listed(vs, x)),
             TagFilter::Regex { key, re, neg, .. } => {
                 let m = tags.values(key).any(|v| re.is_match(v));
                 m != *neg
@@ -588,7 +602,7 @@ impl TagFilter {
     /// the filter contains (at least 3 bytes each), or None.
     pub fn value_literals(&self) -> Option<Vec<&[u8]>> {
         match self {
-            TagFilter::Eq(_, v) if v.len() >= 3 => Some(vec![v.as_bytes()]),
+            TagFilter::Eq(_, vs) if vs.len() <= MAX_LITERALS && vs.iter().all(|v| v.len() >= 3) => Some(vs.iter().map(|v| v.as_bytes()).collect()),
             TagFilter::Regex { neg: false, literals: Some(l), .. } => Some(l.iter().map(|l| l.as_slice()).collect()),
             _ => None,
         }
@@ -739,6 +753,29 @@ mod tests {
         for bad in ["^a{ 2}$", "^a{2 }$", "^a{}$", "^a{2$", "^{$", "{z}", "^a{x}$", "^a{2,1}$", "^a{,2"] {
             assert!(compile_regex(bad, false).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn value_lists_match_and_give_literals() {
+        let list = |vs: &[&str]| vs.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let tags = |v: &str| Tags::from_pairs([("a", "x"), ("k", v), ("z", "bus")]);
+        let (eq, ne) = (TagFilter::Eq("k".into(), list(&["bus", "stop", "tram"])), TagFilter::Ne("k".into(), list(&["bus", "stop", "tram"])));
+        for (v, hit) in [("bus", true), ("stop", true), ("tram", true), ("", false), ("bu", false), ("bus|tram", false), ("train", false), ("zoo", false)] {
+            assert_eq!((eq.matches(&tags(v)), ne.matches(&tags(v))), (hit, !hit), "{v}");
+        }
+        // without the key
+        let other = Tags::from_pairs([("z", "bus")]);
+        assert!(!eq.matches(&other) && ne.matches(&other));
+        // a key with two values, one of them listed
+        let two = Tags::from_pairs([("k", "bus"), ("k", "ferry")]);
+        assert!(eq.matches(&two) && !ne.matches(&two));
+        assert_eq!(eq.value_literals(), Some(vec![&b"bus"[..], b"stop", b"tram"]));
+        assert!(eq.is_positive() && !ne.is_positive() && ne.value_literals().is_none());
+        // a value of under 3 bytes, or more than 16 values: no prefilter
+        assert_eq!(TagFilter::Eq("k".into(), list(&["bus", "no"])).value_literals(), None);
+        let many: Vec<String> = (10..27).map(|k| format!("w{k}")).collect();
+        assert_eq!(TagFilter::Eq("k".into(), many[..16].to_vec()).value_literals().map(|v| v.len()), Some(16));
+        assert_eq!(TagFilter::Eq("k".into(), many).value_literals(), None);
     }
 
     fn pre(re: &str, ci: bool) -> Option<Vec<String>> {

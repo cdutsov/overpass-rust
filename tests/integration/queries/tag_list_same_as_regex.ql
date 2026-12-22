@@ -1,0 +1,1 @@
+[out:csv(::count;false)];(way[highway=service|track|path];-way[highway~"^(service|track|path)$"];);out count;(way[highway~"^(service|track|path)$"];-way[highway=service|track|path];);out count;way[highway=service|track|path];out count;

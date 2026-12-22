@@ -136,10 +136,10 @@ pub enum Filter {
     HasKey(String),
     /// `[!k]`
     NotKey(String),
-    /// `[k=v]`
-    Eq(String, String),
-    /// `[k!=v]`
-    Ne(String, String),
+    /// `[k=v]`, `[k=a|b]`: the values sorted, each once, none empty
+    Eq(String, Vec<String>),
+    /// `[k!=v]`, `[k!=a|b]`: none of the values, listed as for `Eq`
+    Ne(String, Vec<String>),
     /// `[k~v]`, `[k~v,i]`
     Regex { key: String, re: String, ci: bool, neg: bool },
     /// `[~k~v]`
