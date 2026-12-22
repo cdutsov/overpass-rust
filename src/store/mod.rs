@@ -647,13 +647,16 @@ fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
 /// of searches per tag value, also for a value with one entry, and a
 /// region scan as many per element kind. `next` is the first entry after
 /// `last` (the last one visited or stepped over) once the cursor is
-/// placed: a range that ends before its cell costs one comparison.
+/// placed: a range that ends before its cell costs one comparison. Where
+/// no two ranges overlap (`apart`), a binary search passes over all that
+/// end before it (the ranges of a country, once per value of a list).
 /// Entries before the one that holds the low key of a range are stepped
 /// over, up to STEPS of them per range; then a search places the cursor
 /// anew (few ranges among many entries).
 #[allow(clippy::too_many_arguments)]
-fn walk_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, upper: Bound<&[u8]>, after: Option<&[u8]>, ranges: &[CodeRange], cell_at: usize, key: impl Fn(&CodeRange, bool, &mut Vec<u8>), holder: impl Fn(&[u8]) -> bool, mut visit: impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>) -> Result<bool> {
+fn walk_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, upper: Bound<&[u8]>, after: Option<&[u8]>, ranges: &[CodeRange], apart: bool, cell_at: usize, key: impl Fn(&CodeRange, bool, &mut Vec<u8>), holder: impl Fn(&[u8]) -> bool, mut visit: impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>) -> Result<bool> {
     const STEPS: usize = 16;
+    debug_assert!(!apart || ranges.windows(2).all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo)));
     let mut last: Option<Vec<u8>> = after.map(|a| a.to_vec());
     let seen = |last: &mut Option<Vec<u8>>, k: &[u8]| match last {
         Some(l) => {
@@ -665,13 +668,19 @@ fn walk_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, upper: Bound<&[u8
     let (mut lo, mut hi) = (Vec::new(), Vec::new());
     let mut cursor: Option<heed::RoRange<'t, Bytes, Bytes>> = None;
     let mut next: Option<(&'t [u8], &'t [u8])> = None;
-    for r in ranges {
+    let mut i = 0;
+    while let Some(r) = ranges.get(i) {
+        i += 1;
         if cursor.is_some() {
             // nothing after the last entry: no later range has any
             let Some((k, _)) = next else { return Ok(true) };
             // the next entry lies in a cell after the range: the entries
             // up to the high key have been visited
-            if k.get(cell_at..cell_at + 5).is_some_and(|c| c > &Cell { level: r.level, code: r.hi }.to_bytes()[..]) {
+            let before = |r: &CodeRange| k.get(cell_at..cell_at + 5).is_some_and(|c| c > &Cell { level: r.level, code: r.hi }.to_bytes()[..]);
+            if before(r) {
+                if apart {
+                    i += ranges[i..].partition_point(before);
+                }
                 continue;
             }
         }
@@ -748,7 +757,7 @@ fn chunks_in_ranges<'t>(db: Database<Bytes, Bytes>, txn: &'t RoTxn, ranges: &[Co
         k.clear();
         k.extend_from_slice(&if high { chunk_key(Cell { level: r.level, code: r.hi }, u64::MAX) } else { chunk_key(Cell { level: r.level, code: r.lo }, 0) });
     };
-    walk_ranges(db, txn, Bound::Unbounded, None, ranges, 0, key, |_| true, |k, v| {
+    walk_ranges(db, txn, Bound::Unbounded, None, ranges, false, 0, key, |_| true, |k, v| {
         to_chunk_key(k)?;
         out.push(v);
         Ok(true)
@@ -1358,7 +1367,8 @@ impl<'e> Snapshot<'e> {
             }
             return Ok(Scan::Next);
         };
-        // The entries of the value along the ranges (`walk_ranges`).
+        // The entries of the value along the ranges (`walk_ranges`), which
+        // lie apart: `cell_in_ranges` (`visit_entry`) needs that too.
         let past = successor(p);
         let upper = if past.is_empty() { Bound::Unbounded } else { Bound::Excluded(&past[..]) };
         let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
@@ -1368,7 +1378,7 @@ impl<'e> Snapshot<'e> {
         };
         let whole = |k: &[u8]| k.len() == p.len() + 5;
         let mut end = Scan::Next;
-        walk_ranges(db, &self.txn, upper, after, ranges, p.len(), key, |k| k.starts_with(p) && whole(k), |k, v| {
+        walk_ranges(db, &self.txn, upper, after, ranges, true, p.len(), key, |k| k.starts_with(p) && whole(k), |k, v| {
             if whole(k) {
                 end = visit_entry(p, vstart, k, v, Some(ranges), f)?;
             }
@@ -2509,7 +2519,7 @@ mod tests {
                     k.extend_from_slice(&Cell { level: r.level, code: if high { r.hi } else { r.lo } }.to_bytes());
                 };
                 let whole = |k: &[u8]| k.len() == p.len() + 5;
-                let done = walk_ranges(tags, &txn, Bound::Excluded(&past[..]), after.as_deref(), &ranges, p.len(), key, |k| k.starts_with(&p) && whole(k), |k, _| {
+                let done = walk_ranges(tags, &txn, Bound::Excluded(&past[..]), after.as_deref(), &ranges, round % 2 == 0, p.len(), key, |k| k.starts_with(&p) && whole(k), |k, _| {
                     got.push(k.to_vec());
                     Ok(true)
                 })

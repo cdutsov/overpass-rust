@@ -6,6 +6,17 @@ reproduces.
 
 ## Unreleased
 
+### New
+
+- Tag filters take several values: `node[place=city|town|village]` finds nodes
+  with one of the values, `[highway!=footway|steps]` elements with none of
+  them. Overpass API answers this syntax with a parse error. Values with
+  spaces or punctuation go in quotes, one pair for each value:
+  `[name="Bad Ragaz"|Sargans]`. Each value is looked up in the tag index, as
+  `[key=value]` is. Lists of short values, such as `[ref=1|2]`, and lists of
+  more than 250 values are mostly faster than the regular expression
+  `^(a|b)$`.
+
 ### Fixes
 
 - Ways lying on the edge of a bounding box are included by bbox queries and

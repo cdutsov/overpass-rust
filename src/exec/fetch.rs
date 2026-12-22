@@ -1298,8 +1298,9 @@ impl<'s> Fetch<'s> {
     }
 
     /// Index entries (cell, encoded ids) that may match a positive filter.
-    /// `visit` is called for every value of the key the scan comes to
-    /// (not for `key=value`); false ends the scan.
+    /// `visit` is called for every value of the key the scan comes to, and
+    /// for every value of a list `key=a|b` (not for `key=value`); false
+    /// ends the scan.
     fn scan_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, mut visit: impl FnMut() -> bool, mut push: impl FnMut(Cell, &[Id]) -> Result<Scan>) -> Result<()> {
         if self.time() == NOW || kind == Kind::Area {
             return self.scan_index(kind, Index::Current, f, ranges, &mut visit, &mut push);
@@ -1334,7 +1335,28 @@ impl<'s> Fetch<'s> {
             (true, false) => Scan::SkipValue,
         };
         match f {
-            TagFilter::Eq(k, v) => self.snap.scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| push(cell, ids)),
+            // A lookup per value. In a list each is a step, also one that
+            // finds nothing: 10^5 values stop at the timeout.
+            TagFilter::Eq(k, vs) => {
+                let mut stopped = false;
+                for v in vs {
+                    if vs.len() > 1 {
+                        self.limits.check()?;
+                        if !visit() {
+                            break;
+                        }
+                    }
+                    self.snap.scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| {
+                        let r = push(cell, ids)?;
+                        stopped = r == Scan::Stop;
+                        Ok(r)
+                    })?;
+                    if stopped {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             TagFilter::HasKey(key) => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);

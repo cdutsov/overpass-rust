@@ -962,14 +962,21 @@ impl Parser {
             if self.eat_p("]") {
                 return Ok(None);
             }
-            let v = self.text("Value")?;
+            // `[k=a|b]`: one of the values (Overpass API takes a single value)
+            let mut values = vec![self.text("Value")?];
+            while self.eat_p("|") {
+                values.push(self.text("Value")?);
+            }
             self.expect_p("]")?;
-            if v.is_empty() {
+            values.retain(|v| !v.is_empty());
+            values.sort_unstable();
+            values.dedup();
+            if values.is_empty() {
                 None
             } else if ne {
-                Some(Filter::Ne(key, v))
+                Some(Filter::Ne(key, values))
             } else {
-                Some(Filter::Eq(key, v))
+                Some(Filter::Eq(key, values))
             }
         } else if self.eat_p("~") {
             let re = self.text("Value")?;
@@ -1886,7 +1893,7 @@ mod tests {
         match &s.stmts[0].kind {
             StmtKind::Query { types, filters } => {
                 assert!(types.node);
-                assert_eq!(filters[0], Filter::Eq("amenity".into(), "cafe".into()));
+                assert_eq!(filters[0], Filter::Eq("amenity".into(), vec!["cafe".into()]));
                 assert!(matches!(filters[1], Filter::BBox(_)));
             }
             _ => panic!(),
@@ -1900,6 +1907,49 @@ mod tests {
             StmtKind::Query { filters, .. } => filters[0].clone(),
             _ => panic!("{q}"),
         }
+    }
+
+    /// `[k=a|b]` and `[k!=a|b]`: values in any TEXT form, sorted, each
+    /// once, without empty ones. A `|` in quotes is part of the value.
+    #[test]
+    fn value_lists() {
+        let eq = |vs: &[&str]| Filter::Eq("k".into(), vs.iter().map(|v| v.to_string()).collect());
+        for (f, want) in [
+            ("[k=b|a|c]", eq(&["a", "b", "c"])),
+            ("[ k = b | a ]", eq(&["a", "b"])),
+            ("[k=a|b|a]", eq(&["a", "b"])),
+            ("[k=\"a b\"|c|'d|e'|1.5|-2|-.5]", eq(&["-.5", "-2", "1.5", "a b", "c", "d|e"])),
+            ("[k=\"a|b\"]", eq(&["a|b"])),
+            ("[k=\"\"|a]", eq(&["a"])),
+            ("[k ! = a|b]", eq(&["a", "b"])),
+        ] {
+            assert_eq!(filter_of(&format!("node{f};out;")), want, "{f}");
+        }
+        assert_eq!(filter_of("node[k!=b|a|b];out;"), Filter::Ne("k".into(), vec!["a".into(), "b".into()]));
+        // only empty values: the filter is dropped, as `[k=""]` is
+        for f in ["[k=\"\"|\"\"]", "[k!=\"\"|'']"] {
+            assert_eq!(filter_of(&format!("node{f}[x];out;")), Filter::HasKey("x".into()), "{f}");
+        }
+        for (f, e) in [
+            ("[k=a|]", "Value expected - ']' found."),
+            ("[k=|a]", "Value expected - '|' found."),
+            ("[k=a| |b]", "Value expected - '|' found."),
+            ("[k=a||b]", "']' expected - '||' found."),
+            ("[k=a|b,i]", "']' expected - ',' found."),
+            ("[k=a|b c]", "']' expected - 'c' found."),
+            ("[k=a-b]", "']' expected - '-' found."),
+            ("[k=a|b", "']' expected - ';' found."),
+            ("[k|j=a]", "'!', '~', '=', '!=', or ']'  expected - '|' found."),
+            ("[k~a|b]", "']' expected - '|' found."),
+            ("[!k|j]", "']' expected - '|' found."),
+            ("[\"\"=a|b]", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
+        ] {
+            let got = parse(&format!("node{f};out;")).unwrap_err().to_string();
+            assert!(got.ends_with(e), "{f}: {got}");
+        }
+        // XML: the value is one string
+        let xml = parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
+        assert!(matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"])));
     }
 
     fn around_of(q: &str) -> (f64, Vec<(f64, f64)>) {
