@@ -145,9 +145,7 @@ impl Default for Strings {
 
 impl Strings {
     fn index(&mut self, s: &str) -> u64 {
-        if s.is_empty() {
-            return 0;
-        }
+        // never 0, not even for an empty string: a 0 ends the tags of a node
         if let Some(&n) = self.known.get(s) {
             return n as u64;
         }
@@ -628,7 +626,7 @@ mod tests {
             (node(5, 90.0, 180.0, &[("k", "k")]), meta(3)),
             (node(6, -90.0, -180.0, &[("k\t", "\u{1}\u{7f}🚲")]), meta(4)),
             (node(7, 0.0, 179.9999999, &[(&long, &long)]), meta(5)),
-            (node(8, -1e-7, -1e-7, &[]), meta(6)),
+            (node(8, -1e-7, -1e-7, &[("", "no key"), ("both", "")]), meta(6)),
             (node(i64::MAX as u64, 89.9999999, -179.9999999, &[]), meta(7)),
             (node(1, 47.3769, 8.5417, &[]), meta(8)),
             (node(2, 1.0, 2.0, &[("a", "b")]), None),
