@@ -14,7 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  # The ruleset of main requires this check by its name.
+  unit-tests:
+    name: unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
