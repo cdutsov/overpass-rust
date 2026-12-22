@@ -73,6 +73,11 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
+/// Whether `Interrupted` ended the query, also when the printer raised it.
+pub fn is_interrupted(e: &anyhow::Error) -> bool {
+    e.is::<Interrupted>() || e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).is_some_and(|e| e.is::<Interrupted>())
+}
+
 /// Error raised when the elements decoded by the running statement, added to
 /// the stored sets, exceed the query's memory limits. C++ checks its set
 /// sizes while a statement collects data (`Resource_Manager::health_check`)

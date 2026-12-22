@@ -1,7 +1,9 @@
-# Output format specification (XML, JSON, CSV)
+# Output format specification (XML, JSON, CSV, PBF)
 
 Target: reproduce the byte stream of the C++ Overpass API **0.7.62** (`source_hash` `7c32a7d5d2eb05d3078b2b6736d177ed7d71cd69`).
 Derived from `statements/print.cc`, `output_formats/output_{xml,json,csv}*.cc`, `frontend/{web_output,console_output,basic_formats,user_interface,cgi-helper}.cc`, `dispatch/{web_query,osm3s_query,dispatcher_stub,scripting_core}.cc`, `data/{geometry_from_quad_coords,way_geometry_store,relation_geometry_store,tag_store}.cc`, `core/geometry.cc`, `expat/escape_{xml,json}.cc`.
+
+PBF (§14) is an addition of overpass-rust. Overpass API does not have it.
 
 Out of scope: `out:popup`, `out:custom`, `[diff:]`/`[adiff:]` (action/old/new blocks, `visible=` attributes), attic (`[date:]`) specifics, the XML query language, `--dump-*` modes, `--clone`.
 
@@ -739,3 +741,59 @@ JSON equivalent: `{…"id": 1\n},\n{\n  "type": "way",…` (single array).
 10. JSON elements of consecutive `out` statements share one array; the first element does not have a leading comma, all others `,\n`.
 11. XML document always ends `\n</osm>\n` and JSON `\n\n  ]…\n}\n`, also after runtime errors (footer is unconditional).
 12. Tags are sorted by key (bytewise) for OSM elements and areas; derived/count tags keep their own order.
+
+---
+
+## 14. PBF format (overpass-rust only)
+
+`[out:pbf]` gives an [OSM PBF file](https://wiki.openstreetmap.org/wiki/PBF_Format), which osmium, GDAL and
+`overpass import` read. It is smaller than compressed JSON or XML. The code is in `src/output/pbf.rs`.
+
+* Content type `application/octet-stream`: some web servers compress `application/x-protobuf` again.
+* The blocks are compressed with zlib. Other compressions and options in brackets are not available:
+  `[out:pbf(…)]` is a parse error.
+
+### 14.1 Contents
+
+* Header block: `required_features` `OsmSchema-V0.6` and `DenseNodes`; the generator (§0) in `writingprogram`;
+  `COPYRIGHT` (§0) in `source`; the `osm_base` time in `osmosis_replication_timestamp`; the box of `[bbox:]` in
+  `bbox`. A box across the 180th meridian is left out, because readers take west for the lower bound.
+* The header does not claim an order (`Sort.Type_then_ID`): the elements stay in print order (§6), and several `out`
+  statements can print the same element again. Programs such as osm2pgsql want nodes first, then ways, then
+  relations, each by id: one `out` without `qt` gives this order (`(way[highway](…);>;);out;`), and so does
+  `osmium sort`.
+* Data blocks of up to 8,000 elements and 8 MiB before compression. One element can take more, up to 32 MiB, where
+  readers stop. A larger one is a runtime error.
+* Nodes are dense nodes. Coordinates have the full precision (granularity 100, 1e-7 degrees).
+* `out skel` gives ids, coordinates, node refs and members, `out body` adds the tags and `out meta` the version, time,
+  changeset, user id and user name. Elements without stored meta data come without it.
+* A query without results gives a file with the header block only.
+
+### 14.2 What a PBF file cannot hold
+
+A PBF node always has coordinates, and there are no fields for bounds, centers, counts or derived elements. These are
+static errors, found before the query runs:
+
+| in the query | message |
+|---|---|
+| `out ids` | `The selected output format does not support "out ids": the nodes of a PBF file need their coordinates, as with "out skel".` |
+| `out tags` | `… "out tags": the nodes of a PBF file need their coordinates, as with "out body".` |
+| `out noids` | `… "out noids": the elements of a PBF file need their ids.` |
+| `out count`, `make`, `convert` | `… "out count": a PBF file holds nodes, ways and relations only.` |
+| `out geom`, `out bb`, `out center` | `… "out geom": a PBF file has the coordinates in its nodes; add them with "(._;>;);".` |
+| `[diff:]`, `[adiff:]` | `The selected output format does not support the diff or adiff mode.` |
+
+Areas and the results of `timeline` show up when the query runs: an `out` that comes to one ends the query with the
+runtime error `The selected output format does not support "areas": a PBF file holds nodes, ways and relations only.`
+(`"derived elements"` for `timeline`).
+
+### 14.3 Errors at run time
+
+A PBF file does not have a place for a remark, so whatever is a `<remark>` in XML (timeout, out of memory, filters too
+weak) ends the query, and the answer never looks complete:
+
+* Before the first output, the client gets the HTML error page (§2.3) with status 400. To make this possible, the
+  server sends the status and headers of a PBF answer together with its first bytes.
+* After that, the server breaks off the transfer: the chunked body ends without its last chunk. An HTTP/1.0 client
+  cannot see this.
+* `overpass query` writes the message to stderr and exits with status 2, or 1 for a query that was refused.

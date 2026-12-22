@@ -1,0 +1,16 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490
+block
+way 6065796 5489321558 49939552 1338455806 2484142829 2484142831 2484142833 8427291838 268235490 bicycle="yes" cycleway:both="no" foot="yes" highway="primary" junction="roundabout" lane_markings="no" lit="yes" maxspeed="50" motorcar="yes" motorcycle="yes" name="Adler-Kreisel" sidewalk:left="no" sidewalk:right="separate" sidewalk:right:surface="paving_stones" smoothness="good" source:maxspeed="sign" surface="asphalt"
+node 49939552 47.1409487 9.5209885
+node 268235490 47.1410792 9.5210723
+node 1338455806 47.1409872 9.5210384
+node 2484142829 47.1410135 9.5210640
+node 2484142831 47.1410341 9.5210759
+node 2484142833 47.1410575 9.5210776
+node 5489321558 47.1409399 9.5209664
+node 8427291838 47.1410686 9.5210762

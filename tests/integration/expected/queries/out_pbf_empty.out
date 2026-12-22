@@ -1,0 +1,6 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490

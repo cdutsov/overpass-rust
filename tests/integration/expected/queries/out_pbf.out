@@ -1,0 +1,9 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490
+block
+node 1372827089 47.0504459 9.5640823 boundary="marker" description="Auf dem höchsten Punkt des \"Falknis\"" format="squared_stone" historic="boundary_stone" marker="stone" material="stone" name="51" ref="51"
+node 7777378929 47.1066623 9.5252711 amenity="atm" description="ATM is not longer at this location\nnew location: Landstrasse 251, 9495 Triesen (150m north)"

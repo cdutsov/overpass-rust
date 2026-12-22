@@ -1,0 +1,16 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1767302490
+block
+node 1107468612 47.1386132 9.5214334
+way 6065796 5489321558 49939552 1338455806 2484142829 2484142831 2484142833 8427291838 268235490
+relation 5217100 r415931@"" r3342055@""
+node 1107468612 47.1386132 9.5214334 amenity="pharmacy" check_date:opening_hours="2025-07-25" healthcare="pharmacy" name="Schloss Apotheke" opening_hours="Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30"
+way 6065796 5489321558 49939552 1338455806 2484142829 2484142831 2484142833 8427291838 268235490 bicycle="yes" cycleway:both="no" foot="yes" highway="primary" junction="roundabout" lane_markings="no" lit="yes" maxspeed="50" motorcar="yes" motorcycle="yes" name="Adler-Kreisel" sidewalk:left="no" sidewalk:right="separate" sidewalk:right:surface="paving_stones" smoothness="good" source:maxspeed="sign" surface="asphalt"
+relation 5217100 r415931@"" r3342055@"" colour="#f1e800" gtfs:feed="AT-VVV" gtfs:route_id="at:vvv:470:" name="Bus 470" network="Verkehrsverbund Vorarlberg" network:guid="AT-VVV" network:short="VVV" network:wikidata="Q2516495" network:wikipedia="de:Verkehrsverbund Vorarlberg" operator="Landbus Oberes Rheintal" ref="470" route_master="bus" type="route_master" website="https://www.vmobil.at/"
+node 1107468612 47.1386132 9.5214334 amenity="pharmacy" check_date:opening_hours="2025-07-25" healthcare="pharmacy" name="Schloss Apotheke" opening_hours="Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30" (version 5, 2025-07-25T07:40:22Z, changeset 0, user 0 "")
+way 6065796 5489321558 49939552 1338455806 2484142829 2484142831 2484142833 8427291838 268235490 bicycle="yes" cycleway:both="no" foot="yes" highway="primary" junction="roundabout" lane_markings="no" lit="yes" maxspeed="50" motorcar="yes" motorcycle="yes" name="Adler-Kreisel" sidewalk:left="no" sidewalk:right="separate" sidewalk:right:surface="paving_stones" smoothness="good" source:maxspeed="sign" surface="asphalt" (version 28, 2025-07-04T07:07:11Z, changeset 0, user 0 "")
+relation 5217100 r415931@"" r3342055@"" colour="#f1e800" gtfs:feed="AT-VVV" gtfs:route_id="at:vvv:470:" name="Bus 470" network="Verkehrsverbund Vorarlberg" network:guid="AT-VVV" network:short="VVV" network:wikidata="Q2516495" network:wikipedia="de:Verkehrsverbund Vorarlberg" operator="Landbus Oberes Rheintal" ref="470" route_master="bus" type="route_master" website="https://www.vmobil.at/" (version 8, 2025-10-10T08:25:04Z, changeset 0, user 0 "")

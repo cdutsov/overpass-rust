@@ -1,0 +1,10 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1704067200
+block
+node 100 -33.5000000 -70.6000000 name="Sur & <Oeste> \"q\" \\ tab\tline\nreturn\rend" odd 'key';="a;b"
+relation 10 r11@"" n100@"a;b" w10@"" type="cycle" (version 1, 2020-01-01T00:00:00Z, changeset 1, user 1 "Anna")
+relation 11 r10@"back" w12@"x & y" w998@"gone" type="cycle" (version 1, 2020-01-01T00:00:00Z, changeset 1, user 1 "Anna")

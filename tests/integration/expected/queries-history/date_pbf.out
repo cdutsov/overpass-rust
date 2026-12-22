@@ -1,0 +1,9 @@
+HTTP 200
+needs: OsmSchema-V0.6
+needs: DenseNodes
+program: Overpass API via overpass-rust v.x
+source: The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.
+time: 1772409600
+block
+node 4759754443 47.1405133 9.5229116 addr:country="LI" addr:housenumber="17" addr:postcode="9490" addr:street="Städtle" amenity="cafe" cuisine="sandwich;breakfast;ice_cream;tea;cake;coffee_shop" email="balu@thoeny.li" indoor_seating="yes" name="Balu" opening_hours="Mo-Fr 07:00-19:00; Sa-Su 08:00-17:00" outdoor_seating="yes" phone="+4232333373" smoking="no" toilets:wheelchair="yes" wheelchair="yes" (version 10, 2024-08-28T18:34:42Z, changeset 0, user 0 "")
+node 4759902921 47.1413077 9.5210520 amenity="cafe" diet:vegetarian="yes" name="Vanini" name:de="Vanini" opening_hours="Mo-Fr 08:00-23:00" (version 4, 2024-09-18T19:17:09Z, changeset 0, user 0 "")
