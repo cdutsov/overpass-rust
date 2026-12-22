@@ -1,0 +1,44 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+  <way id="10">
+    <bounds minlat="10.0000000" minlon="179.9000000" maxlat="10.0000000" maxlon="-179.9000000"/>
+    <nd ref="101" lat="10.0000000" lon="179.9000000"/>
+    <nd ref="102" lat="10.0000000" lon="-179.9000000"/>
+    <tag k="name" v="Across 180"/>
+  </way>
+  <way id="10">
+    <bounds minlat="10.0000000" minlon="-179.9000000" maxlat="10.0000000" maxlon="179.9000000"/>
+    <nd ref="101"/>
+    <nd ref="102"/>
+    <tag k="name" v="Across 180"/>
+  </way>
+  <way id="10">
+    <center lat="10.0000000" lon="0.0000000"/>
+    <nd ref="101"/>
+    <nd ref="102"/>
+    <tag k="name" v="Across 180"/>
+  </way>
+  <way id="11">
+    <bounds minlat="10.0000000" minlon="179.9000000" maxlat="10.2000000" maxlon="-179.9000000"/>
+    <nd ref="101" lat="10.0000000" lon="179.9000000"/>
+    <nd ref="102" lat="10.0000000" lon="-179.9000000"/>
+    <nd ref="104" lat="10.2000000" lon="-179.9500000"/>
+    <nd ref="103" lat="10.2000000" lon="179.9500000"/>
+    <nd ref="101" lat="10.0000000" lon="179.9000000"/>
+    <tag k="name" v="Island on 180"/>
+  </way>
+  <way id="11">
+    <center lat="10.1000000" lon="0.0000000"/>
+    <nd ref="101"/>
+    <nd ref="102"/>
+    <nd ref="104"/>
+    <nd ref="103"/>
+    <nd ref="101"/>
+    <tag k="name" v="Island on 180"/>
+  </way>
+
+</osm>

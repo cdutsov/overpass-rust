@@ -1,0 +1,119 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <way id="28712183"/>
+  <way id="28712183">
+    <nd ref="315636973"/>
+    <nd ref="315636974"/>
+    <nd ref="3015986426"/>
+    <nd ref="9723046556"/>
+    <nd ref="2504965186"/>
+    <nd ref="315636975"/>
+    <nd ref="9723046557"/>
+    <nd ref="315636976"/>
+    <nd ref="9718035608"/>
+    <nd ref="9718035609"/>
+    <nd ref="9723046558"/>
+    <nd ref="9718035610"/>
+    <nd ref="9718035607"/>
+    <nd ref="315636973"/>
+  </way>
+  <way id="28712183">
+    <nd ref="315636973"/>
+    <nd ref="315636974"/>
+    <nd ref="3015986426"/>
+    <nd ref="9723046556"/>
+    <nd ref="2504965186"/>
+    <nd ref="315636975"/>
+    <nd ref="9723046557"/>
+    <nd ref="315636976"/>
+    <nd ref="9718035608"/>
+    <nd ref="9718035609"/>
+    <nd ref="9723046558"/>
+    <nd ref="9718035610"/>
+    <nd ref="9718035607"/>
+    <nd ref="315636973"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housenumber" v="6"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Städtle"/>
+    <tag k="amenity" v="townhall"/>
+    <tag k="building" v="public"/>
+    <tag k="building:colour" v="lightyellow"/>
+    <tag k="building:levels" v="4"/>
+    <tag k="image" v="https://photos.app.goo.gl/fBRMG3AZtZCPQyS86"/>
+    <tag k="name" v="Rathaus Vaduz"/>
+    <tag k="opening_hours" v="Mo-Fr 08:30-11:30,14:00-17:00"/>
+    <tag k="roof:levels" v="0"/>
+    <tag k="roof:shape" v="gabled"/>
+    <tag k="wheelchair" v="yes"/>
+    <tag k="wikidata" v="Q1795304"/>
+    <tag k="wikimedia_commons" v="Category:Rathaus, Vaduz"/>
+    <tag k="wikipedia" v="de:Rathaus (Vaduz)"/>
+  </way>
+  <way id="28712183">
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housenumber" v="6"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Städtle"/>
+    <tag k="amenity" v="townhall"/>
+    <tag k="building" v="public"/>
+    <tag k="building:colour" v="lightyellow"/>
+    <tag k="building:levels" v="4"/>
+    <tag k="image" v="https://photos.app.goo.gl/fBRMG3AZtZCPQyS86"/>
+    <tag k="name" v="Rathaus Vaduz"/>
+    <tag k="opening_hours" v="Mo-Fr 08:30-11:30,14:00-17:00"/>
+    <tag k="roof:levels" v="0"/>
+    <tag k="roof:shape" v="gabled"/>
+    <tag k="wheelchair" v="yes"/>
+    <tag k="wikidata" v="Q1795304"/>
+    <tag k="wikimedia_commons" v="Category:Rathaus, Vaduz"/>
+    <tag k="wikipedia" v="de:Rathaus (Vaduz)"/>
+  </way>
+  <way id="28712183" version="17" timestamp="2025-12-01T11:25:36Z" changeset="0" uid="0" user="">
+    <nd ref="315636973"/>
+    <nd ref="315636974"/>
+    <nd ref="3015986426"/>
+    <nd ref="9723046556"/>
+    <nd ref="2504965186"/>
+    <nd ref="315636975"/>
+    <nd ref="9723046557"/>
+    <nd ref="315636976"/>
+    <nd ref="9718035608"/>
+    <nd ref="9718035609"/>
+    <nd ref="9723046558"/>
+    <nd ref="9718035610"/>
+    <nd ref="9718035607"/>
+    <nd ref="315636973"/>
+    <tag k="addr:city" v="Vaduz"/>
+    <tag k="addr:country" v="LI"/>
+    <tag k="addr:housenumber" v="6"/>
+    <tag k="addr:postcode" v="9490"/>
+    <tag k="addr:street" v="Städtle"/>
+    <tag k="amenity" v="townhall"/>
+    <tag k="building" v="public"/>
+    <tag k="building:colour" v="lightyellow"/>
+    <tag k="building:levels" v="4"/>
+    <tag k="image" v="https://photos.app.goo.gl/fBRMG3AZtZCPQyS86"/>
+    <tag k="name" v="Rathaus Vaduz"/>
+    <tag k="opening_hours" v="Mo-Fr 08:30-11:30,14:00-17:00"/>
+    <tag k="roof:levels" v="0"/>
+    <tag k="roof:shape" v="gabled"/>
+    <tag k="wheelchair" v="yes"/>
+    <tag k="wikidata" v="Q1795304"/>
+    <tag k="wikimedia_commons" v="Category:Rathaus, Vaduz"/>
+    <tag k="wikipedia" v="de:Rathaus (Vaduz)"/>
+  </way>
+  <count id="0">
+    <tag k="nodes" v="0"/>
+    <tag k="ways" v="1"/>
+    <tag k="relations" v="0"/>
+    <tag k="total" v="1"/>
+  </count>
+
+</osm>

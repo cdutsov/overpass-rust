@@ -1,0 +1,91 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 995356599,
+  "lat": 47.1678945,
+  "lon": 9.5084709,
+  "tags": {
+    "addr:city": "Schaan",
+    "addr:country": "LI",
+    "addr:housenumber": "2",
+    "addr:postcode": "9494",
+    "addr:street": "Postplatz",
+    "amenity": "pharmacy",
+    "dispensing": "yes",
+    "drive_through": "no",
+    "healthcare": "pharmacy",
+    "name": "Apotheke am Postplatz",
+    "opening_hours": "Mo-Fr 07:30-18:30; Sa 08:00-15:00",
+    "operator": "Nikolaus Frick",
+    "phone": "+423 233 55 55",
+    "website": "https://www.dieapotheke.li/",
+    "wheelchair": "yes"
+  }
+},
+{
+  "type": "node",
+  "id": 1033439543,
+  "lat": 47.1611631,
+  "lon": 9.5089798,
+  "tags": {
+    "addr:city": "Schaan",
+    "addr:country": "LI",
+    "addr:housenumber": "97",
+    "addr:postcode": "9494",
+    "addr:street": "Landstrasse",
+    "alt_name": "Laurentius Apotheke",
+    "amenity": "pharmacy",
+    "dispensing": "yes",
+    "name": "TopPharm Apotheke",
+    "opening_hours": "Mo-Fr 07:45-18:30; Sa 07:45-15:00"
+  }
+},
+{
+  "type": "node",
+  "id": 1107468612,
+  "lat": 47.1386132,
+  "lon": 9.5214334,
+  "tags": {
+    "amenity": "pharmacy",
+    "check_date:opening_hours": "2025-07-25",
+    "healthcare": "pharmacy",
+    "name": "Schloss Apotheke",
+    "opening_hours": "Mo-Fr 08:00-18:30; Sa 08:00-15:00; Su 10:00-11:30"
+  }
+},
+{
+  "type": "node",
+  "id": 9798311257,
+  "lat": 47.1090896,
+  "lon": 9.5256510,
+  "tags": {
+    "amenity": "pharmacy",
+    "contact:facebook": "https://www.facebook.com/apothekeamsonnenplatz",
+    "delivery": "yes",
+    "dispensing": "yes",
+    "healthcare": "pharmacy",
+    "name": "Apotheke am Sonnenplatz",
+    "opening_hours": "Mo-Fr 08:00-19:00; Sa 08:00-16:00; Su,PH 08:00-12:00",
+    "payment:american_express": "yes",
+    "payment:coins": "yes",
+    "payment:girocard": "yes",
+    "payment:mastercard": "yes",
+    "payment:notes": "yes",
+    "payment:visa": "yes",
+    "phone": "+423 234 01 01",
+    "website": "https://www.apotheke-am-sonnenplatz.li/",
+    "wheelchair": "yes"
+  }
+}
+
+  ]
+}

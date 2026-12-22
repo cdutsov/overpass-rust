@@ -1,0 +1,10 @@
+HTTP 200
+@id	@type	@lat	@lon	@version	@timestamp	@count	name
+995356599	node	47.1678945	9.5084709	11	2020-08-21T06:51:09Z		Apotheke am Postplatz
+1033439543	node	47.1611631	9.5089798	6	2025-07-25T09:04:53Z		TopPharm Apotheke
+1107468612	node	47.1386132	9.5214334	5	2025-07-25T07:40:22Z		Schloss Apotheke
+4759711536	node	47.2123050	9.5235822	5	2024-11-20T05:45:43Z		Apotheke am St.-Martins-Ring
+5060454063	node	47.0753311	9.5121060	2	2023-07-24T17:02:10Z		TopPharm Engel Apotheke & Drogerie - Balzers
+9798311257	node	47.1090896	9.5256510	4	2024-11-20T05:45:46Z		Apotheke am Sonnenplatz
+0	count					6	
+28712183	way	47.1407095	9.5218945				Rathaus Vaduz

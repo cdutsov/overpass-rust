@@ -1,0 +1,32 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <node id="1372827089" lat="47.0504459" lon="9.5640823">
+    <tag k="boundary" v="marker"/>
+    <tag k="description" v="Auf dem höchsten Punkt des &quot;Falknis&quot;"/>
+    <tag k="format" v="squared_stone"/>
+    <tag k="historic" v="boundary_stone"/>
+    <tag k="marker" v="stone"/>
+    <tag k="material" v="stone"/>
+    <tag k="name" v="51"/>
+    <tag k="ref" v="51"/>
+  </node>
+  <node id="5060454063" lat="47.0753311" lon="9.5121060">
+    <tag k="amenity" v="pharmacy"/>
+    <tag k="email" v="info@engel-apotheke.li"/>
+    <tag k="fax" v="+423 232 92 39"/>
+    <tag k="healthcare" v="pharmacy"/>
+    <tag k="name" v="TopPharm Engel Apotheke &amp; Drogerie - Balzers"/>
+    <tag k="opening_hours" v="Mo-Fr 08:00-18:30; Sa 08:00-17:00; Su 09:00-13:00"/>
+    <tag k="operator" v="Engel Apotheke"/>
+    <tag k="phone" v="+423 232 92 32"/>
+  </node>
+  <node id="7777378929" lat="47.1066623" lon="9.5252711">
+    <tag k="amenity" v="atm"/>
+    <tag k="description" v="ATM is not longer at this location&#x0a;new location: Landstrasse 251, 9495 Triesen (150m north)"/>
+  </node>
+
+</osm>

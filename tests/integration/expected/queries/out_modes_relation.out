@@ -1,0 +1,65 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <relation id="5217100"/>
+  <relation id="5217100">
+    <member type="relation" ref="415931" role=""/>
+    <member type="relation" ref="3342055" role=""/>
+  </relation>
+  <relation id="5217100">
+    <member type="relation" ref="415931" role=""/>
+    <member type="relation" ref="3342055" role=""/>
+    <tag k="colour" v="#f1e800"/>
+    <tag k="gtfs:feed" v="AT-VVV"/>
+    <tag k="gtfs:route_id" v="at:vvv:470:"/>
+    <tag k="name" v="Bus 470"/>
+    <tag k="network" v="Verkehrsverbund Vorarlberg"/>
+    <tag k="network:guid" v="AT-VVV"/>
+    <tag k="network:short" v="VVV"/>
+    <tag k="network:wikidata" v="Q2516495"/>
+    <tag k="network:wikipedia" v="de:Verkehrsverbund Vorarlberg"/>
+    <tag k="operator" v="Landbus Oberes Rheintal"/>
+    <tag k="ref" v="470"/>
+    <tag k="route_master" v="bus"/>
+    <tag k="type" v="route_master"/>
+    <tag k="website" v="https://www.vmobil.at/"/>
+  </relation>
+  <relation id="5217100">
+    <tag k="colour" v="#f1e800"/>
+    <tag k="gtfs:feed" v="AT-VVV"/>
+    <tag k="gtfs:route_id" v="at:vvv:470:"/>
+    <tag k="name" v="Bus 470"/>
+    <tag k="network" v="Verkehrsverbund Vorarlberg"/>
+    <tag k="network:guid" v="AT-VVV"/>
+    <tag k="network:short" v="VVV"/>
+    <tag k="network:wikidata" v="Q2516495"/>
+    <tag k="network:wikipedia" v="de:Verkehrsverbund Vorarlberg"/>
+    <tag k="operator" v="Landbus Oberes Rheintal"/>
+    <tag k="ref" v="470"/>
+    <tag k="route_master" v="bus"/>
+    <tag k="type" v="route_master"/>
+    <tag k="website" v="https://www.vmobil.at/"/>
+  </relation>
+  <relation id="5217100" version="8" timestamp="2025-10-10T08:25:04Z" changeset="0" uid="0" user="">
+    <member type="relation" ref="415931" role=""/>
+    <member type="relation" ref="3342055" role=""/>
+    <tag k="colour" v="#f1e800"/>
+    <tag k="gtfs:feed" v="AT-VVV"/>
+    <tag k="gtfs:route_id" v="at:vvv:470:"/>
+    <tag k="name" v="Bus 470"/>
+    <tag k="network" v="Verkehrsverbund Vorarlberg"/>
+    <tag k="network:guid" v="AT-VVV"/>
+    <tag k="network:short" v="VVV"/>
+    <tag k="network:wikidata" v="Q2516495"/>
+    <tag k="network:wikipedia" v="de:Verkehrsverbund Vorarlberg"/>
+    <tag k="operator" v="Landbus Oberes Rheintal"/>
+    <tag k="ref" v="470"/>
+    <tag k="route_master" v="bus"/>
+    <tag k="type" v="route_master"/>
+    <tag k="website" v="https://www.vmobil.at/"/>
+  </relation>
+
+</osm>

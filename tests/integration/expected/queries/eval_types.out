@@ -1,0 +1,58 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "e",
+  "id": 5217100,
+  "tags": {
+    "type": "relation",
+    "version": "8",
+    "changed": "2025-10-10T08:25:04Z",
+    "tags": "14",
+    "members": "2",
+    "closed": "NaW",
+    "length": "0.000",
+    "lat": "NaN",
+    "lon": "NaN"
+  }
+},
+{
+  "type": "e",
+  "id": 6065796,
+  "tags": {
+    "type": "way",
+    "version": "28",
+    "changed": "2025-07-04T07:07:11Z",
+    "tags": "17",
+    "members": "8",
+    "closed": "0",
+    "length": "18.656",
+    "lat": "47.1410096",
+    "lon": "9.5210220"
+  }
+},
+{
+  "type": "e",
+  "id": 1107468612,
+  "tags": {
+    "type": "node",
+    "version": "5",
+    "changed": "2025-07-25T07:40:22Z",
+    "tags": "5",
+    "members": "0",
+    "closed": "NaW",
+    "length": "0",
+    "lat": "47.1386132",
+    "lon": "9.5214334"
+  }
+}
+
+  ]
+}

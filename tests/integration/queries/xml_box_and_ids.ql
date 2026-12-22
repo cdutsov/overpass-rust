@@ -1,0 +1,1 @@
+<osm-script><bbox-query s="47.1385" w="9.5213" n="47.1387" e="9.5215" into="b"/><print from="b" mode="ids_only"/><id-query type="way" ref="6065796"/><print mode="skeleton"/><id-query type="relation" ref="5217100"/><print mode="tags"/></osm-script>

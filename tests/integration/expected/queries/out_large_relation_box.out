@@ -1,0 +1,206 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <relation id="1900496">
+    <member type="node" ref="5484325404" role="stop_entry_only"/>
+    <member type="node" ref="1107468615" role="platform_entry_only"/>
+    <member type="node" ref="5484325414" role="stop"/>
+    <member type="node" ref="326058609" role="platform"/>
+    <member type="node" ref="5481414821" role="stop"/>
+    <member type="node" ref="596441661" role="platform"/>
+    <member type="node" ref="5481414833" role="stop"/>
+    <member type="node" ref="596441657" role="platform"/>
+    <member type="node" ref="5481417713" role="stop"/>
+    <member type="node" ref="596456403" role="platform"/>
+    <member type="node" ref="50028409" role="stop"/>
+    <member type="node" ref="596456402" role="platform"/>
+    <member type="node" ref="4814220679" role="stop"/>
+    <member type="node" ref="596456400" role="platform"/>
+    <member type="node" ref="1316285423" role="stop"/>
+    <member type="node" ref="325993829" role="platform"/>
+    <member type="node" ref="5478958118" role="stop"/>
+    <member type="node" ref="984724667" role="platform"/>
+    <member type="node" ref="5481272551" role="stop"/>
+    <member type="node" ref="325993773" role="platform"/>
+    <member type="node" ref="5481245141" role="stop"/>
+    <member type="way" ref="483507728" role="platform"/>
+    <member type="way" ref="140309501" role=""/>
+    <member type="way" ref="571451477" role=""/>
+    <member type="way" ref="571087532" role=""/>
+    <member type="way" ref="614495523" role=""/>
+    <member type="way" ref="571087537" role=""/>
+    <member type="way" ref="571087535" role=""/>
+    <member type="way" ref="571087099" role=""/>
+    <member type="way" ref="6071232" role=""/>
+    <member type="way" ref="571087098" role=""/>
+    <member type="way" ref="571087102" role=""/>
+    <member type="way" ref="1211633168" role=""/>
+    <member type="way" ref="6071814" role=""/>
+    <member type="way" ref="436971430" role=""/>
+    <member type="way" ref="1268791928" role=""/>
+    <member type="way" ref="1268791929" role=""/>
+    <member type="way" ref="436971428" role=""/>
+    <member type="way" ref="141432674" role=""/>
+    <member type="way" ref="298497523" role=""/>
+    <member type="way" ref="298497524" role=""/>
+    <member type="way" ref="436971429" role=""/>
+    <member type="way" ref="25822805" role=""/>
+    <member type="way" ref="25681693" role=""/>
+    <member type="way" ref="141428503" role=""/>
+    <member type="way" ref="436971436" role=""/>
+    <member type="way" ref="119051482" role=""/>
+    <member type="way" ref="571086245" role=""/>
+    <member type="way" ref="614491223" role=""/>
+    <member type="way" ref="571086244" role=""/>
+    <member type="way" ref="571086241" role=""/>
+    <member type="way" ref="436971439" role=""/>
+    <member type="way" ref="436971437" role=""/>
+    <member type="way" ref="436971435" role=""/>
+    <member type="way" ref="436971438" role=""/>
+    <member type="way" ref="25340364" role=""/>
+    <member type="way" ref="297631439" role=""/>
+    <member type="way" ref="571759544" role=""/>
+    <member type="way" ref="571084612" role=""/>
+    <member type="way" ref="614491219" role=""/>
+    <member type="way" ref="614491218" role=""/>
+    <member type="way" ref="614491217" role=""/>
+    <member type="way" ref="571084605" role=""/>
+    <member type="way" ref="571084607" role=""/>
+    <member type="way" ref="652076935" role=""/>
+    <member type="way" ref="652076936" role=""/>
+    <member type="way" ref="140678736" role=""/>
+    <member type="way" ref="431056546" role=""/>
+    <member type="way" ref="239794985" role=""/>
+    <member type="way" ref="440170318" role=""/>
+    <member type="way" ref="440170319" role=""/>
+    <member type="way" ref="440170315" role=""/>
+    <member type="way" ref="440170311" role=""/>
+    <member type="way" ref="440170316" role=""/>
+    <member type="way" ref="440170317" role=""/>
+    <member type="way" ref="440170312" role=""/>
+    <member type="way" ref="119027750" role=""/>
+    <member type="way" ref="440170314" role=""/>
+    <member type="way" ref="440170313" role=""/>
+    <member type="way" ref="239792913" role=""/>
+    <member type="way" ref="119017324" role=""/>
+    <member type="way" ref="1175188695" role=""/>
+    <member type="way" ref="1175188696" role=""/>
+    <member type="way" ref="75786141" role=""/>
+    <member type="way" ref="297770490" role=""/>
+    <member type="way" ref="781496950" role=""/>
+    <member type="way" ref="902086908" role=""/>
+    <member type="way" ref="677315961" role=""/>
+    <member type="way" ref="677315953" role=""/>
+    <member type="way" ref="677315945" role=""/>
+    <member type="way" ref="164348766" role=""/>
+    <member type="way" ref="164348764" role=""/>
+    <member type="way" ref="675539008" role=""/>
+    <member type="way" ref="571067956" role=""/>
+    <member type="way" ref="651695005" role=""/>
+    <member type="way" ref="571067954" role=""/>
+    <member type="way" ref="571067952" role=""/>
+    <member type="way" ref="895720151" role=""/>
+    <member type="way" ref="895720152" role=""/>
+    <member type="way" ref="374161124" role=""/>
+    <member type="way" ref="1298765549" role=""/>
+    <member type="way" ref="1213881501" role=""/>
+    <member type="way" ref="161120836" role=""/>
+    <member type="way" ref="161120833" role=""/>
+    <member type="way" ref="1213885189" role=""/>
+    <member type="way" ref="1213885188" role=""/>
+    <member type="way" ref="160532475" role=""/>
+    <member type="way" ref="1171447298" role=""/>
+    <member type="way" ref="6078408" role=""/>
+    <member type="way" ref="6078406" role=""/>
+    <member type="way" ref="366862988" role=""/>
+    <member type="way" ref="6078409" role=""/>
+    <member type="way" ref="366862987" role=""/>
+    <member type="way" ref="6078410" role=""/>
+    <member type="way" ref="366862990" role=""/>
+    <member type="way" ref="504262700" role=""/>
+    <member type="way" ref="366862989" role=""/>
+    <member type="way" ref="118644710" role=""/>
+    <member type="way" ref="118644709" role=""/>
+    <member type="way" ref="1379398330" role=""/>
+    <member type="way" ref="571082928" role=""/>
+    <member type="way" ref="571082925" role=""/>
+    <member type="way" ref="1214308681" role=""/>
+    <member type="way" ref="612693114" role=""/>
+    <member type="way" ref="571082926" role=""/>
+    <member type="way" ref="1214308672" role=""/>
+    <member type="way" ref="1194729214" role=""/>
+    <member type="way" ref="571082932" role=""/>
+    <member type="way" ref="643081307" role=""/>
+    <member type="way" ref="140671526" role=""/>
+    <member type="way" ref="657437926" role=""/>
+    <member type="way" ref="1174861845" role=""/>
+    <member type="way" ref="614487219" role=""/>
+    <member type="way" ref="1064297051" role=""/>
+    <member type="way" ref="140507931" role=""/>
+    <member type="way" ref="1064297056" role=""/>
+    <member type="way" ref="1064297053" role=""/>
+    <member type="way" ref="1064297052" role=""/>
+    <member type="way" ref="1449420303" role=""/>
+    <member type="way" ref="890823469" role=""/>
+    <member type="way" ref="756773557" role=""/>
+    <member type="way" ref="756773558" role=""/>
+    <member type="way" ref="1379398567" role=""/>
+    <member type="way" ref="88293346" role=""/>
+    <member type="way" ref="1194729215" role=""/>
+    <member type="way" ref="1175459930" role=""/>
+    <member type="way" ref="1016542730" role=""/>
+    <member type="way" ref="1172607650" role=""/>
+    <member type="way" ref="1339107384" role=""/>
+    <member type="way" ref="88293289" role=""/>
+    <member type="way" ref="1175459929" role=""/>
+    <member type="way" ref="1414679698" role=""/>
+    <member type="way" ref="1414679696" role=""/>
+    <member type="way" ref="1175460343" role=""/>
+    <member type="way" ref="32390842" role=""/>
+    <member type="way" ref="293575475" role=""/>
+    <member type="way" ref="32394554" role=""/>
+    <member type="way" ref="119761135" role=""/>
+    <member type="way" ref="1064236632" role=""/>
+    <member type="way" ref="226416459" role=""/>
+    <member type="way" ref="119162294" role=""/>
+    <member type="way" ref="251661138" role=""/>
+    <member type="way" ref="1433960478" role=""/>
+    <member type="way" ref="1433960477" role=""/>
+    <member type="way" ref="191467153" role=""/>
+    <member type="way" ref="789844363" role=""/>
+    <member type="way" ref="28710041" role=""/>
+    <member type="way" ref="789844364" role=""/>
+    <member type="way" ref="789844365" role=""/>
+    <member type="way" ref="789844366" role=""/>
+    <member type="way" ref="1462672592" role=""/>
+    <member type="way" ref="789844362" role=""/>
+    <member type="way" ref="244383572" role=""/>
+    <member type="way" ref="639188079" role=""/>
+    <member type="way" ref="1462672587" role=""/>
+    <tag k="colour" v="#003881"/>
+    <tag k="duration" v="00:23"/>
+    <tag k="from" v="Vaduz, Post"/>
+    <tag k="gtfs:feed" v="CH-Alle"/>
+    <tag k="gtfs:release_date" v="2020-12-16"/>
+    <tag k="gtfs:route_id" v="92-120-A-j21-1"/>
+    <tag k="gtfs:trip_id:like" v="%92-120-A-j21-1.2.R"/>
+    <tag k="gtfs:trip_id:sample" v="20.TA.92-120-A-j21-1.2.R"/>
+    <tag k="name" v="Bus 12E: Vaduz → Sargans"/>
+    <tag k="nat_ref" v="88.120"/>
+    <tag k="network" v="Liechtenstein Bus"/>
+    <tag k="network:short" v="VLM"/>
+    <tag k="network:wikidata" v="Q172652"/>
+    <tag k="network:wikipedia" v="de:Verkehrsbetrieb LIECHTENSTEINmobil"/>
+    <tag k="operator" v="LIEmobil"/>
+    <tag k="public_transport:version" v="2"/>
+    <tag k="ref" v="12E"/>
+    <tag k="ref_trips" v="92-120-A-j21-1.2.R"/>
+    <tag k="route" v="bus"/>
+    <tag k="to" v="Sargans, Bahnhof"/>
+    <tag k="type" v="route"/>
+  </relation>
+
+</osm>

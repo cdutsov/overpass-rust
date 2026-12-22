@@ -1,0 +1,97 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <way id="6065796">
+    <bounds minlat="47.1409399" minlon="9.5209664" maxlat="47.1410792" maxlon="9.5210776"/>
+    <nd ref="5489321558" lat="47.1409399" lon="9.5209664"/>
+    <nd ref="49939552" lat="47.1409487" lon="9.5209885"/>
+    <nd ref="1338455806" lat="47.1409872" lon="9.5210384"/>
+    <nd ref="2484142829" lat="47.1410135" lon="9.5210640"/>
+    <nd ref="2484142831" lat="47.1410341" lon="9.5210759"/>
+    <nd ref="2484142833" lat="47.1410575" lon="9.5210776"/>
+    <nd ref="8427291838" lat="47.1410686" lon="9.5210762"/>
+    <nd ref="268235490" lat="47.1410792" lon="9.5210723"/>
+    <tag k="bicycle" v="yes"/>
+    <tag k="cycleway:both" v="no"/>
+    <tag k="foot" v="yes"/>
+    <tag k="highway" v="primary"/>
+    <tag k="junction" v="roundabout"/>
+    <tag k="lane_markings" v="no"/>
+    <tag k="lit" v="yes"/>
+    <tag k="maxspeed" v="50"/>
+    <tag k="motorcar" v="yes"/>
+    <tag k="motorcycle" v="yes"/>
+    <tag k="name" v="Adler-Kreisel"/>
+    <tag k="sidewalk:left" v="no"/>
+    <tag k="sidewalk:right" v="separate"/>
+    <tag k="sidewalk:right:surface" v="paving_stones"/>
+    <tag k="smoothness" v="good"/>
+    <tag k="source:maxspeed" v="sign"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+  <way id="6065796">
+    <bounds minlat="47.1409399" minlon="9.5209664" maxlat="47.1410792" maxlon="9.5210776"/>
+  </way>
+  <way id="6065796">
+    <center lat="47.1410096" lon="9.5210220"/>
+    <tag k="bicycle" v="yes"/>
+    <tag k="cycleway:both" v="no"/>
+    <tag k="foot" v="yes"/>
+    <tag k="highway" v="primary"/>
+    <tag k="junction" v="roundabout"/>
+    <tag k="lane_markings" v="no"/>
+    <tag k="lit" v="yes"/>
+    <tag k="maxspeed" v="50"/>
+    <tag k="motorcar" v="yes"/>
+    <tag k="motorcycle" v="yes"/>
+    <tag k="name" v="Adler-Kreisel"/>
+    <tag k="sidewalk:left" v="no"/>
+    <tag k="sidewalk:right" v="separate"/>
+    <tag k="sidewalk:right:surface" v="paving_stones"/>
+    <tag k="smoothness" v="good"/>
+    <tag k="source:maxspeed" v="sign"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+  <way id="6065796">
+    <bounds minlat="47.1409872" minlon="9.5210384" maxlat="47.1410792" maxlon="9.5210776"/>
+    <nd ref="5489321558"/>
+    <nd ref="49939552"/>
+    <nd ref="1338455806" lat="47.1409872" lon="9.5210384"/>
+    <nd ref="2484142829" lat="47.1410135" lon="9.5210640"/>
+    <nd ref="2484142831" lat="47.1410341" lon="9.5210759"/>
+    <nd ref="2484142833" lat="47.1410575" lon="9.5210776"/>
+    <nd ref="8427291838" lat="47.1410686" lon="9.5210762"/>
+    <nd ref="268235490" lat="47.1410792" lon="9.5210723"/>
+  </way>
+  <way id="6065796" version="28" timestamp="2025-07-04T07:07:11Z" changeset="0" uid="0" user="">
+    <nd ref="5489321558"/>
+    <nd ref="49939552"/>
+    <nd ref="1338455806"/>
+    <nd ref="2484142829"/>
+    <nd ref="2484142831"/>
+    <nd ref="2484142833"/>
+    <nd ref="8427291838"/>
+    <nd ref="268235490"/>
+    <tag k="bicycle" v="yes"/>
+    <tag k="cycleway:both" v="no"/>
+    <tag k="foot" v="yes"/>
+    <tag k="highway" v="primary"/>
+    <tag k="junction" v="roundabout"/>
+    <tag k="lane_markings" v="no"/>
+    <tag k="lit" v="yes"/>
+    <tag k="maxspeed" v="50"/>
+    <tag k="motorcar" v="yes"/>
+    <tag k="motorcycle" v="yes"/>
+    <tag k="name" v="Adler-Kreisel"/>
+    <tag k="sidewalk:left" v="no"/>
+    <tag k="sidewalk:right" v="separate"/>
+    <tag k="sidewalk:right:surface" v="paving_stones"/>
+    <tag k="smoothness" v="good"/>
+    <tag k="source:maxspeed" v="sign"/>
+    <tag k="surface" v="asphalt"/>
+  </way>
+
+</osm>

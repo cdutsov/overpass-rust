@@ -1,0 +1,44 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-03-02T00:00:00Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 4759902921,
+  "lat": 47.1413077,
+  "lon": 9.5210520,
+  "timestamp": "2026-03-01T12:00:00Z",
+  "version": 6,
+  "changeset": 990000002,
+  "user": "Mapper Two",
+  "uid": 900002,
+  "tags": {
+    "amenity": "bar",
+    "name": "Vanini Bar"
+  }
+},
+{
+  "type": "node",
+  "id": 990000000001,
+  "lat": 47.1421000,
+  "lon": 9.5210000,
+  "timestamp": "2026-03-01T12:00:00Z",
+  "version": 2,
+  "changeset": 990000002,
+  "user": "Mapper Two",
+  "uid": 900002,
+  "tags": {
+    "amenity": "cafe",
+    "cuisine": "cake",
+    "name": "Neues Café"
+  }
+}
+
+  ]
+}

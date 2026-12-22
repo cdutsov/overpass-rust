@@ -1,0 +1,1 @@
+nwr[name~"zzzz+"];out;

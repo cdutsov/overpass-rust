@@ -7,7 +7,7 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 
 ```sh
 cargo build --release --locked
-cargo test --release --locked                       # what CI runs, with Rust 1.99.1
+cargo test --release --locked                       # CI runs this, with Rust 1.99.1
 cargo test --release --locked --lib <name>          # one test
 cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow test
 ```
@@ -72,6 +72,19 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 
 - Every fix and feature needs a test that fails without the change. Unit tests are in the source files.
 - For a faster path, also test that it gives the same answers as the path it replaces.
+- `tests/integration/` holds queries and their recorded answers: on an extract of Liechtenstein, on the same
+  extract with history after two small diffs, and on a few made-up elements (180th meridian, poles, missing
+  nodes, deleted versions). CI compares them in the job "integration tests":
+
+  ```sh
+  mkdir -p data
+  curl -fL -o data/liechtenstein-260101.osm.pbf https://download.geofabrik.de/europe/liechtenstein/liechtenstein-260101.osm.pbf
+  tests/integration/run.py data/liechtenstein-260101.osm.pbf            # compare
+  tests/integration/run.py data/liechtenstein-260101.osm.pbf --record   # write the answers of your build
+  ```
+
+  Add a query for a new feature, one behaviour per file. Record again only when an answer changes on purpose,
+  read the difference in `expected/` and explain it in the pull request.
 - Mark randomized or slow tests `#[ignore]` and limit their time and input size.
 - Write your own test queries and data. Do not copy queries from server logs: they can hold private details.
 

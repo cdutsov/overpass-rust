@@ -31,8 +31,10 @@ Test data
 ---------
 
 compat/data/monaco.osm.gz is an extract of OpenStreetMap data for Monaco, used
-by the tests. © OpenStreetMap contributors, available under the Open Database
-License: https://www.openstreetmap.org/copyright
+by the tests. The recorded answers in tests/integration/expected come from an
+extract of Liechtenstein by Geofabrik. Both: © OpenStreetMap contributors,
+available under the Open Database License:
+https://www.openstreetmap.org/copyright
 
 Logo
 ----

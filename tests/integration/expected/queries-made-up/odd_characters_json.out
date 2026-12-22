@@ -1,0 +1,71 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2024-01-01T00:00:00Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "node",
+  "id": 100,
+  "lat": -33.5000000,
+  "lon": -70.6000000,
+  "tags": {
+    "name": "Sur & <Oeste> \"q\" \\ tab\tline\nreturn\rend",
+    "odd 'key';": "a;b"
+  }
+},
+{
+  "type": "relation",
+  "id": 10,
+  "members": [
+    {
+      "type": "relation",
+      "ref": 11,
+      "role": ""
+    },
+    {
+      "type": "node",
+      "ref": 100,
+      "role": "a;b"
+    },
+    {
+      "type": "way",
+      "ref": 10,
+      "role": ""
+    }
+  ],
+  "tags": {
+    "type": "cycle"
+  }
+},
+{
+  "type": "relation",
+  "id": 11,
+  "members": [
+    {
+      "type": "relation",
+      "ref": 10,
+      "role": "back"
+    },
+    {
+      "type": "way",
+      "ref": 12,
+      "role": "x & y"
+    },
+    {
+      "type": "way",
+      "ref": 998,
+      "role": "gone"
+    }
+  ],
+  "tags": {
+    "type": "cycle"
+  }
+}
+
+  ]
+}

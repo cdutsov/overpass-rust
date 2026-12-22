@@ -1,0 +1,40 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+<action type="modify">
+<old>
+  <relation id="1" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <bounds minlat="50.1000000" minlon="7.1000000" maxlat="50.6000000" maxlon="7.6000000"/>
+    <member type="way" ref="2" role="outer">
+      <nd lat="50.4000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.4000000"/>
+    </member>
+    <member type="node" ref="1" role="label" lat="50.1000000" lon="7.1000000"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+</old>
+<new>
+  <relation id="1" version="2" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <bounds minlat="50.4000000" minlon="7.4000000" maxlat="50.6000000" maxlon="7.6000000"/>
+    <member type="way" ref="2" role="outer">
+      <nd lat="50.4000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.6000000"/>
+      <nd lat="50.6000000" lon="7.4000000"/>
+      <nd lat="50.4000000" lon="7.4000000"/>
+    </member>
+    <tag k="landuse" v="meadow"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+</new>
+</action>
+
+</osm>

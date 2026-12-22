@@ -1,0 +1,77 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2026-01-01T21:21:30Z"/>
+
+  <h id="1">
+    <linestring>
+      <vertex lat="47.2123050" lon="9.5235822"/>
+      <vertex lat="47.2082678" lon="9.5222074"/>
+      <vertex lat="47.2042305" lon="9.5208328"/>
+      <vertex lat="47.2001932" lon="9.5194584"/>
+      <vertex lat="47.1961560" lon="9.5180843"/>
+      <vertex lat="47.1921187" lon="9.5167103"/>
+      <vertex lat="47.1880813" lon="9.5153365"/>
+      <vertex lat="47.1840440" lon="9.5139630"/>
+      <vertex lat="47.1800067" lon="9.5125897"/>
+      <vertex lat="47.1759693" lon="9.5112165"/>
+      <vertex lat="47.1719319" lon="9.5098436"/>
+      <vertex lat="47.1678945" lon="9.5084709"/>
+      <vertex lat="47.1634867" lon="9.5086443"/>
+      <vertex lat="47.1590789" lon="9.5088176"/>
+      <vertex lat="47.1546712" lon="9.5089910"/>
+      <vertex lat="47.1502634" lon="9.5091643"/>
+      <vertex lat="47.1458556" lon="9.5093375"/>
+      <vertex lat="47.1414478" lon="9.5095108"/>
+      <vertex lat="47.1370400" lon="9.5096840"/>
+      <vertex lat="47.1326323" lon="9.5098572"/>
+      <vertex lat="47.1282245" lon="9.5100303"/>
+      <vertex lat="47.1238167" lon="9.5102035"/>
+      <vertex lat="47.1194089" lon="9.5103766"/>
+      <vertex lat="47.1150011" lon="9.5105496"/>
+      <vertex lat="47.1105934" lon="9.5107227"/>
+      <vertex lat="47.1061856" lon="9.5108957"/>
+      <vertex lat="47.1017778" lon="9.5110687"/>
+      <vertex lat="47.0973700" lon="9.5112416"/>
+      <vertex lat="47.0929622" lon="9.5114146"/>
+      <vertex lat="47.0885544" lon="9.5115875"/>
+      <vertex lat="47.0841467" lon="9.5117603"/>
+      <vertex lat="47.0797389" lon="9.5119332"/>
+      <vertex lat="47.0753311" lon="9.5121060"/>
+      <vertex lat="47.0795510" lon="9.5137982"/>
+      <vertex lat="47.0837709" lon="9.5154906"/>
+      <vertex lat="47.0879907" lon="9.5171834"/>
+      <vertex lat="47.0922105" lon="9.5188764"/>
+      <vertex lat="47.0964303" lon="9.5205696"/>
+      <vertex lat="47.1006501" lon="9.5222631"/>
+      <vertex lat="47.1048699" lon="9.5239569"/>
+      <vertex lat="47.1090896" lon="9.5256510"/>
+      <vertex lat="47.1133902" lon="9.5255650"/>
+      <vertex lat="47.1176909" lon="9.5254789"/>
+      <vertex lat="47.1219915" lon="9.5253928"/>
+      <vertex lat="47.1262922" lon="9.5253068"/>
+      <vertex lat="47.1305928" lon="9.5252207"/>
+      <vertex lat="47.1348935" lon="9.5251346"/>
+      <vertex lat="47.1391941" lon="9.5250484"/>
+      <vertex lat="47.1434947" lon="9.5249623"/>
+      <vertex lat="47.1477954" lon="9.5248761"/>
+      <vertex lat="47.1520960" lon="9.5247900"/>
+      <vertex lat="47.1563967" lon="9.5247038"/>
+      <vertex lat="47.1606973" lon="9.5246176"/>
+      <vertex lat="47.1649979" lon="9.5245314"/>
+      <vertex lat="47.1692986" lon="9.5244452"/>
+      <vertex lat="47.1735992" lon="9.5243589"/>
+      <vertex lat="47.1778999" lon="9.5242727"/>
+      <vertex lat="47.1822005" lon="9.5241864"/>
+      <vertex lat="47.1865012" lon="9.5241002"/>
+      <vertex lat="47.1908018" lon="9.5240139"/>
+      <vertex lat="47.1951024" lon="9.5239276"/>
+      <vertex lat="47.1994031" lon="9.5238412"/>
+      <vertex lat="47.2037037" lon="9.5237549"/>
+      <vertex lat="47.2080044" lon="9.5236686"/>
+      <vertex lat="47.2123050" lon="9.5235822"/>
+    </linestring>
+  </h>
+
+</osm>

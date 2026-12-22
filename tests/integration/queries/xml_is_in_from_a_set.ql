@@ -1,0 +1,1 @@
+<osm-script output="csv" output-config="::type,::id,name;false"><id-query type="node" ref="1107468612" into="p"/><coord-query from="p"/><print/><id-query type="area" ref="3601155956"/><print/></osm-script>

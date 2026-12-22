@@ -1,0 +1,68 @@
+HTTP 200
+node	277116184	Schellenberg Post
+node	282832269	Mauren Post
+node	308632953	Post Mauren
+node	315636810	Triesen Alte Post
+node	315636814	Vaduz Post
+node	326058701	Post Vaduz
+node	413771331	Post Eschen
+node	413771412	Mauren Post
+node	413771413	Mauren Post
+node	596441656	Triesen Alte Post
+node	654132478	Bendern Post
+node	819174516	Liecht. Post
+node	984722742	Schellenberg Post
+node	995356578	Post Schaan
+node	1107468615	Vaduz Post
+node	1562712076	Bendern Post
+node	1567948669	Schellenberg Post
+node	3557252911	Bendern Post
+node	4799703968	Bendern Post
+node	4799703969	Bendern Post
+node	5060454068	Post Balzers
+node	5127873233	Post Vaduz
+node	5141096788	Triesen Alte Post
+node	5482443181	Triesen Alte Post
+node	5484325401	Vaduz Post
+node	5484325403	Vaduz Post
+node	5484325404	Vaduz Post
+node	5484325405	Vaduz Post
+node	5487224430	Mauren Post
+node	5489087149	Schellenberg Post
+node	6453131960	Post Ruggell
+node	8427282912	Bendern Post
+node	8427282913	Bendern Post
+node	8427282914	Bendern Post
+node	8427289911	Vaduz Post
+node	11882180718	Post
+way	47202000	Logistikzentrum Liechtensteinische Post
+way	1058147818	Post
+way	1058147819	Post
+way	1058147820	Post
+way	1058147821	Post
+way	1409723641	"Vaduz, Post"
+way	1409723644	"Vaduz, Post"
+relation	3959271	Landstrasse-Saege - Wilda Bongert - Triesen Post
+relation	3960894	Maels - Triesen Post
+relation	3968916	Balzers - Ruettena - Triesen Post
+relation	3969537	Triesen Post - Hennawiblisboda - Triesenberg
+relation	3980201	Balzers - Balzers Post
+relation	3989385	Balzers - Forst - Triesen Post
+relation	3992771	Balzers - Wilda Bongert - Lindaplatz - Triesen Post
+relation	3992773	St. Peter - Triesen Post
+relation	3998334	Landstrasse-Saege - Forst - Triesen Post
+relation	3999447	Triesen Post - Alte Rheinbruecke - Vaduz
+relation	7160209	Triesenberg Post
+relation	7164737	Bendern Post
+relation	8118876	Triesen Post
+relation	8121290	Vaduz Post
+relation	8126038	Mauren Post
+relation	8127826	Schellenberg Post
+relation	8128180	Eschen Post
+relation	8130881	"Bus 22: Triesenberg, Post → Balischguad"
+relation	8130943	"Bus 22: Triesenberg, Balischguad → Post"
+relation	9075100	"Bus 40: Vaduz, Post → Triesen, Meierhof → Post → Vaduz, Post"
+relation	9075101	"Bus 40: Vaduz, Post → Triesen, Post → Meierhof → Vaduz, Post"
+relation	12322101	"Bus 32: Ruggell, Kirche → Bendern, Post"
+relation	12322102	"Bus 32: Bendern, Post → Ruggell, Kirche"
+relation	14124663	"Bus N4: Hinterschellenberg → Mauren FL, Post"

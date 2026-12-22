@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6">
+  <node id="1" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.1" lon="7.1">
+    <tag k="name" v="Old Bakery"/>
+    <tag k="shop" v="bakery"/>
+  </node>
+  <node id="1" version="2" visible="true" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben" lat="50.1" lon="7.1">
+    <tag k="name" v="New Bookshop"/>
+    <tag k="shop" v="books"/>
+  </node>
+  <node id="2" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.2" lon="7.2"/>
+  <node id="2" version="2" visible="true" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben" lat="50.7" lon="7.7"/>
+  <node id="3" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.3" lon="7.1"/>
+  <node id="3" version="2" visible="false" timestamp="2022-01-01T00:00:00Z" changeset="3" uid="2" user="Ben"/>
+  <node id="3" version="3" visible="true" timestamp="2023-01-01T00:00:00Z" changeset="4" uid="1" user="Anna" lat="50.35" lon="7.1"/>
+  <node id="4" version="1" visible="true" timestamp="2021-03-01T00:00:00Z" changeset="2" uid="2" user="Ben" lat="50.5" lon="7.5">
+    <tag k="natural" v="tree"/>
+  </node>
+  <node id="11" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.4" lon="7.4"/>
+  <node id="12" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.4" lon="7.6"/>
+  <node id="13" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.6" lon="7.6"/>
+  <node id="14" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="50.6" lon="7.4"/>
+  <node id="100" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="-33.5" lon="-70.6">
+    <tag k="name" v="Sur &amp; &lt;Oeste&gt; &quot;q&quot; \ tab&#9;line&#10;return&#13;end"/>
+    <tag k="odd 'key';" v="a;b"/>
+  </node>
+  <node id="101" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="10.0" lon="179.9"/>
+  <node id="102" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="10.0" lon="-179.9"/>
+  <node id="103" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="10.2" lon="179.95"/>
+  <node id="104" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="10.2" lon="-179.95"/>
+  <node id="105" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="90" lon="0">
+    <tag k="name" v="North Pole"/>
+  </node>
+  <node id="106" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="-90" lon="0">
+    <tag k="name" v="South Pole"/>
+  </node>
+  <node id="107" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="-33.4" lon="-70.5"/>
+  <node id="108" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna" lat="0" lon="0">
+    <tag k="name" v="Zero"/>
+    <tag k="layer" v="-1"/>
+  </node>
+  <way id="1" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="1"/>
+    <nd ref="2"/>
+    <nd ref="3"/>
+    <tag k="highway" v="track"/>
+  </way>
+  <way id="1" version="2" visible="true" timestamp="2021-12-31T00:00:00Z" changeset="3" uid="2" user="Ben">
+    <nd ref="1"/>
+    <nd ref="2"/>
+    <tag k="highway" v="service"/>
+  </way>
+  <way id="2" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="11"/>
+    <nd ref="12"/>
+    <nd ref="13"/>
+    <nd ref="14"/>
+    <nd ref="11"/>
+  </way>
+  <way id="3" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="1"/>
+    <nd ref="11"/>
+    <tag k="highway" v="path"/>
+  </way>
+  <way id="3" version="2" visible="false" timestamp="2021-09-01T00:00:00Z" changeset="3" uid="2" user="Ben"/>
+  <way id="10" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="101"/>
+    <nd ref="102"/>
+    <tag k="name" v="Across 180"/>
+  </way>
+  <way id="11" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="101"/>
+    <nd ref="102"/>
+    <nd ref="104"/>
+    <nd ref="103"/>
+    <nd ref="101"/>
+    <tag k="name" v="Island on 180"/>
+  </way>
+  <way id="12" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="100"/>
+    <nd ref="999"/>
+    <nd ref="107"/>
+    <tag k="name" v="Missing node"/>
+  </way>
+  <way id="13" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <nd ref="100"/>
+    <tag k="name" v="One node"/>
+  </way>
+  <relation id="1" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <member type="way" ref="2" role="outer"/>
+    <member type="node" ref="1" role="label"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+  <relation id="1" version="2" visible="true" timestamp="2021-01-01T00:00:00Z" changeset="2" uid="2" user="Ben">
+    <member type="way" ref="2" role="outer"/>
+    <tag k="landuse" v="meadow"/>
+    <tag k="name" v="Field"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+  <relation id="10" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <member type="relation" ref="11" role=""/>
+    <member type="node" ref="100" role="a;b"/>
+    <member type="way" ref="10" role=""/>
+    <tag k="type" v="cycle"/>
+  </relation>
+  <relation id="11" version="1" visible="true" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna">
+    <member type="relation" ref="10" role="back"/>
+    <member type="way" ref="12" role="x &amp; y"/>
+    <member type="way" ref="998" role="gone"/>
+    <tag k="type" v="cycle"/>
+  </relation>
+</osm>
