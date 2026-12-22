@@ -144,6 +144,8 @@ pub enum Filter {
     Regex { key: String, re: String, ci: bool, neg: bool },
     /// `[~k~v]`
     KeyRegex { key: String, value: String, ci: bool },
+    /// `[!~k]`: no key matches
+    NotKeyRegex(String),
     BBox(BBox),
     Ids(Vec<Id>),
     Around { input: Option<String>, radius: f64, points: Vec<(f64, f64)> },

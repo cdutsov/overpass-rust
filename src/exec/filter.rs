@@ -545,6 +545,7 @@ pub enum TagFilter {
     /// `literals`: see `required_literals`.
     Regex { key: String, re: Ere, neg: bool, prefixes: Option<Vec<Vec<u8>>>, literals: Option<Vec<Vec<u8>>> },
     KeyRegex { key: Ere, value: Ere, value_prefixes: Option<Vec<Vec<u8>>> },
+    NotKeyRegex(Ere),
 }
 
 fn get<'a>(tags: &'a Tags, key: &str) -> Option<&'a str> {
@@ -577,6 +578,7 @@ impl TagFilter {
                 let value_prefixes = anchored_prefixes(value.as_str());
                 TagFilter::KeyRegex { key: compile_regex(key, *ci)?, value, value_prefixes }
             }
+            Filter::NotKeyRegex(key) => TagFilter::NotKeyRegex(compile_regex(key, false)?),
             _ => return Ok(None),
         }))
     }
@@ -592,6 +594,7 @@ impl TagFilter {
                 m != *neg
             }
             TagFilter::KeyRegex { key, value, .. } => tags.iter().any(|(k, v)| key.is_match(k) && value.is_match(v)),
+            TagFilter::NotKeyRegex(key) => !tags.iter().any(|(k, _)| key.is_match(k)),
         }
     }
 

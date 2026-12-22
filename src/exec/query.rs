@@ -1651,6 +1651,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 TagFilter::Ne(k, vs) => TagFilter::Eq(k.clone(), vs.clone()),
                 TagFilter::NotKey(k) => TagFilter::HasKey(k.clone()),
                 TagFilter::Regex { key, re, neg: true, prefixes, literals } => TagFilter::Regex { key: key.clone(), re: re.clone(), neg: false, prefixes: prefixes.clone(), literals: literals.clone() },
+                TagFilter::NotKeyRegex(key) => TagFilter::KeyRegex { key: key.clone(), value: super::filter::compile_regex(".*", false)?, value_prefixes: None },
                 _ => continue,
             };
             if self.f.tag_exists(kind, &probe)? {
@@ -1744,6 +1745,7 @@ fn count_reads(stmts: &[Stmt], reads: &mut std::collections::HashMap<String, usi
                         | Filter::Ne(..)
                         | Filter::Regex { .. }
                         | Filter::KeyRegex { .. }
+                        | Filter::NotKeyRegex(_)
                         | Filter::BBox(_)
                         | Filter::Ids(_)
                         | Filter::Poly(_)
@@ -1833,7 +1835,7 @@ fn fused(a: &Stmt, b: &Stmt) -> Option<Stmt> {
     if a.into == "_" || ta.area || ta.derived || tb.area || tb.derived || is_standalone(ta, fa) {
         return None;
     }
-    let is_tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. });
+    let is_tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. } | Filter::NotKeyRegex(_));
     let strong = |f: &Filter| {
         matches!(f, Filter::HasKey(_) | Filter::Eq(..) | Filter::KeyRegex { .. } | Filter::Regex { neg: false, .. })
             || matches!(f, Filter::BBox(_) | Filter::Ids(_) | Filter::Around { .. } | Filter::Poly(_) | Filter::Area { .. } | Filter::Recurse { .. } | Filter::RecurseOp(_) | Filter::Input(_))
@@ -3453,13 +3455,14 @@ mod tests {
                 let v = (0..1 + next(4)).map(|_| format!("\"{}\"", ql(vals[next(vals.len() as u64) as usize]))).collect::<Vec<_>>().join("|");
                 let re = ql(res[next(res.len() as u64) as usize]);
                 let ci = if next(2) == 0 { ",i" } else { "" };
-                f += &match next(9) {
+                f += &match next(10) {
                     0 => { positive = true; format!("[\"{k}\"]") }
                     1 => format!("[!\"{k}\"]"),
                     2 => { positive = true; format!("[\"{k}\"={v}]") }
                     3 => format!("[\"{k}\"!={v}]"),
                     4 | 5 => { positive = true; format!("[\"{k}\"~\"{re}\"{ci}]") }
                     6 => format!("[\"{k}\"!~\"{re}\"{ci}]"),
+                    7 => format!("[!~\"{}\"]", ql(kres[next(kres.len() as u64) as usize])),
                     _ => { positive = true; format!("[~\"{}\"~\"{re}\"{ci}]", ql(kres[next(kres.len() as u64) as usize])) }
                 };
             }
@@ -4619,6 +4622,44 @@ mod tests {
             String::from_utf8(r.map(|p| p.w).unwrap_or_default()).unwrap().contains("Filters too weak")
         };
         assert!(weak("x") && weak("x|y") && !weak("primary") && !weak("x|primary"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `[!~"^(a|b)$"]` gives the elements of `[!a][!b]`, wherever the
+    /// candidates come from.
+    #[test]
+    fn no_key_matches_answers_as_absent_keys() {
+        let (db, dir) = tagged_grid_with("no-key", "", &(relation(50, &[("node", 1)], &[("route", "bus"), ("name:en", "Line 1")]) + &relation(51, &[("node", 2)], &[("name", "Line 2")])));
+        let small = "(48.849,2.349,48.851,2.351)";
+        // the statement, regex, keys, elements (0: only that the forms agree)
+        for (q, re, keys, n) in [
+            ("node[\"name\"]{};", "^place$", &["place"][..], 370),
+            ("node[\"name\"]{};", "lac", &["place"], 370),
+            ("node[\"place\"]{};", "^(note|highway)$", &["note", "highway"], 30),
+            ("node[\"place\"]{};", "^na", &["name"], 0),
+            ("node[\"name\"=\"Gamma7\"]{};", "^place$", &["place"], 0),
+            ("node.named{};", "^pl", &["place"], 370),
+            ("way[\"highway\"]{};", "^name", &["name"], 0),
+            ("rel{};", "^name$", &["name"], 1),
+            ("rel{};", ":en$", &["name:en"], 1),
+            ("node{}(48.849,2.349,48.851,2.351);", "^(name|place)$", &["name", "place"], 0),
+            ("nwr{}(around:150,48.85,2.35);", "^name", &["name"], 0),
+        ] {
+            let run = |f: &str| output(&db, &format!("[out:csv(::type,::id;false)];node[\"name\"]->.named;{}out ids;", q.replace("{}", f)));
+            let absent = run(&keys.iter().map(|k| format!("[!\"{k}\"]")).collect::<String>());
+            assert!(n == 0 || absent.lines().count() == n, "{q} {re}: {absent}");
+            assert_eq!(run(&format!("[!~\"{re}\"]")), absent, "{q} {re}");
+        }
+        // the elements with a matching key are the others
+        let count = |f: &str| output(&db, &format!("[out:csv(::id;false)];node{f}{small};out ids;")).lines().count();
+        assert!(count("[!~\"^na\"]") > 0 && count("[~\"^na\"~\".\"]") > 0);
+        assert_eq!(count("[!~\"^na\"]") + count("[~\"^na\"~\".\"]"), count(""));
+        // alone: refused as [!k] is while no element has such a key
+        let weak = |f: &str| {
+            let r = crate::exec::run(&db, &format!("way{f};out ids;"), Vec::new(), &crate::exec::RunOptions::default());
+            String::from_utf8(r.map(|p| p.w).unwrap_or_default()).unwrap().contains("Filters too weak")
+        };
+        assert!(weak("[!absent]") && weak("[!~\"^absent\"]") && !weak("[!highway]") && !weak("[!~\"^high\"]"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
