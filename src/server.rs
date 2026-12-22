@@ -162,8 +162,7 @@ struct ChannelWriter {
     buf: Vec<u8>,
     cancel: Arc<AtomicBool>,
     deadline: Instant,
-    /// For a format without a place for errors: sends the head of the answer
-    /// with its content type once there is output, so that a query that fails
+    /// PBF: the head waits for the first output, so that a query that fails
     /// before gets an error page.
     ready: Option<(tokio::sync::oneshot::Sender<Ready>, &'static str)>,
 }
@@ -210,8 +209,7 @@ impl ChannelWriter {
         Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))
     }
 
-    /// The query failed and its output cannot say so: an error page when the
-    /// client has nothing yet, else a transfer that breaks off.
+    /// An error page if nothing was sent yet, else a transfer that breaks off.
     fn fail(&mut self, status: StatusCode, why: &str) {
         self.buf.clear();
         match self.ready.take() {
@@ -369,7 +367,7 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         let result = run_script(&snap, script, w, &opts, jsonp.is_some());
         let mut w = match result {
             Ok(p) => p.w,
-            // 400, not 504: clients repeat a query after a 504, and this one would fail again
+            // not 504: clients repeat the query after a 504
             Err((Some(mut p), e)) if pbf => return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string()),
             Err((Some(p), _)) => p.w,
             Err((None, RunError::Io(_))) | Err((None, _)) => return,
@@ -397,7 +395,7 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
 
 /// What the query thread reports before it streams output.
 enum Ready {
-    /// The query runs, and for PBF it has output; this is its content type.
+    /// The query runs; its output has this content type.
     Ok(&'static str),
     /// The query failed before its first output (PBF).
     Failed(StatusCode, String),

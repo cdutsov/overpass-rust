@@ -23,7 +23,7 @@ fn big_db(name: &str) -> (Arc<Db>, PathBuf) {
     for i in 1..=60_000u64 {
         s += &format!(
             "<node id=\"{i}\" version=\"1\" timestamp=\"2026-11-01T00:00:00Z\" changeset=\"{}\" uid=\"7\" user=\"u\" lat=\"{:.5}\" lon=\"{:.5}\"><tag k=\"note\" v=\"{pad}\"/></node>\n",
-            // numbers without a pattern, so that a PBF answer has some size
+            // does not compress well
             i.pow(3) % 169_999_999,
             47.0 + (i % 300) as f64 * 0.0001,
             8.0 + (i / 300) as f64 * 0.0001
@@ -237,7 +237,7 @@ fn post_with_a_query_string_runs_its_body() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The head and the body of an HTTP/1.1 answer; no body when it breaks off.
+/// The body is `None` when the transfer breaks off.
 fn ask(addr: SocketAddr, method: &str, query: &str) -> (String, Option<Vec<u8>>) {
     let body = format!("data={}", form_encode(query));
     let mut c = TcpStream::connect(addr).unwrap();
@@ -269,7 +269,6 @@ fn ask(addr: SocketAddr, method: &str, query: &str) -> (String, Option<Vec<u8>>)
     (head, None)
 }
 
-/// Computes for minutes.
 const SLOW: &str = "node(46,7,48,9);foreach{node(around:5000);}";
 
 #[test]
@@ -305,8 +304,6 @@ fn pbf_answer_has_the_elements_of_the_xml_answer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// PBF does not have a place for a remark: a query that fails gets an error page, or
-/// a transfer that breaks off when the client already has a part of the file.
 #[test]
 fn failed_query_does_not_give_a_complete_pbf_file() {
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -314,7 +311,6 @@ fn failed_query_does_not_give_a_complete_pbf_file() {
     let addr = start(db, ServerConfig { max_concurrent: 2, ..Default::default() });
     for (query, why) in [
         (format!("[out:pbf][timeout:1];{SLOW}out;"), "Query timed out in"),
-        // the output of the first statement waits for more
         (format!("[out:pbf][timeout:1];node(1);out;{SLOW}out;"), "Query timed out in"),
         ("[out:pbf][maxsize:100000];node(46,7,48,9);out;".into(), "Query ran out of memory in"),
     ] {
@@ -327,14 +323,12 @@ fn failed_query_does_not_give_a_complete_pbf_file() {
     let (head, body) = ask(addr, "POST", &format!("[out:pbf][timeout:3];node(46,7,48,9);{outs}{SLOW}out;"));
     assert!(head.starts_with("http/1.1 200") && head.contains("content-type: application/octet-stream\r\n"), "{head}");
     assert!(body.is_none(), "a cut file ends like a complete one");
-    // the same without the slow part
     let (_, body) = ask(addr, "POST", &format!("[out:pbf][timeout:30];node(46,7,48,9);{outs}"));
     assert!(body.is_some_and(|b| b.len() > 1 << 20));
     assert_eq!(free_slots(addr), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An element that is too large for a block, met in the last one.
 #[test]
 fn pbf_file_without_its_last_block_is_not_complete() {
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -362,7 +356,6 @@ fn client_that_goes_away_stops_its_pbf_query() {
     let (db, dir) = big_db("pbfgone");
     let addr = start(db, ServerConfig { max_concurrent: 2, ..Default::default() });
     let outs = "out meta;".repeat(10);
-    // before the first output, when the head of the answer is not sent either, and after it
     for (query, sent) in [(format!("[out:pbf][timeout:120];{SLOW}out;"), false), (format!("[out:pbf][timeout:120];node(46,7,48,9);{outs}{SLOW}out;"), true)] {
         let mut c = post(addr, &query);
         std::thread::sleep(Duration::from_millis(2500));

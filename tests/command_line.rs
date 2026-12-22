@@ -13,13 +13,10 @@ fn failed_pbf_query_has_an_exit_status() {
     assert!(run(&["import", f.to_str().unwrap()]).status.success());
     for (query, status, message) in [
         ("[out:pbf];node(1);out;", 0, ""),
-        // refused before it runs
         ("[out:pbf];node(1);out ids;", 1, "does not support \"out ids\""),
         ("[ out : \"pbf\" ];node(1;out;", 1, "parse error"),
         ("<osm-script output=\"pbf\"><id-query type=\"node\" ref=\"1\"/><print mode=\"ids_only\"/></osm-script>", 1, "does not support \"out ids\""),
-        // a message for which XML has a remark
         ("[out:pbf];node(1);out;way[!nosuchkey];out;", 2, "Filters too weak"),
-        // the other formats as in Overpass API
         ("node(1;out;", 0, "parse error"),
         ("node(1);out;way[!nosuchkey];out;", 0, "Filters too weak"),
     ] {

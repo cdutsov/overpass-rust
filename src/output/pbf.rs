@@ -1,10 +1,5 @@
-//! `[out:pbf]`: OSM PBF files (docs/spec/output.md §14).
-//!
-//! A file is a row of blobs: the header, then blocks of elements in the order
-//! they are printed. Each block has its own string table and is compressed
-//! with zlib. The messages are few and flat, so they are written here without
-//! a protobuf library; the field numbers are those of `fileformat.proto` and
-//! `osmformat.proto`. The reader is `update/pbf.rs`.
+//! `[out:pbf]`: OSM PBF files (docs/spec/output.md §14). The field numbers are
+//! those of `fileformat.proto` and `osmformat.proto`.
 
 use super::flags::{META, TAGS};
 use super::{Bounds, COPYRIGHT, GENERATOR, GeomOut, Item, MetaOut};
@@ -17,27 +12,19 @@ use std::io::{self, Write};
 
 /// Web servers compress `application/x-protobuf` a second time.
 pub const CONTENT_TYPE: &str = "application/octet-stream";
-/// Most elements of a block, as other programs write them: some readers do
-/// not take more.
+/// Elements per block: some readers do not take more.
 pub const BLOCK: usize = 8000;
-/// Most bytes of a block before compression, for more than one element.
-/// The format recommends less than 16 MiB. With 8 MiB, the blocks that the
-/// thread pool holds at a time stay under 64 MiB.
+/// Bytes per block before compression. The format recommends less than 16 MiB.
 const BLOCK_BYTES: usize = 8 << 20;
-/// Readers refuse a block of this size and more, compressed or not.
+/// Readers refuse blocks of this size.
 const BLOB_MAX: usize = 32 << 20;
-/// Blocks encoded before the next check of the limits; their compressed
-/// bytes are held until then.
+/// Blocks held in memory at a time.
 const SECTION: usize = 16;
-/// On planet answers, level 6 gives up to 1% less output and takes 1.2 to 1.6
-/// times as long; level 1 takes a third of the time and gives 1 to 8% more.
+/// Level 6 takes 1.2 to 1.6 times as long for 1% less output.
 const LEVEL: u32 = 3;
-
-// ------------------------------------------------------- what a file can hold
 
 const TYPES: &str = "a PBF file holds nodes, ways and relations only";
 
-/// Why a PBF file cannot hold the output of `out` with these options.
 fn unfit(o: &OutOpts) -> Option<(&'static str, &'static str)> {
     if o.count {
         return Some(("out count", TYPES));
@@ -63,8 +50,7 @@ fn message((what, why): (&str, &str)) -> String {
     format!("The selected output format does not support \"{what}\": {why}.")
 }
 
-/// The first statement whose output does not fit into a PBF file: its line
-/// and the message for the user.
+/// The error is the line and the message of the first statement that does not fit.
 pub fn check(stmts: &[Stmt]) -> Result<(), (usize, String)> {
     for s in stmts {
         match &s.kind {
@@ -91,13 +77,9 @@ pub fn check(stmts: &[Stmt]) -> Result<(), (usize, String)> {
     Ok(())
 }
 
-/// The error of an `out` that comes to an area or a derived element (of
-/// `timeline`), which only the run of the query shows.
 pub fn no_place_for(what: &str) -> String {
     message((what, TYPES))
 }
-
-// ------------------------------------------------------------------ protobuf
 
 fn varint(b: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
@@ -107,26 +89,22 @@ fn varint(b: &mut Vec<u8>, mut v: u64) {
     b.push(v as u8);
 }
 
-/// Signed numbers with small amounts as small unsigned ones (`sint64`).
 fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
 
-/// A field with a number.
 fn number(b: &mut Vec<u8>, field: u32, v: u64) {
     varint(b, (field as u64) << 3);
     varint(b, v);
 }
 
-/// A field with bytes: a string, a message or a packed array.
 fn data(b: &mut Vec<u8>, field: u32, v: &[u8]) {
     varint(b, (field as u64) << 3 | 2);
     varint(b, v.len() as u64);
     b.extend_from_slice(v);
 }
 
-/// Appends a blob of the file: the length of its header, the header and `raw`
-/// (the parts of one message) compressed.
+/// `raw` holds the parts of one message.
 fn blob(out: &mut Vec<u8>, kind: &str, raw: &[&[u8]]) -> io::Result<()> {
     let size: usize = raw.iter().map(|p| p.len()).sum();
     let mut z = ZlibEncoder::new(Vec::with_capacity(size / 2 + 64), Compression::new(LEVEL));
@@ -151,10 +129,7 @@ fn blob(out: &mut Vec<u8>, kind: &str, raw: &[&[u8]]) -> io::Result<()> {
     Ok(())
 }
 
-// -------------------------------------------------------------------- blocks
-
-/// The string table of a block. String 0 is the empty one: in the tags of
-/// dense nodes, a 0 ends a node.
+/// String 0 is the empty one: in the tags of dense nodes, a 0 ends a node.
 struct Strings {
     table: Vec<u8>,
     known: FxHashMap<Box<str>, u32>,
@@ -183,7 +158,6 @@ impl Strings {
     }
 }
 
-/// An array of differences (`DELTA coded` in the format).
 #[derive(Default)]
 struct Deltas {
     b: Vec<u8>,
@@ -197,7 +171,6 @@ impl Deltas {
     }
 }
 
-/// A group of nodes, stored by columns.
 #[derive(Default)]
 struct Dense {
     id: Deltas,
@@ -215,7 +188,7 @@ struct Dense {
 impl Dense {
     fn add(&mut self, n: &Node, fl: u32, meta: Option<&MetaOut>, strings: &mut Strings) {
         self.id.push(n.id as i64);
-        // units of 1e-7 degrees: 100 nanodegrees, the default granularity
+        // 1e-7 degrees, the default granularity
         self.lat.push(n.pos.y as i64 - 910_000_000);
         self.lon.push(n.pos.ilon() as i64);
         if fl & TAGS != 0 {
@@ -235,7 +208,6 @@ impl Dense {
         }
     }
 
-    /// The `DenseNodes` message.
     fn message(&self, meta: bool) -> Vec<u8> {
         let mut b = Vec::new();
         data(&mut b, 1, &self.id.b);
@@ -255,8 +227,7 @@ impl Dense {
     }
 }
 
-/// What the elements of a group have in common. The nodes with meta data and
-/// those without are apart: a column has a value for every node.
+/// Nodes with and without meta data are apart: a column has a value for every node.
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
     Nodes { meta: bool },
@@ -264,25 +235,21 @@ enum Group {
     Relations,
 }
 
-/// A block that takes elements.
 #[derive(Default)]
 struct Block {
     strings: Strings,
-    /// The groups that are complete, as fields of the block.
     groups: Vec<u8>,
     open: Option<Group>,
     nodes: Dense,
-    /// The ways or relations of the open group.
     elems: Vec<u8>,
     len: usize,
-    /// Buffers for an element and for one of its arrays.
     elem: Vec<u8>,
     array: Vec<u8>,
 }
 
 /// Upper bound of what an element adds to its block.
 fn most_bytes(item: &Item, meta: Option<&MetaOut>) -> usize {
-    // numbers and the headers of fields take at most 10 bytes, those of 32 bits 5
+    // a number takes at most 10 bytes, one of 32 bits 5
     let tags = |t: &Tags| t.byte_len() + 22 * t.len();
     200 + meta.map_or(0, |m| m.user.map_or(0, str::len))
         + match item {
@@ -334,13 +301,11 @@ impl Block {
                 self.end_array(10);
                 data(&mut self.elems, 4, &self.elem);
             }
-            // `Engine::print` stops the query before
             Item::Derived { .. } => return Err(io::Error::other(no_place_for("derived elements"))),
         }
         Ok(())
     }
 
-    /// Id, tags and meta data of a way or a relation: the same fields.
     fn begin(&mut self, id: u64, tags: &Tags, fl: u32, meta: Option<&MetaOut>) {
         self.elem.clear();
         number(&mut self.elem, 1, id);
@@ -368,7 +333,6 @@ impl Block {
         }
     }
 
-    /// Adds the filled buffer to the element; an empty array is left out.
     fn end_array(&mut self, field: u32) {
         if !self.array.is_empty() {
             data(&mut self.elem, field, &self.array);
@@ -398,7 +362,6 @@ impl Block {
         }
     }
 
-    /// Appends the block to the file.
     fn finish(mut self, out: &mut Vec<u8>) -> io::Result<()> {
         self.close_group();
         let mut head = Vec::new();
@@ -408,34 +371,25 @@ impl Block {
     }
 }
 
-// ---------------------------------------------------------------------- file
-
-/// The PBF file of one query.
 #[derive(Default)]
 pub struct File {
-    /// For the header: the time of the data and the `[bbox:]` of the query.
     pub time: Option<i64>,
     pub bbox: Option<Bounds>,
     pub limits: Limits,
-    /// Why the answer cannot be complete. A PBF file does not have a place
-    /// for a remark, so the query ends with this error and the file with it.
+    /// A PBF file does not have a place for a remark: the query ends with this error.
     pub failed: Option<String>,
     begun: bool,
-    /// The block that single elements and small sets share, and the upper
-    /// bound of its bytes.
     block: Block,
     bytes: usize,
 }
 
 impl File {
-    /// The header, before the first block.
     fn begin(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         if std::mem::replace(&mut self.begun, true) {
             return Ok(());
         }
         let mut b = Vec::new();
-        // Left out for a box across the 180th meridian: readers take west and
-        // east for the lower and the upper bound.
+        // not across the 180th meridian: readers take west for the lower bound
         if let Some((s, w, n, e)) = self.bbox.filter(|b| b.1 <= b.3) {
             let mut m = Vec::new();
             for (field, v) in [(1, w), (2, e), (3, n), (4, s)] {
@@ -461,7 +415,6 @@ impl File {
         std::mem::take(&mut self.block).finish(out)
     }
 
-    /// Adds one element; what it completes of the file goes to `out`.
     pub fn add(&mut self, item: &Item, fl: u32, meta: Option<&MetaOut>, out: &mut Vec<u8>) -> io::Result<()> {
         self.begin(out)?;
         let bytes = most_bytes(item, meta);
@@ -472,9 +425,8 @@ impl File {
         self.block.add(item, fl, meta)
     }
 
-    /// Adds the elements of a large print window: the whole blocks are
-    /// encoded in parallel and handed to `sink` in their order. Returns the
-    /// number of elements taken; the rest fits into one block (`add`).
+    /// Encodes whole blocks in parallel. Returns the number of elements taken;
+    /// the rest fits into one block.
     pub fn add_blocks(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32, mut sink: impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<usize> {
         let mut out = Vec::new();
         self.begin(&mut out)?;
@@ -511,7 +463,6 @@ impl File {
         Ok(start)
     }
 
-    /// The rest of the file; a query without results has the header only.
     pub fn end(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         self.begin(out)?;
         self.end_block(out)
@@ -533,7 +484,6 @@ mod tests {
     const BODY: u32 = ID | COORDS | NDS | MEMBERS | TAGS;
     const ALL: u32 = BODY | VERSION | META;
 
-    /// An element with its meta data, as it is printed.
     type One = (Elem, Option<(Meta, Option<&'static str>)>);
 
     fn node(id: Id, lat: f64, lon: f64, tags: &[(&str, &str)]) -> Elem {
@@ -562,8 +512,7 @@ mod tests {
         }
     }
 
-    /// The file of these elements; `batch` hands them over as print windows
-    /// of that size, 0 one by one.
+    /// `batch`: elements per print window, 0 for one by one.
     fn write(elems: &[One], fl: u32, batch: usize) -> io::Result<Vec<u8>> {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
@@ -588,7 +537,6 @@ mod tests {
         f
     }
 
-    /// The elements of a file, as the import reads them.
     fn read_back(bytes: &[u8]) -> Vec<Change> {
         let f = temp(bytes);
         let mut out = Vec::new();
@@ -631,7 +579,6 @@ mod tests {
             BlobDecode::OsmData(d) => Some(d.elements().count()),
             _ => None,
         });
-        // the frames of the file by hand: head length, head, blob
         while at < bytes.len() {
             let field = |b: &[u8], want: u64| {
                 let (mut i, mut found) = (0, 0);
@@ -683,11 +630,9 @@ mod tests {
             (node(7, 0.0, 179.9999999, &[(&long, &long)]), meta(5)),
             (node(8, -1e-7, -1e-7, &[]), meta(6)),
             (node(i64::MAX as u64, 89.9999999, -179.9999999, &[]), meta(7)),
-            // the same node again, and one without meta data between two with it
             (node(1, 47.3769, 8.5417, &[]), meta(8)),
             (node(2, 1.0, 2.0, &[("a", "b")]), None),
             (node(3, 1.0, 2.0, &[("a", "b")]), meta(9)),
-            // a deleted or unknown user
             (node(4, 1.0, 2.0, &[]), Some((Meta { version: 3, timestamp: 1_200_000_000, changeset: 0, uid: 0 }, None))),
             (way(1, vec![5, 6, 5, 1, i64::MAX as u64, 1], &[("highway", "path"), ("name", "a=b,c")]), meta(10)),
             (way(2, vec![], &[]), None),
@@ -700,7 +645,6 @@ mod tests {
         for batch in [0, 1, 4, 100] {
             assert_same(&write(&elems, ALL, batch).unwrap(), &elems);
         }
-        // `out body` and `out skel` leave out what they leave out in XML
         let without = |tags: bool| -> Vec<One> {
             elems
                 .iter()
@@ -735,7 +679,6 @@ mod tests {
             (16_000, 64_000, vec![8000, 8000]),
             (16_001, 64_000, vec![8000, 8000, 1]),
             (41_000, 64_000, vec![8000, 8000, 8000, 8000, 8000, 1000]),
-            // what is left of a window goes on in the next, if that is small
             (41_000, 20_500, vec![8000, 8000, 4500, 8000, 8000, 4500]),
             (41_000, 9_000, vec![8000, 8000, 8000, 8000, 8000, 1000]),
             (17_000, 0, vec![8000, 8000, 1000]),
@@ -746,12 +689,9 @@ mod tests {
         }
     }
 
-    /// Blocks also end by their size: many readers stop at 32 MiB, and the
-    /// format recommends less than 16.
     #[test]
     fn blocks_end_by_size() {
         let ways: Vec<One> = (1..=18_000).map(|i| (way(i, (0..if i % 1000 == 0 { 2_000 } else { 300 }).map(|k| (i * 7_919_777 + k * 104_729_131) % 12_000_000_000).collect(), &[]), None)).collect();
-        // roles that do not repeat, and members far apart
         let roles: Vec<One> = (1..=12).map(|i| (relation(i, (0..3000).map(|k| (ElemType::Way, (k * 7_919_777_777) % 12_000_000_000, format!("{i}/{k}/{}", "r".repeat(1000)))).collect(), &[]), None)).collect();
         for (elems, batch) in [(&ways, 64_000), (&ways, 1_000), (&roles, 64_000), (&roles, 1)] {
             let b = write(elems, BODY, batch).unwrap();
@@ -760,13 +700,11 @@ mod tests {
             assert!(sizes.iter().all(|&(n, raw)| n <= BLOCK && raw <= BLOCK_BYTES), "{sizes:?}");
             assert_same(&b, elems);
         }
-        // an element larger than that is alone in its block
         let huge = |members: u64| -> One { (relation(77, (0..members).map(|k| (ElemType::Node, k, format!("{k}{}", "x".repeat(1000)))).collect(), &[]), None) };
         let elems = [ways[0].clone(), huge(15_000), ways[1].clone()];
         let b = write(&elems, BODY, 3).unwrap();
         assert_eq!(blocks(&b).iter().map(|b| b.0).collect::<Vec<_>>(), [1, 1, 1]);
         assert_same(&b, &elems);
-        // and one that no reader takes is an error
         let err = write(&[huge(34_000)], BODY, 1).unwrap_err().to_string();
         assert!(err.contains("more than a block of a PBF file can hold"), "{err}");
     }
@@ -795,7 +733,6 @@ mod tests {
         for (got, want) in [(b.bottom, -47.13), (b.left, -9.51), (b.top, 47.1500001), (b.right, 180.0)] {
             assert!((got - want).abs() < 1e-9, "{got} {want}");
         }
-        // across the 180th meridian; a database without a date
         let h = header("mock-up-init", Some((-20.0, 170.0, -10.0, -170.0)));
         assert!(h.bbox().is_none() && h.osmosis_replication_timestamp().is_none());
     }

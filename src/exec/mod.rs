@@ -624,12 +624,11 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
         }
         err = Some(text);
     }
-    // as an error before the end: a remark that the answer cannot hold
     if let Some(m) = eng.p.failure() {
         err = Some(m.to_string());
     }
     if let Err(e) = eng.p.footer() {
-        // The last block of a PBF file is made here: whoever sends the file must learn that it is cut.
+        // the footer writes the last block of a PBF file
         if *eng.p.format() == OutFormat::Pbf {
             return Err((Some(eng.p), RunError::Runtime(format!("runtime error: Query failed with the exception: {e}"))));
         }
