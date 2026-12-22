@@ -6,6 +6,15 @@ reproduces.
 
 ## Unreleased
 
+### Faster
+
+- Bulk import is about 20 times faster (Germany extract with `--memory
+  1024` on a 96-thread server: 14:22 to about 45 s), with less memory and
+  disk at its peak (4.5 to about 3 GB, 18.5 to 12.9 GB). Sorting, merging
+  and chunk packing run in parallel, and temporary runs are
+  zstd-compressed. `make-areas` runs on all threads (Germany: 30 s to 4 s).
+  Chunks decode faster, which also speeds up queries.
+
 ### Fixes
 
 - Ways lying on the edge of a bounding box are included by bbox queries and

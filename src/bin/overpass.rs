@@ -3,6 +3,50 @@ use anyhow::Result;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// Functions of mimalloc (linked through the mimalloc crate) for the bulk
+// import (`overpass::bulk::Allocator`).
+unsafe extern "C" {
+    fn mi_collect(force: bool);
+    fn mi_option_get(option: i32) -> std::ffi::c_long;
+    fn mi_option_set(option: i32, value: std::ffi::c_long);
+}
+
+/// `mi_option_purge_delay` (mimalloc 3, libmimalloc-sys 0.1.49; the same id
+/// in mimalloc 2): ms before freed memory is given back to the system, 1000
+/// by default. Check the id whenever mimalloc is updated.
+const PURGE_DELAY: i32 = 15;
+/// The purge delay while freed memory is to go back soon. (For the whole
+/// import, 100 ms made Germany 2-3 s slower for no lower peak, and 0 ms
+/// 16 s slower for a peak 15 % lower.)
+const QUICK_PURGE_MS: std::ffi::c_long = 100;
+
+/// The purge delay of the import, restored after a quick release.
+static PURGE_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1000);
+
+fn mi_release() {
+    // SAFETY: mi_collect takes no pointers; it frees the empty pages of
+    // this thread and gives memory without live blocks back to the system.
+    unsafe { mi_collect(true) }
+}
+
+fn mi_quick(on: bool) {
+    let ms = if on { QUICK_PURGE_MS } else { PURGE_MS.load(std::sync::atomic::Ordering::Relaxed) as std::ffi::c_long };
+    // SAFETY: no pointers; the option id is in range (mimalloc checks it and
+    // ignores one that is not). mimalloc stores the value with a plain,
+    // aligned `long` write that other threads may read meanwhile: they see
+    // the old or the new delay, either of which is valid.
+    unsafe { mi_option_set(PURGE_DELAY, ms) }
+}
+
+/// Hand the import the allocator hooks.
+fn import_allocator() {
+    // SAFETY: no pointers; reads the option (from the environment the first
+    // time), before the import starts its threads.
+    let ms = unsafe { mi_option_get(PURGE_DELAY) };
+    PURGE_MS.store(ms as i64, std::sync::atomic::Ordering::Relaxed);
+    overpass::bulk::set_allocator(overpass::bulk::Allocator { release: mi_release, quick: mi_quick });
+}
+
 use clap::{Parser, Subcommand};
 use overpass::import::{ImportOptions, ImportReport, import_file_with, set_base_timestamp};
 use overpass::exec::{RunError, RunOptions};
@@ -157,6 +201,7 @@ fn main() -> Result<()> {
     }
     match cli.cmd {
         Cmd::Import { files, timestamp, meta, memory, tmp, attic, history, since } => {
+            import_allocator();
             let since = match since.as_deref().filter(|s| !s.is_empty()) {
                 Some(s) => Some(overpass::model::parse_timestamp(s).ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?),
                 None => None,

@@ -98,6 +98,14 @@ fn bad_varint() -> anyhow::Error {
     anyhow::anyhow!("bad varint")
 }
 
+/// The sum of the eight bytes of `w`: four 16-bit lanes of two bytes each
+/// (at most 510), whose sum lands in the top lane without a carry.
+#[inline(always)]
+fn byte_sum(w: u64) -> u64 {
+    const BYTES: u64 = 0x00ff_00ff_00ff_00ff;
+    ((w & BYTES) + ((w >> 8) & BYTES)).wrapping_mul(0x0001_0001_0001_0001) >> 48
+}
+
 /// Stored strings as `&str` (invalid UTF-8, which the writer never
 /// produces, reads as U+FFFD).
 #[inline]
@@ -141,6 +149,33 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn zigzag(&mut self) -> Result<i64> {
         let v = self.varint()?;
+        Ok(((v >> 1) as i64) ^ -((v & 1) as i64))
+    }
+    /// `varint` without a branch per byte where eight bytes are left: the
+    /// end of the varint is found in a word, and its 7-bit groups are
+    /// packed together in three steps. Varints of mixed lengths (the node
+    /// deltas of ways, relation members) mispredict the loop; the ids of a
+    /// chunk head, mostly one byte, do not (the loop is faster there).
+    #[inline(always)]
+    pub fn fast_varint(&mut self) -> Result<u64> {
+        let Some(b) = self.buf.get(self.pos..self.pos + 8) else { return self.varint() };
+        let w = u64::from_le_bytes(b.try_into().unwrap());
+        let ends = !w & 0x8080_8080_8080_8080;
+        if ends == 0 {
+            // longer than eight bytes
+            return self.varint();
+        }
+        // the bytes up to the first end, without their high bits
+        let mut x = w & (ends ^ (ends - 1)) & 0x7f7f_7f7f_7f7f_7f7f;
+        x = ((x & 0x7f00_7f00_7f00_7f00) >> 1) | (x & 0x007f_007f_007f_007f);
+        x = ((x & 0x3fff_0000_3fff_0000) >> 2) | (x & 0x0000_3fff_0000_3fff);
+        x = ((x & 0x0fff_ffff_0000_0000) >> 4) | (x & 0x0000_0000_0fff_ffff);
+        self.pos += (ends.trailing_zeros() as usize + 1) / 8;
+        Ok(x)
+    }
+    #[inline(always)]
+    pub fn fast_zigzag(&mut self) -> Result<i64> {
+        let v = self.fast_varint()?;
         Ok(((v >> 1) as i64) ^ -((v & 1) as i64))
     }
     #[inline]
@@ -200,6 +235,54 @@ impl<'a> Reader<'a> {
         }
         self.pos = pos;
         Ok(())
+    }
+    /// The next eight bytes when they are eight one-byte varints.
+    #[inline(always)]
+    fn eight_small(&self) -> Option<u64> {
+        let b = self.buf.get(self.pos..self.pos + 8)?;
+        let w = u64::from_le_bytes(b.try_into().unwrap());
+        (w & 0x8080_8080_8080_8080 == 0).then_some(w)
+    }
+    /// The sum of the next `n` varints. Eight one-byte varints (the tag
+    /// counts of untagged nodes) are added at a time.
+    #[inline]
+    pub fn sum_varints(&mut self, mut n: usize) -> Result<u64> {
+        let mut sum = 0u64;
+        while n > 0 {
+            if n >= 8 {
+                if let Some(w) = self.eight_small() {
+                    sum = sum.wrapping_add(byte_sum(w));
+                    self.pos += 8;
+                    n -= 8;
+                    continue;
+                }
+            }
+            sum = sum.wrapping_add(self.varint()?);
+            n -= 1;
+        }
+        Ok(sum)
+    }
+    /// The sum of the next `n` zigzag varints (the node deltas of the ways
+    /// before a picked one), eight one-byte ones at a time: a byte `b`
+    /// stands for `b >> 1`, negated and less one when `b` is odd, so eight
+    /// of them sum to the sum of their halves less the sum of the odd bytes.
+    #[inline]
+    pub fn sum_zigzags(&mut self, mut n: usize) -> Result<i64> {
+        let mut sum = 0i64;
+        while n > 0 {
+            if n >= 8 {
+                if let Some(w) = self.eight_small() {
+                    let odd = (w & 0x0101_0101_0101_0101) * 0xff;
+                    sum = sum.wrapping_add(byte_sum((w >> 1) & 0x7f7f_7f7f_7f7f_7f7f) as i64 - byte_sum(w & odd) as i64);
+                    self.pos += 8;
+                    n -= 8;
+                    continue;
+                }
+            }
+            sum = sum.wrapping_add(self.fast_zigzag()?);
+            n -= 1;
+        }
+        Ok(sum)
     }
     /// Element count with a sanity bound: every element takes at least one
     /// byte, so a corrupt count cannot cause a huge allocation.
@@ -403,6 +486,52 @@ fn read_head(r: &mut Reader) -> Result<Vec<(Cell, Id)>> {
     Ok(out)
 }
 
+/// The head of a chunk of `n` elements in `nruns` runs (both read
+/// already), tested against `pick` as it is read, without a list of it:
+/// `f(place, cell, id)` gets the picked elements in order. For `Pick::Ids`
+/// the ids after the last wanted one found are stepped over (an element is
+/// stored once, so once all are found no other can be picked). Leaves `r`
+/// after the head.
+#[inline(always)]
+fn pick_head(r: &mut Reader, n: usize, nruns: usize, pick: Pick, mut f: impl FnMut(usize, Cell, Id)) -> Result<()> {
+    // the runs are read beside the ids, which follow them
+    let mut runs = Reader { buf: r.buf, pos: r.pos };
+    r.skip_varints(2 * nruns)?;
+    let want = match pick {
+        Pick::Ids(ids) => ids.len(),
+        _ => usize::MAX,
+    };
+    if want == 0 {
+        return r.skip_varints(n);
+    }
+    let mut picker = Picker::new(pick);
+    let (mut found, mut prev, mut prev_id, mut i) = (0, 0u64, 0u64, 0usize);
+    for _ in 0..nruns {
+        prev = prev.wrapping_add(runs.varint()?);
+        let len = runs.varint()? as usize;
+        if len > n - i {
+            bail!("corrupt chunk head");
+        }
+        let cell = cell_from_value(prev);
+        for j in 0..len {
+            let id = if j == 0 { prev_id.wrapping_add(r.zigzag()? as u64) } else { prev_id.wrapping_add(r.varint()?) };
+            if picker.test(cell, id) {
+                f(i, cell, id);
+                found += 1;
+                if found == want {
+                    return r.skip_varints(n - i - 1);
+                }
+            }
+            prev_id = id;
+            i += 1;
+        }
+    }
+    if i != n {
+        bail!("corrupt chunk head");
+    }
+    Ok(())
+}
+
 fn write_tags<'a>(w: &mut Writer, all: impl Iterator<Item = &'a Tags> + Clone) {
     let mut keys: FxHashMap<&str, u64> = FxHashMap::default();
     let mut vals: FxHashMap<&str, u64> = FxHashMap::default();
@@ -467,10 +596,9 @@ impl<'a> Lazy<'a> {
     }
 }
 
-/// The string tables and the tag counts of a tag section of `n` elements.
-/// Each string is checked as UTF-8 when an element first uses it (sparse
-/// picks use few of them).
-fn tag_tables<'a>(r: &mut Reader<'a>, n: usize) -> Result<(Vec<Lazy<'a>>, Vec<Lazy<'a>>, Vec<usize>)> {
+/// The string tables of a tag section. Each string is checked as UTF-8
+/// when an element first uses it (sparse picks use few of them).
+fn tag_strings<'a>(r: &mut Reader<'a>) -> Result<(Vec<Lazy<'a>>, Vec<Lazy<'a>>)> {
     let nk = r.count()?;
     let mut keys: Vec<Lazy> = Vec::with_capacity(nk);
     for _ in 0..nk {
@@ -481,11 +609,38 @@ fn tag_tables<'a>(r: &mut Reader<'a>, n: usize) -> Result<(Vec<Lazy<'a>>, Vec<La
     for _ in 0..nv {
         vals.push(Lazy::Raw(r.bytes_ref()?));
     }
-    let mut counts = Vec::with_capacity(n);
-    for _ in 0..n {
-        counts.push(r.varint()? as usize);
+    Ok((keys, vals))
+}
+
+/// The tag counts of a tag section of `n` elements, read as the picked
+/// elements are visited (ascending places): `next(at)` moves the
+/// references (`r`, which `new` puts after the counts) to those of the
+/// element at `at` and gives its count. The counts and references of the
+/// elements in between are stepped over without a list of them.
+struct TagCounts<'a> {
+    counts: Reader<'a>,
+    /// Place of the element whose count `counts` is at.
+    i: usize,
+    n: usize,
+}
+
+impl<'a> TagCounts<'a> {
+    fn new(r: &mut Reader<'a>, n: usize) -> Result<TagCounts<'a>> {
+        let counts = Reader { buf: r.buf, pos: r.pos };
+        r.skip_varints(n)?;
+        Ok(TagCounts { counts, i: 0, n })
     }
-    Ok((keys, vals, counts))
+
+    #[inline]
+    fn next(&mut self, r: &mut Reader, at: usize) -> Result<usize> {
+        if at < self.i || at >= self.n {
+            bail!("corrupt tag section");
+        }
+        let before = self.counts.sum_varints(at - self.i)?;
+        r.skip_varints((before as usize).saturating_mul(2))?;
+        self.i = at + 1;
+        Ok(self.counts.varint()? as usize)
+    }
 }
 
 /// Append the `c` tags at `r` to `t`.
@@ -516,20 +671,13 @@ fn read_tags(r: &mut Reader, n: usize, picked: &[usize], mut set: impl FnMut(usi
     if picked.is_empty() {
         return Ok(());
     }
-    let (mut keys, mut vals, counts) = tag_tables(r, n)?;
-    let mut p = 0;
-    for (i, &c) in counts.iter().enumerate() {
-        if picked[p] == i {
-            let mut t = Tags::new();
-            push_tags(r, c, &mut keys, &mut vals, &mut t)?;
-            set(p, t);
-            p += 1;
-            if p == picked.len() {
-                break;
-            }
-        } else {
-            r.skip_varints(2 * c)?;
-        }
+    let (mut keys, mut vals) = tag_strings(r)?;
+    let mut counts = TagCounts::new(r, n)?;
+    for (p, &at) in picked.iter().enumerate() {
+        let c = counts.next(r, at)?;
+        let mut t = Tags::new();
+        push_tags(r, c, &mut keys, &mut vals, &mut t)?;
+        set(p, t);
     }
     Ok(())
 }
@@ -624,15 +772,12 @@ fn tags_passing(r: &mut Reader, n: usize, picked: &[usize], test: TagTest, bits:
         },
     };
     let all = if bits.is_empty() { 0 } else { u32::MAX >> (32 - (test.keys.len() + test.key_tests.len())) };
-    let (mut keys, mut vals, counts) = tag_tables(r, n)?;
+    let (mut keys, mut vals) = tag_strings(r)?;
+    let mut counts = TagCounts::new(r, n)?;
     let mut t = Tags::new();
     let mut empty: Option<bool> = None;
-    let mut p = 0;
-    for (i, &c) in counts.iter().enumerate() {
-        if picked[p] != i {
-            r.skip_varints(2 * c)?;
-            continue;
-        }
+    for &i in picked {
+        let c = counts.next(r, i)?;
         if c == 0 {
             // most nodes: the test of an element without tags, made once
             if all == 0 && *empty.get_or_insert_with(|| keep(&Tags::new())) {
@@ -657,10 +802,6 @@ fn tags_passing(r: &mut Reader, n: usize, picked: &[usize], test: TagTest, bits:
                 }
             }
         }
-        p += 1;
-        if p == picked.len() {
-            break;
-        }
     }
     Ok(out)
 }
@@ -680,86 +821,49 @@ pub fn encode_nodes(nodes: &[&Node]) -> Vec<u8> {
     w.finish()
 }
 
+/// The picked nodes of a node chunk at `r` as (place, cell, id), and the
+/// coordinate column; leaves `r` at the tag section.
+fn pick_nodes<'a>(r: &mut Reader<'a>, pick: Pick) -> Result<(usize, Vec<(usize, Cell, Id)>, &'a [u8])> {
+    let (n, found) = pick_all(r, pick)?;
+    let coords = r.take(n.checked_mul(4).ok_or_else(truncated)?)?;
+    Ok((n, found, coords))
+}
+
+/// Position of the node at place `i` of a chunk in `cell`.
+#[inline]
+fn node_pos(coords: &[u8], i: usize, cell: Cell) -> Pt {
+    let (ty, tx) = unmorton(cell.code);
+    let c = &coords[4 * i..4 * i + 4];
+    let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
+    let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
+    Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }
+}
+
 pub fn decode_nodes(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Node>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     let mut r = Reader::new(&data);
-    let head = read_head(&mut r)?;
-    let coords = r.take(4 * head.len())?;
-    // the places first, so that the nodes are allocated once
-    let mut picked = Vec::with_capacity(pick.pick.bound(head.len()));
-    for (i, &(cell, id)) in head.iter().enumerate() {
-        if pick.test(cell, id) {
-            picked.push(i);
-        }
-    }
-    let mut out = Vec::with_capacity(picked.len());
-    for &i in &picked {
-        let (cell, id) = head[i];
-        let (ty, tx) = unmorton(cell.code);
-        let c = &coords[4 * i..4 * i + 4];
-        let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
-        let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
-        out.push(Node { id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags: Tags::new(), expires: NOW });
-    }
-    if with_tags {
-        read_tags(&mut r, head.len(), &picked, |k, t| out[k].tags = t)?;
+    let (n, found, coords) = pick_nodes(&mut r, pick)?;
+    let mut out: Vec<Node> = found.iter().map(|&(i, cell, id)| Node { id, pos: node_pos(coords, i, cell), tags: Tags::new(), expires: NOW }).collect();
+    if with_tags && !found.is_empty() {
+        let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+        read_tags(&mut r, n, &picked, |k, t| out[k].tags = t)?;
     }
     Ok(out)
 }
 
 /// The positions of the nodes with the given ids (sorted) in a node chunk,
 /// as (id, position): `decode_nodes` without tags for `Pick::Ids`, without
-/// building the nodes or the list of the head (way geometry reads a few
-/// nodes out of the thousands of a chunk).
+/// building the nodes (way geometry reads a few nodes out of the thousands
+/// of a chunk).
 pub fn decode_node_positions(value: &[u8], ids: &[Id]) -> Result<Vec<(Id, Pt)>> {
     let data = payload(value)?;
     let mut r = Reader::new(&data);
-    let n = r.count()?;
-    let nruns = r.count()?;
-    let mut runs = Vec::with_capacity(nruns.min(n));
-    let mut prev = 0u64;
-    let mut total = 0usize;
-    for _ in 0..nruns {
-        prev = prev.wrapping_add(r.varint()?);
-        let len = r.varint()? as usize;
-        total = total.saturating_add(len);
-        runs.push((cell_from_value(prev), len));
-    }
-    if total != n {
-        bail!("corrupt chunk head");
-    }
-    let mut pick = Picker::new(Pick::Ids(ids));
-    // place in the chunk, cell and id of the nodes found
-    let mut found: Vec<(usize, Cell, Id)> = Vec::with_capacity(ids.len().min(n));
-    let mut prev_id = 0u64;
-    let mut i = 0;
-    for (cell, len) in runs {
-        for j in 0..len {
-            let id = if j == 0 { prev_id.wrapping_add(r.zigzag()? as u64) } else { prev_id.wrapping_add(r.varint()?) };
-            if pick.test(cell, id) {
-                found.push((i, cell, id));
-            }
-            prev_id = id;
-            i += 1;
-        }
-    }
-    let coords = r.take(4 * n)?;
-    Ok(found
-        .into_iter()
-        .map(|(i, cell, id)| {
-            let (ty, tx) = unmorton(cell.code);
-            let c = &coords[4 * i..4 * i + 4];
-            let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
-            let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
-            (id, Pt { y: (ty << 16) | ly, x: (tx << 16) | lx })
-        })
-        .collect())
+    let (_, found, coords) = pick_nodes(&mut r, Pick::Ids(ids))?;
+    Ok(found.into_iter().map(|(i, cell, id)| (id, node_pos(coords, i, cell))).collect())
 }
 
 /// `decode_nodes` with tags of the picked nodes whose tags pass `keep`.
 pub fn decode_nodes_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<Node>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     if !(test.chunk)(&data) {
         return Ok(Vec::new());
@@ -775,24 +879,16 @@ pub fn decode_nodes_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
         }
         r = Reader::new(&data);
     }
-    let head = read_head(&mut r)?;
-    let coords = r.take(4 * head.len())?;
-    let mut picked: Vec<usize> = Vec::with_capacity(head.len());
-    for (i, &(cell, id)) in head.iter().enumerate() {
-        if pick.test(cell, id) {
-            picked.push(i);
-        }
-    }
-    let pass = tags_passing(&mut r, head.len(), &picked, test, Some(bits))?;
+    let (n, found, coords) = pick_nodes(&mut r, pick)?;
+    let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+    let pass = tags_passing(&mut r, n, &picked, test, Some(bits))?;
+    // `pass` is a part of `found`, in its order
+    let mut found = found.into_iter();
     Ok(pass
         .into_iter()
-        .map(|(i, tags)| {
-            let (cell, id) = head[i];
-            let (ty, tx) = unmorton(cell.code);
-            let c = &coords[4 * i..4 * i + 4];
-            let ly = u16::from_le_bytes([c[0], c[1]]) as u32;
-            let lx = u16::from_le_bytes([c[2], c[3]]) as u32;
-            Node { expires: crate::model::NOW, id, pos: Pt { y: (ty << 16) | ly, x: (tx << 16) | lx }, tags }
+        .filter_map(|(i, tags)| {
+            let (_, cell, id) = found.find(|f| f.0 == i)?;
+            Some(Node { expires: crate::model::NOW, id, pos: node_pos(coords, i, cell), tags })
         })
         .collect())
 }
@@ -854,35 +950,70 @@ pub fn encode_ways(ways: &[&Way]) -> Vec<u8> {
     w.finish()
 }
 
+/// Step over the bodies of `k` ways: the box flags, the box when present,
+/// the index and the node list.
+fn skip_way_bodies(r: &mut Reader, k: usize) -> Result<()> {
+    for _ in 0..k {
+        let h = r.varint()?;
+        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
+        let nn = r.count()?;
+        r.skip_varints(nn)?;
+    }
+    Ok(())
+}
+
+/// Step over the bodies of `k` ways, adding their index deltas to `pidx`
+/// and their node deltas to `pn` (both are deltas across ways).
+fn sum_way_bodies(r: &mut Reader, k: usize, pidx: &mut i64, pn: &mut i64) -> Result<()> {
+    for _ in 0..k {
+        let h = r.varint()?;
+        if h & 1 != 0 {
+            r.skip_varints(4)?;
+        }
+        *pidx = pidx.wrapping_add(r.zigzag()?);
+        let nn = r.count()?;
+        *pn = pn.wrapping_add(r.sum_zigzags(nn)?);
+    }
+    Ok(())
+}
+
+/// The picked elements of a chunk at `r` as (place, cell, id), and the
+/// element count; leaves `r` after the head.
+fn pick_all(r: &mut Reader, pick: Pick) -> Result<(usize, Vec<(usize, Cell, Id)>)> {
+    let n = r.count()?;
+    let nruns = r.count()?;
+    let mut found = Vec::with_capacity(pick.bound(n));
+    pick_head(r, n, nruns, pick, |i, cell, id| found.push((i, cell, id)))?;
+    Ok((n, found))
+}
+
+/// The ways of a chunk; the ways between picked ones are stepped over
+/// with their deltas summed, and those after the last picked one are not
+/// read at all without tags.
 pub fn decode_ways(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Way>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     let mut r = Reader::new(&data);
-    let head = read_head(&mut r)?;
-    let mut out = Vec::new();
-    let mut picked = Vec::new();
-    let mut pidx = 0i64;
-    let mut pn = 0i64;
-    for (i, &(cell, id)) in head.iter().enumerate() {
+    let (n, found) = pick_all(&mut r, pick)?;
+    let mut out = Vec::with_capacity(found.len());
+    let (mut pidx, mut pn) = (0i64, 0i64);
+    let mut i = 0;
+    for &(at, cell, id) in &found {
+        sum_way_bodies(&mut r, at - i, &mut pidx, &mut pn)?;
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
+        pidx = pidx.wrapping_add(r.zigzag()?);
         let nn = r.count()?;
-        if pick.test(cell, id) {
-            let mut nodes = Vec::with_capacity(nn);
-            for _ in 0..nn {
-                pn = pn.wrapping_add(r.zigzag()?);
-                nodes.push(pn as u64);
-            }
-            out.push(Way { id, nodes, tags: Tags::new(), bbox, idx: pidx as u32, missing, expires: NOW });
-            picked.push(i);
-        } else {
-            for _ in 0..nn {
-                pn = pn.wrapping_add(r.zigzag()?);
-            }
+        let mut nodes = Vec::with_capacity(nn);
+        for _ in 0..nn {
+            pn = pn.wrapping_add(r.fast_zigzag()?);
+            nodes.push(pn as u64);
         }
+        out.push(Way { id, nodes, tags: Tags::new(), bbox, idx: pidx as u32, missing, expires: NOW });
+        i = at + 1;
     }
-    if with_tags {
-        read_tags(&mut r, head.len(), &picked, |k, t| out[k].tags = t)?;
+    if with_tags && !found.is_empty() {
+        skip_way_bodies(&mut r, n - i)?;
+        let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+        read_tags(&mut r, n, &picked, |k, t| out[k].tags = t)?;
     }
     Ok(out)
 }
@@ -893,48 +1024,49 @@ pub fn decode_ways(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Way>
 /// are not built (`way(bn)` keeps the ways of a region that use nodes of a
 /// set, a part of those stored around them).
 pub fn decode_ways_using(value: &[u8], pick: Pick, boxed: impl Fn(&Rect) -> bool, keep: impl Fn(&[Id]) -> bool) -> Result<Vec<Way>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     let mut r = Reader::new(&data);
-    let head = read_head(&mut r)?;
+    let (n, found) = pick_all(&mut r, pick)?;
     let mut out = Vec::new();
     let mut picked = Vec::new();
     let mut nodes: Vec<Id> = Vec::new();
-    let mut pidx = 0i64;
-    let mut pn = 0i64;
-    for (i, &(cell, id)) in head.iter().enumerate() {
+    let (mut pidx, mut pn) = (0i64, 0i64);
+    let mut i = 0;
+    for &(at, cell, id) in &found {
+        sum_way_bodies(&mut r, at - i, &mut pidx, &mut pn)?;
+        i = at + 1;
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
+        pidx = pidx.wrapping_add(r.zigzag()?);
         let nn = r.count()?;
-        if pick.test(cell, id) && boxed(&bbox) {
-            nodes.clear();
-            nodes.reserve(nn);
-            for _ in 0..nn {
-                pn = pn.wrapping_add(r.zigzag()?);
-                nodes.push(pn as u64);
-            }
-            if keep(&nodes) {
-                out.push(Way { expires: crate::model::NOW, id, nodes: nodes.clone(), tags: Tags::new(), bbox, idx: pidx as u32, missing });
-                picked.push(i);
-            }
-        } else {
-            for _ in 0..nn {
-                pn = pn.wrapping_add(r.zigzag()?);
-            }
+        if !boxed(&bbox) {
+            pn = pn.wrapping_add(r.sum_zigzags(nn)?);
+            continue;
+        }
+        nodes.clear();
+        nodes.reserve(nn);
+        for _ in 0..nn {
+            pn = pn.wrapping_add(r.fast_zigzag()?);
+            nodes.push(pn as u64);
+        }
+        if keep(&nodes) {
+            out.push(Way { expires: crate::model::NOW, id, nodes: nodes.clone(), tags: Tags::new(), bbox, idx: pidx as u32, missing });
+            picked.push(at);
         }
     }
-    read_tags(&mut r, head.len(), &picked, |k, t| out[k].tags = t)?;
+    if !picked.is_empty() {
+        skip_way_bodies(&mut r, n - i)?;
+        read_tags(&mut r, n, &picked, |k, t| out[k].tags = t)?;
+    }
     Ok(out)
 }
 
 /// `decode_ways` with tags of the picked ways whose tags pass `keep`. A
 /// first pass steps over the node lists to the tags (`skip_varints`); the
 /// ways that pass are then decoded, the node lists up to the last of them
-/// as before (node ids are deltas across ways). Where few pass (the
+/// summed (node ids are deltas across ways). Where few pass (the
 /// candidates of a tag index read with another tag filter), most of the
 /// chunk is not decoded.
 pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<Way>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     if !(test.chunk)(&data) {
         return Ok(Vec::new());
@@ -942,47 +1074,30 @@ pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<
     let mut r = Reader::new(&data);
     let n = skip_head(&mut r)?;
     let body = r.pos;
-    for _ in 0..n {
-        // box flags, the box when present, the index, the node list
-        let h = r.varint()?;
-        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
-        let nn = r.count()?;
-        r.skip_varints(nn)?;
-    }
+    skip_way_bodies(&mut r, n)?;
     let Some(bits) = key_bits(&data, r.pos, &test)? else { return Ok(Vec::new()) };
-    let head = read_head(&mut Reader::new(&data))?;
-    let mut picked = Vec::with_capacity(pick.pick.bound(n));
-    for (i, &(cell, id)) in head.iter().enumerate() {
-        if pick.test(cell, id) {
-            picked.push(i);
-        }
-    }
-    let pass = tags_passing(&mut r, head.len(), &picked, test, Some(bits))?;
-    let Some(&(last, _)) = pass.last() else { return Ok(Vec::new()) };
+    let (_, found) = pick_all(&mut Reader::new(&data), pick)?;
+    let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+    let pass = tags_passing(&mut r, n, &picked, test, Some(bits))?;
     let mut r = Reader { buf: &data, pos: body };
     let mut out = Vec::with_capacity(pass.len());
-    let mut pass = pass.into_iter().peekable();
-    let mut pidx = 0i64;
-    let mut pn = 0i64;
-    for (i, &(cell, id)) in head[..=last].iter().enumerate() {
+    // `pass` is a part of `found`, in its order
+    let mut found = found.into_iter();
+    let (mut pidx, mut pn) = (0i64, 0i64);
+    let mut i = 0;
+    for (at, tags) in pass {
+        let Some((_, cell, id)) = found.find(|f| f.0 == at) else { bail!("corrupt way chunk") };
+        sum_way_bodies(&mut r, at - i, &mut pidx, &mut pn)?;
+        i = at + 1;
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
+        pidx = pidx.wrapping_add(r.zigzag()?);
         let nn = r.count()?;
-        match pass.next_if(|(p, _)| *p == i) {
-            Some((_, tags)) => {
-                let mut nodes = Vec::with_capacity(nn);
-                for _ in 0..nn {
-                    pn = pn.wrapping_add(r.zigzag()?);
-                    nodes.push(pn as u64);
-                }
-                out.push(Way { expires: crate::model::NOW, id, nodes, tags, bbox, idx: pidx as u32, missing });
-            }
-            None => {
-                for _ in 0..nn {
-                    pn = pn.wrapping_add(r.zigzag()?);
-                }
-            }
+        let mut nodes = Vec::with_capacity(nn);
+        for _ in 0..nn {
+            pn = pn.wrapping_add(r.fast_zigzag()?);
+            nodes.push(pn as u64);
         }
+        out.push(Way { expires: crate::model::NOW, id, nodes, tags, bbox, idx: pidx as u32, missing });
     }
     Ok(out)
 }
@@ -1026,45 +1141,90 @@ pub fn encode_relations(rels: &[&Relation]) -> Vec<u8> {
     w.finish()
 }
 
-pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Relation>> {
-    let mut pick = Picker::new(pick);
-    let data = payload(value)?;
-    let mut r = Reader::new(&data);
-    let head = read_head(&mut r)?;
+/// The role table of a relation chunk; a role is made shared on first use.
+fn read_roles<'a>(r: &mut Reader<'a>) -> Result<Vec<(&'a str, Option<std::sync::Arc<str>>)>> {
     let nroles = r.count()?;
-    let mut roles: Vec<std::sync::Arc<str>> = Vec::with_capacity(nroles);
+    let mut roles = Vec::with_capacity(nroles);
     for _ in 0..nroles {
-        roles.push(std::sync::Arc::from(r.str_ref()?));
+        roles.push((r.str_ref()?, None));
     }
-    let mut out = Vec::new();
-    let mut picked = Vec::new();
-    let mut pidx = 0i64;
-    let mut pm = [0i64; 3];
-    for (i, &(cell, id)) in head.iter().enumerate() {
-        let (bbox, spatial) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
+    Ok(roles)
+}
+
+/// The members of a relation at `r`; `pm` holds the last member id per type
+/// (deltas across relations).
+#[inline]
+fn read_members(r: &mut Reader, nm: usize, roles: &mut [(&str, Option<std::sync::Arc<str>>)], pm: &mut [i64; 3]) -> Result<Vec<Member>> {
+    let mut members = Vec::with_capacity(nm);
+    for _ in 0..nm {
+        let h = r.fast_varint()?;
+        let t = (h & 3) as usize;
+        if t == 3 {
+            bail!("corrupt relation block: member type 3");
+        }
+        pm[t] = pm[t].wrapping_add(r.fast_zigzag()?);
+        let Some((name, role)) = roles.get_mut((h >> 2) as usize) else { bail!("corrupt relation block: role") };
+        let role = role.get_or_insert_with(|| std::sync::Arc::from(*name)).clone();
+        members.push(Member { mtype: ElemType::from_code(t as u8), id: pm[t] as u64, role });
+    }
+    Ok(members)
+}
+
+/// Step over the bodies of `k` relations, summing their index and member
+/// deltas into `pidx` and `pm`.
+fn sum_relation_bodies(r: &mut Reader, k: usize, pidx: &mut i64, pm: &mut [i64; 3]) -> Result<()> {
+    for _ in 0..k {
+        let h = r.varint()?;
+        if h & 1 != 0 {
+            r.skip_varints(4)?;
+        }
+        *pidx = pidx.wrapping_add(r.zigzag()?);
         let nm = r.count()?;
-        let want = pick.test(cell, id);
-        let mut members = Vec::with_capacity(if want { nm } else { 0 });
         for _ in 0..nm {
-            let h = r.varint()?;
-            let t = (h & 3) as usize;
+            let t = (r.fast_varint()? & 3) as usize;
             if t == 3 {
                 bail!("corrupt relation block: member type 3");
             }
-            pm[t] = pm[t].wrapping_add(r.zigzag()?);
-            if want {
-                let Some(role) = roles.get((h >> 2) as usize) else { bail!("corrupt relation block: role") };
-                members.push(Member { mtype: ElemType::from_code(t as u8), id: pm[t] as u64, role: role.clone() });
-            }
-        }
-        if want {
-            out.push(Relation { id, members, tags: Tags::new(), bbox, idx: pidx as u32, spatial, expires: NOW });
-            picked.push(i);
+            pm[t] = pm[t].wrapping_add(r.fast_zigzag()?);
         }
     }
-    if with_tags {
-        read_tags(&mut r, head.len(), &picked, |k, t| out[k].tags = t)?;
+    Ok(())
+}
+
+/// Step over the bodies of `k` relations: box flags, the box when present,
+/// the index, the members (role and type, id).
+fn skip_relation_bodies(r: &mut Reader, k: usize) -> Result<()> {
+    for _ in 0..k {
+        let h = r.varint()?;
+        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
+        let nm = r.count()?;
+        r.skip_varints(nm.saturating_mul(2))?;
+    }
+    Ok(())
+}
+
+/// The relations of a chunk, as `decode_ways`.
+pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Relation>> {
+    let data = payload(value)?;
+    let mut r = Reader::new(&data);
+    let (n, found) = pick_all(&mut r, pick)?;
+    let mut roles = read_roles(&mut r)?;
+    let mut out = Vec::with_capacity(found.len());
+    let (mut pidx, mut pm) = (0i64, [0i64; 3]);
+    let mut i = 0;
+    for &(at, cell, id) in &found {
+        sum_relation_bodies(&mut r, at - i, &mut pidx, &mut pm)?;
+        i = at + 1;
+        let (bbox, spatial) = read_box(&mut r, cell)?;
+        pidx = pidx.wrapping_add(r.zigzag()?);
+        let nm = r.count()?;
+        let members = read_members(&mut r, nm, &mut roles, &mut pm)?;
+        out.push(Relation { id, members, tags: Tags::new(), bbox, idx: pidx as u32, spatial, expires: NOW });
+    }
+    if with_tags && !found.is_empty() {
+        skip_relation_bodies(&mut r, n - i)?;
+        let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+        read_tags(&mut r, n, &picked, |k, t| out[k].tags = t)?;
     }
     Ok(out)
 }
@@ -1073,68 +1233,41 @@ pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec
 /// `keep`, as `decode_ways_where` (member ids are deltas across
 /// relations).
 pub fn decode_relations_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<Relation>> {
-    let mut pick = Picker::new(pick);
     let data = payload(value)?;
     if !(test.chunk)(&data) {
         return Ok(Vec::new());
     }
     let mut r = Reader::new(&data);
     let n = skip_head(&mut r)?;
-    let nroles = r.count()?;
     let roles_at = r.pos;
+    let nroles = r.count()?;
     for _ in 0..nroles {
         r.bytes_ref()?;
     }
-    let body = r.pos;
-    for _ in 0..n {
-        // box flags, the box when present, the index, the members (role
-        // and type, id)
-        let h = r.varint()?;
-        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
-        let nm = r.count()?;
-        r.skip_varints(2 * nm)?;
-    }
+    skip_relation_bodies(&mut r, n)?;
     let Some(bits) = key_bits(&data, r.pos, &test)? else { return Ok(Vec::new()) };
-    let head = read_head(&mut Reader::new(&data))?;
-    let mut picked = Vec::with_capacity(pick.pick.bound(n));
-    for (i, &(cell, id)) in head.iter().enumerate() {
-        if pick.test(cell, id) {
-            picked.push(i);
-        }
+    let (_, found) = pick_all(&mut Reader::new(&data), pick)?;
+    let picked: Vec<usize> = found.iter().map(|f| f.0).collect();
+    let pass = tags_passing(&mut r, n, &picked, test, Some(bits))?;
+    if pass.is_empty() {
+        return Ok(Vec::new());
     }
-    let pass = tags_passing(&mut r, head.len(), &picked, test, Some(bits))?;
-    let Some(&(last, _)) = pass.last() else { return Ok(Vec::new()) };
     let mut r = Reader { buf: &data, pos: roles_at };
-    let mut roles: Vec<std::sync::Arc<str>> = Vec::with_capacity(nroles);
-    for _ in 0..nroles {
-        roles.push(std::sync::Arc::from(r.str_ref()?));
-    }
-    debug_assert_eq!(r.pos, body);
+    let mut roles = read_roles(&mut r)?;
     let mut out = Vec::with_capacity(pass.len());
-    let mut pass = pass.into_iter().peekable();
-    let mut pidx = 0i64;
-    let mut pm = [0i64; 3];
-    for (i, &(cell, id)) in head[..=last].iter().enumerate() {
+    // `pass` is a part of `found`, in its order
+    let mut found = found.into_iter();
+    let (mut pidx, mut pm) = (0i64, [0i64; 3]);
+    let mut i = 0;
+    for (at, tags) in pass {
+        let Some((_, cell, id)) = found.find(|f| f.0 == at) else { bail!("corrupt relation chunk") };
+        sum_relation_bodies(&mut r, at - i, &mut pidx, &mut pm)?;
+        i = at + 1;
         let (bbox, spatial) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
+        pidx = pidx.wrapping_add(r.zigzag()?);
         let nm = r.count()?;
-        let want = pass.next_if(|(p, _)| *p == i);
-        let mut members = Vec::with_capacity(if want.is_some() { nm } else { 0 });
-        for _ in 0..nm {
-            let h = r.varint()?;
-            let t = (h & 3) as usize;
-            if t == 3 {
-                bail!("corrupt relation block: member type 3");
-            }
-            pm[t] = pm[t].wrapping_add(r.zigzag()?);
-            if want.is_some() {
-                let Some(role) = roles.get((h >> 2) as usize) else { bail!("corrupt relation block: role") };
-                members.push(Member { mtype: ElemType::from_code(t as u8), id: pm[t] as u64, role: role.clone() });
-            }
-        }
-        if let Some((_, tags)) = want {
-            out.push(Relation { expires: crate::model::NOW, id, members, tags, bbox, idx: pidx as u32, spatial });
-        }
+        let members = read_members(&mut r, nm, &mut roles, &mut pm)?;
+        out.push(Relation { expires: crate::model::NOW, id, members, tags, bbox, idx: pidx as u32, spatial });
     }
     Ok(out)
 }
@@ -2444,6 +2577,7 @@ mod tests {
             }
             if let Ok(p) = payload(&bad) {
                 let _ = decode_nodes(&p_as_raw(&p), Pick::All, true);
+                let _ = decode_nodes(&p_as_raw(&p), Pick::Ids(&[1, 4501, 8998]), true);
             }
         }
         fn p_as_raw(p: &[u8]) -> Vec<u8> {
@@ -2692,6 +2826,120 @@ mod tests {
                 assert!(r.at_end());
             }
             assert!(Reader::new(&w.buf).skip_varints(n + 1).is_err(), "case {case}");
+        }
+    }
+
+    /// `fast_varint`, `sum_varints` and `sum_zigzags` give what decoding
+    /// one varint at a time gives and end at the same place: runs of
+    /// one-byte values (the word paths) mixed with values of every length,
+    /// up to the end of the buffer.
+    #[test]
+    fn varint_sums_as_decoding() {
+        let mut r = Rnd(0x0bad_cafe_1234_5678);
+        for case in 0..500 {
+            let n = 1 + r.n(80) as usize;
+            let small = r.n(4);
+            let vals: Vec<u64> = (0..n).map(|_| if r.n(4) <= small { r.n(128) } else if r.n(64) == 0 { u64::MAX } else { r.n(u64::MAX) >> r.n(64) }).collect();
+            let mut w = Writer::new();
+            for v in &vals {
+                w.varint(*v);
+            }
+            let mut f = Reader::new(&w.buf);
+            for (i, v) in vals.iter().enumerate() {
+                assert_eq!(f.fast_varint().unwrap(), *v, "case {case} value {i}");
+            }
+            assert!(f.at_end() && f.fast_varint().is_err());
+            for k in 0..=n {
+                let mut a = Reader::new(&w.buf);
+                let sum = a.sum_varints(k).unwrap();
+                assert_eq!(sum, vals[..k].iter().fold(0u64, |s, v| s.wrapping_add(*v)), "case {case} sum {k}");
+                let mut b = Reader::new(&w.buf);
+                let zsum = b.sum_zigzags(k).unwrap();
+                let zz = |v: u64| ((v >> 1) as i64) ^ -((v & 1) as i64);
+                assert_eq!(zsum, vals[..k].iter().fold(0i64, |s, v| s.wrapping_add(zz(*v))), "case {case} zigzag sum {k}");
+                let mut c = Reader::new(&w.buf);
+                c.skip_varints(k).unwrap();
+                assert_eq!((a.pos, b.pos), (c.pos, c.pos), "case {case} end {k}");
+            }
+            assert!(Reader::new(&w.buf).sum_varints(n + 1).is_err() && Reader::new(&w.buf).sum_zigzags(n + 1).is_err());
+        }
+    }
+
+    /// Picking ids (present, absent, the first and the last element) from
+    /// node, way and relation chunks, with and without tags, gives the
+    /// picked elements of decoding all of them.
+    #[test]
+    fn picks_as_decoding_all() {
+        let mut r = Rnd(0x7777_1234_dead_beef);
+        for round in 0..200 {
+            let n = 1 + r.n(if round % 10 == 0 { 2000 } else { 40 }) as usize;
+            let mut cell = r.n(1 << 20) as u32;
+            let mut id = 1 + r.n(1 << 34);
+            let mut keys: Vec<(Cell, Id)> = Vec::new();
+            for _ in 0..n {
+                if r.n(8) == 0 {
+                    cell += 1 + r.n(3) as u32;
+                    id = 1 + r.n(1 << 34);
+                }
+                id += 1 + r.skewed(0, 14);
+                keys.push((Cell::tile(cell), id));
+            }
+            keys.sort_unstable();
+            keys.dedup_by_key(|k| k.1);
+            keys.sort_unstable();
+            let pos = |c: Cell, r: &mut Rnd| {
+                let (ty, tx) = unmorton(c.code);
+                Pt { y: ty << 16 | r.n(1 << 16) as u32, x: tx << 16 | r.n(1 << 16) as u32 }
+            };
+            let mut nodes: Vec<Node> = keys.iter().map(|&(c, id)| Node { id, pos: pos(c, &mut r), tags: some_tags(&mut r), expires: NOW }).collect();
+            let mut ways: Vec<Way> = keys
+                .iter()
+                .map(|&(c, id)| {
+                    let (a, b) = (pos(c, &mut r), pos(c, &mut r));
+                    let mut bbox = Rect::point(a);
+                    bbox.extend(b);
+                    let len = r.len(20, 300, 12) as usize;
+                    let base = r.n(1 << 36);
+                    Way { id, nodes: (0..len).map(|_| base + r.skewed(0, 20)).collect(), tags: some_tags(&mut r), bbox, idx: r.n(1 << 20) as u32, missing: r.n(9) == 0, expires: NOW }
+                })
+                .collect();
+            let roles = ["outer", "inner", "", "stop"];
+            let mut rels: Vec<Relation> = keys
+                .iter()
+                .map(|&(c, id)| {
+                    let a = pos(c, &mut r);
+                    let members = (0..r.len(20, 200, 6)).map(|_| Member { mtype: ElemType::from_code(r.n(3) as u8), id: r.n(1 << 34), role: roles[r.n(4) as usize].into() }).collect();
+                    Relation { id, members, tags: some_tags(&mut r), bbox: Rect::point(a), idx: r.n(1 << 20) as u32, spatial: r.n(2) == 0, expires: NOW }
+                })
+                .collect();
+            // in the order of a chunk (the cell of a way or relation is that
+            // of its box)
+            nodes.sort_by_key(|e| (e.cell(), e.id));
+            ways.sort_by_key(|e| (e.cell(), e.id));
+            rels.sort_by_key(|e| (e.cell(), e.id));
+            let mut ids: Vec<Id> = keys.iter().filter(|_| r.n(1 + round % 7) == 0).map(|k| k.1).collect();
+            for first_last in [&nodes.iter().map(|e| e.id).collect::<Vec<_>>(), &ways.iter().map(|e| e.id).collect(), &rels.iter().map(|e| e.id).collect()] {
+                ids.push(first_last[0]);
+                ids.push(first_last[first_last.len() - 1]);
+            }
+            ids.push(r.n(1 << 35));
+            ids.sort_unstable();
+            ids.dedup();
+            let picked = |id: Id| ids.binary_search(&id).is_ok();
+            let enc = encode_nodes(&nodes.iter().collect::<Vec<_>>());
+            let encw = encode_ways(&ways.iter().collect::<Vec<_>>());
+            let encr = encode_relations(&rels.iter().collect::<Vec<_>>());
+            for with_tags in [false, true] {
+                let strip = |t: &Tags| if with_tags { t.clone() } else { Tags::new() };
+                let want: Vec<Node> = nodes.iter().filter(|e| picked(e.id)).map(|e| Node { tags: strip(&e.tags), ..e.clone() }).collect();
+                assert_eq!(decode_nodes(&enc, Pick::Ids(&ids), with_tags).unwrap(), want, "round {round} nodes");
+                let want: Vec<Way> = ways.iter().filter(|e| picked(e.id)).map(|e| Way { tags: strip(&e.tags), ..e.clone() }).collect();
+                assert_eq!(decode_ways(&encw, Pick::Ids(&ids), with_tags).unwrap(), want, "round {round} ways");
+                let want: Vec<Relation> = rels.iter().filter(|e| picked(e.id)).map(|e| Relation { tags: strip(&e.tags), ..e.clone() }).collect();
+                assert_eq!(decode_relations(&encr, Pick::Ids(&ids), with_tags).unwrap(), want, "round {round} relations");
+            }
+            assert_eq!(decode_ways(&encw, Pick::All, true).unwrap(), ways, "round {round}");
+            assert_eq!(decode_relations(&encr, Pick::All, true).unwrap(), rels, "round {round}");
         }
     }
 

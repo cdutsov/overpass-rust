@@ -190,7 +190,8 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     if !is_change_file(path) && !history && db.is_empty()? {
         let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
         let mut loader = Loader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta, attic })?;
-        let header = read_changes(path, false, &mut |c| loader.add(c))?;
+        // PBF: the loader decodes the blocks itself (`Loader::read_pbf`).
+        let header = if path.to_string_lossy().ends_with(".pbf") { Some(loader.read_pbf(path)?) } else { read_changes(path, false, &mut |c| loader.add(c))? };
         report.elements += loader.elements;
         report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
         report.batches += 1;
