@@ -15,6 +15,9 @@ On the same hardware with full-planet data, the median response time was **5 ms 
 and **650 ms with Overpass API 0.7.62.11**. See the [benchmark and method](#speed-on-the-planet), or
 go straight to [Build and run](#build-and-run).
 
+The [wiki](https://github.com/cdutsov/overpass-rust/wiki) documents the query language with examples,
+the output formats, the HTTP API and how to run a server.
+
 ## Supported features
 
 overpass-rust supports the Overpass QL query language, including areas and evaluators (expressions
