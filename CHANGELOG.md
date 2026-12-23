@@ -8,18 +8,19 @@ reproduces.
 
 ### New
 
-- `replicate` and `update` keep the areas current: each diff also builds the
-  areas of the relations it changes, in the same transaction, and removes
-  those of relations that are deleted or no longer have the tags of an
-  area. `make-areas` does not have to run from time to time any more. The
-  first run after the import of a new database or after this upgrade builds
-  all areas before it applies diffs, about 30 minutes on the planet. If one
-  area fails to build, the old one stays, the log names the relation and the
-  diff is applied.
-- `import`, `update`, `replicate`, `make-areas` and `check-ways --repair` do
-  not run at the same time on one database: the second one ends with an
-  error. Stop `replicate` before running one of the others, and remove a
-  scheduled `make-areas`.
+- `replicate` and `update` now keep areas up to date. For each diff, they
+  rebuild the areas of the relations it changes. They remove areas when a
+  diff deletes a relation or the relation loses the tags that make it an area.
+  All area changes happen in the same transaction as the diff. Remove any
+  scheduled runs of `make-areas`. The first run of `replicate` or `update`
+  after this upgrade or a new database import builds all areas before applying
+  diffs. This takes about 30 minutes on the planet database. If an area fails
+  to build, the command keeps the previous version, logs the relation and
+  still applies the diff.
+- Only one of `import`, `update`, `replicate`, `make-areas` and
+  `check-ways --repair` can run at a time on the same database. A second
+  command exits with an error. Stop `replicate` before running any of the
+  others.
 
 ## 0.4.0 (2026-12-23)
 
