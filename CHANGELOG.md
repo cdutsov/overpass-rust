@@ -4,6 +4,23 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## Unreleased
+
+### New
+
+- `replicate` and `update` keep the areas current: each diff also builds the
+  areas of the relations it changes, in the same transaction, and removes
+  those of relations that are deleted or no longer have the tags of an
+  area. `make-areas` does not have to run from time to time any more. The
+  first run after the import of a new database or after this upgrade builds
+  all areas before it applies diffs, about 30 minutes on the planet. If one
+  area fails to build, the old one stays, the log names the relation and the
+  diff is applied.
+- `import`, `update`, `replicate`, `make-areas` and `check-ways --repair` do
+  not run at the same time on one database: the second one ends with an
+  error. Stop `replicate` before running one of the others, and remove a
+  scheduled `make-areas`.
+
 ## 0.4.0 (2026-12-23)
 
 ### New

@@ -386,6 +386,17 @@ pub struct Stats {
     pub relations: usize,
     pub cascaded_ways: usize,
     pub cascaded_relations: usize,
+    /// Relations that changed, or whose nodes or ways did.
+    pub touched_relations: Vec<Id>,
+}
+
+/// Read elements inside a write transaction.
+fn by_ids<T: Stored>(txn: &WriteTxn, ids: &[Id]) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    for (v, want) in txn.chunks_with_ids(T::KIND, ids)? {
+        out.extend(T::decode(v, Pick::Ids(&want)).with_context(|| format!("decoding the {:?} chunk of {}", T::KIND, want[0]))?);
+    }
+    Ok(out)
 }
 
 /// Look up node positions inside a write transaction.
@@ -725,15 +736,16 @@ fn apply_rels(txn: &mut WriteTxn, rels: Vec<Change>, mut touched_rels: BTreeSet<
         rel_ed.insert(txn, r, m)?;
     }
     rel_ed.flush(txn)?;
+    stats.touched_relations = all_rel_ids;
     Ok(())
 }
 
 use std::collections::BTreeSet;
 
-/// Replace areas (record and blocks). Old blocks of a replaced area are
-/// removed first, like the C++ `set_area`.
-pub fn write_areas(txn: &mut WriteTxn, areas: Vec<(Area, crate::exec::areageom::Blocks)>) -> Result<()> {
-    let ids: Vec<Id> = areas.iter().map(|(a, _)| a.id).collect();
+/// Delete the areas `gone` and store `areas` (record and blocks). Old blocks
+/// of a replaced area are removed first, like the C++ `set_area`.
+pub fn write_areas(txn: &mut WriteTxn, gone: &BTreeSet<Id>, areas: Vec<(Area, crate::exec::areageom::Blocks)>) -> Result<()> {
+    let ids: Vec<Id> = gone.iter().copied().chain(areas.iter().map(|(a, _)| a.id)).collect();
     let old = txn.cells_of(Kind::Area, &ids)?;
     let mut ed: ElemEditor<Area> = ElemEditor::new();
     for id in &ids {

@@ -8,6 +8,7 @@
 use crate::import::{ImportReport, apply_reader};
 use crate::model::{format_timestamp, parse_timestamp};
 use crate::store::Db;
+use crate::update::areas;
 use anyhow::{Context, Result, bail};
 use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -56,7 +57,15 @@ fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn beat() {
+#[cfg(test)]
+thread_local! {
+    /// Calls of `beat` on this thread.
+    pub static BEATS_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn beat() {
+    #[cfg(test)]
+    BEATS_TEST.set(BEATS_TEST.get() + 1);
     PROGRESS.store(now_secs(), Ordering::Relaxed);
 }
 
@@ -205,6 +214,7 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
         };
         (url, current)
     };
+    areas::make_areas_if_outdated(db)?;
     let latest = fetch_state(&agent, &url, None)?.context("the replication server does not have a state.txt")?;
     if latest.sequence < current {
         bail!("{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one", latest.sequence);
@@ -257,7 +267,8 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     txn.set_info("replication_sequence", &last.to_string())?;
     txn.set_info("replication_timestamp", &ts)?;
     txn.set_info("replication_url", &url)?;
-    txn.set_info("osm_base", &ts)?;
+    areas::update(&mut txn, &report.touched_relations)?;
+    areas::set_base(&mut txn, &ts)?;
     txn.commit()?;
     for s in &skipped {
         eprintln!("replicate: left out {s}");

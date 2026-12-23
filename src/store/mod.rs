@@ -458,8 +458,7 @@ impl Db {
     pub fn dump_lines(&self, emit: &mut dyn FnMut(String)) -> Result<()> {
         let txn = self.env.read_txn()?;
         let mut lines = Lines(emit);
-        let elem_kinds = [Kind::Node, Kind::Way, Kind::Relation];
-        for kind in elem_kinds {
+        for kind in [Kind::Node, Kind::Way, Kind::Relation, Kind::Area] {
             let p = kind.prefix();
             let kd = self.k(kind);
             for item in kd.data.iter(&txn)? {
@@ -467,7 +466,8 @@ impl Db {
                 match kind {
                     Kind::Node => lines.extend(codec::decode_nodes(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
                     Kind::Way => lines.extend(codec::decode_ways(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
-                    _ => lines.extend(codec::decode_relations(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
+                    Kind::Area => lines.extend(codec::decode_areas(v, Pick::All)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
+                    Kind::Relation => lines.extend(codec::decode_relations(v, Pick::All, true)?.iter().map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell()))),
                 }
             }
             for item in kd.meta.iter(&txn)? {
@@ -515,6 +515,11 @@ impl Db {
                     lines.extend(ids.iter().map(|id| format!("{p} changes {at} {id}")));
                 }
             }
+        }
+        for item in self.area_blocks.iter(&txn)? {
+            let (k, v) = item?;
+            let (tile, id) = (u32::from_be_bytes(k[..4].try_into()?), u32::from_be_bytes(k[4..].try_into()?));
+            lines.push(format!("a blocks {tile} {id} {:?}", codec::decode_area_blocks(v)?));
         }
         for (name, db) in [("relmembers", Some(self.relmembers)), ("arelmembers", self.arelmembers)] {
             let Some(db) = db else { continue };
@@ -599,6 +604,18 @@ impl Db {
         // Closing any descriptor of the file would drop this process's own lock.
         std::mem::forget(f);
         Ok(holder?.is_some())
+    }
+
+    /// Lock held by a command that changes the data or builds areas, until
+    /// the file is dropped. A full build of the areas reads the data for
+    /// minutes and would replace areas that an update built meanwhile.
+    pub fn lock_updates(&self) -> Result<std::fs::File> {
+        let f = std::fs::File::options().create(true).truncate(false).write(true).open(self.path().join("update.lock"))?;
+        match f.try_lock() {
+            Ok(()) => Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => bail!("another command changes {} or builds its areas (replicate keeps the areas current by itself)", self.path().display()),
+            Err(std::fs::TryLockError::Error(e)) => Err(e).context("locking update.lock"),
+        }
     }
 
     /// Rewrite the database file without free pages. Fails if another process

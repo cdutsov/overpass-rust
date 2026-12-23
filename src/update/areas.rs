@@ -9,9 +9,17 @@ use crate::model::*;
 use crate::bulk::Appender;
 use crate::sorter::Sorter;
 use crate::store::codec;
-use crate::store::{Db, Kind, Raw, Table};
+use crate::replicate::{beat, guarded};
+use crate::store::{Db, Kind, Raw, Table, WriteTxn};
 use anyhow::Result;
 use rustc_hash::FxHashSet;
+use std::collections::{BTreeSet, HashMap};
+
+/// Version of the code that builds areas, stored with them. Raise it when a
+/// change gives other areas for the same data: the next `replicate` or
+/// `update` then builds all of them again.
+const VERSION: &str = "1";
+pub(crate) const VERSION_KEY: &str = "area_version";
 
 #[derive(Default, Debug)]
 pub struct AreaReport {
@@ -35,6 +43,14 @@ fn rules() -> Vec<Vec<TagFilter>> {
         vec![has("postal_code")],
         vec![has("addr:postcode")],
     ]
+}
+
+fn qualifies(rules: &[Vec<TagFilter>], tags: &Tags) -> bool {
+    rules.iter().any(|rule| rule.iter().all(|t| t.matches(tags)))
+}
+
+fn area_id(rel: Id) -> Id {
+    (rel as u32).wrapping_add(3_600_000_000) as Id
 }
 
 fn ic(p: crate::geo::Pt) -> IC {
@@ -61,7 +77,8 @@ const GROUP: usize = 2000;
 /// (areas whose relation is deleted or no longer qualifies disappear; a
 /// relation that qualifies but does not give an area keeps its stored one). The computation
 /// reads short-lived snapshots; the results go through external sorters
-/// and are written in one short transaction at the end.
+/// and are written in one short transaction at the end. The data must not
+/// change meanwhile (`Db::lock_updates`).
 pub fn make_areas(db: &Db) -> Result<AreaReport> {
     let tmp = crate::bulk::default_tmp(db.path()).with_file_name("areas-tmp");
     make_areas_with(db, &tmp, 256 << 20)
@@ -82,6 +99,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
         for rule in rules() {
             let pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
             for chunk in pairs.chunks(50_000) {
+                beat();
                 for r in f.at::<Relation>(chunk.to_vec())? {
                     if rule.iter().all(|t| t.matches(&r.tags)) {
                         ids.insert(r.id);
@@ -93,6 +111,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
         ids.sort_unstable();
         let mut order: Vec<(u64, Id)> = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(50_000) {
+            beat();
             for r in f.by_ids::<Relation>(chunk)? {
                 let (a, b) = cpp_index_order(r.idx);
                 order.push(((a as u64) << 32 | b as u64, r.id));
@@ -110,7 +129,9 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
         for id in gids {
             // Deleted since the candidates were collected.
             let Some(rel) = by_id.remove(&id) else { continue };
-            let (area, blocks) = match build(&f, rel, &mut report)? {
+            beat();
+            let built = built_or_logged(id, || build(rel, |ids| f.ways_untagged(ids), |ids| f.node_positions(ids), &mut report.remarks));
+            let (area, blocks) = match built {
                 Some(built) => built,
                 None => match stored_area(&snap, &f, id)? {
                     Some(old) => {
@@ -135,6 +156,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
             }
         }
     }
+    beat();
     let mut txn = db.write()?;
     for t in [Raw::Chunks(Table::Data(Kind::Area)), Raw::Chunks(Table::Meta(Kind::Area)), Raw::Ids(Kind::Area), Raw::Tags(Kind::Area), Raw::AreaBlocks] {
         txn.clear(t)?;
@@ -143,16 +165,87 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
     // tables that are empty or half written.
     let mut app = Appender::one_transaction(txn);
     crate::bulk::write_ids(&mut app, Kind::Area, &mut ids_s.finish()?)?;
+    beat();
     crate::bulk::write_chunks(&mut app, Table::Data(Kind::Area), &mut data.finish()?, crate::bulk::area_from)?;
+    beat();
     crate::bulk::write_tags(&mut app, Raw::Tags(Kind::Area), &mut tags.finish()?)?;
     let mut blocks = blocks_s.finish()?;
     while let Some((k, v)) = blocks.next()? {
+        beat();
         app.append(Raw::AreaBlocks, k, v)?;
     }
     app.txn().set_info("area_base", &base)?;
+    app.txn().set_info(VERSION_KEY, VERSION)?;
     app.commit()?;
     let _ = std::fs::remove_dir(tmp);
     Ok(report)
+}
+
+/// Whether the stored areas are those of the stored data. A program from
+/// before this version number changes the data and `osm_base` only.
+fn current(info: impl Fn(&str) -> Result<Option<String>>) -> Result<bool> {
+    let base = |k: &str| Ok::<_, anyhow::Error>(info(k)?.unwrap_or_default());
+    Ok(info(VERSION_KEY)?.as_deref() == Some(VERSION) && base("area_base")? == base("osm_base")?)
+}
+
+/// Build all areas if the stored ones are not current.
+pub fn make_areas_if_outdated(db: &Db) -> Result<()> {
+    let snap = db.snapshot()?;
+    if current(|k| snap.info(k))? {
+        return Ok(());
+    }
+    drop(snap);
+    crate::say!("building all areas; later updates build only those that change");
+    let start = std::time::Instant::now();
+    let r = make_areas(db)?;
+    crate::say!("built {} of {} candidate areas in {:.2?} ({} kept from the last build)", r.created, r.candidates, start.elapsed(), r.kept);
+    Ok(())
+}
+
+/// Set the time of the data, and that of the areas if they are current. Call
+/// it after `update`.
+pub fn set_base(txn: &mut WriteTxn, time: &str) -> Result<()> {
+    let current = current(|k| txn.info(k))?;
+    txn.set_info("osm_base", time)?;
+    if current {
+        txn.set_info("area_base", time)?;
+    }
+    Ok(())
+}
+
+/// Build the areas of the relations `rels`, which changed in this
+/// transaction, with the same result as `make_areas`. An area that fails
+/// with an error keeps its last state and does not hold up the update.
+/// Outdated areas are left to the next full build.
+pub fn update(txn: &mut WriteTxn, rels: &BTreeSet<Id>) -> Result<()> {
+    if !current(|k| txn.info(k))? {
+        return Ok(());
+    }
+    let rules = rules();
+    let rels: Vec<Id> = rels.iter().copied().collect();
+    for group in rels.chunks(GROUP) {
+        let mut gone: BTreeSet<Id> = group.iter().map(|id| area_id(*id)).collect();
+        let mut built = Vec::new();
+        for rel in super::by_ids::<Relation>(txn, group)? {
+            if !qualifies(&rules, &rel.tags) {
+                continue;
+            }
+            beat();
+            let id = rel.id;
+            gone.remove(&area_id(id));
+            built.extend(built_or_logged(id, || build(rel, |ids| super::by_ids(txn, ids), |ids| super::node_positions(txn, ids), &mut Vec::new())));
+        }
+        super::write_areas(txn, &gone, built)?;
+    }
+    Ok(())
+}
+
+/// The result of `build`, or `None` and a line in the log if it fails.
+fn built_or_logged(rel: Id, build: impl FnOnce() -> Result<Option<(Area, Blocks)>>) -> Option<(Area, Blocks)> {
+    guarded(build).unwrap_or_else(|e| {
+        crate::say!("the area of relation {rel} stays as it was: {e:#}");
+        None
+    })
 }
 
 /// The stored area of relation `rel_id` with its blocks. C++ replaces the area
@@ -161,7 +254,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
 /// China and India lost theirs for a day while their common border was being
 /// edited during the build).
 fn stored_area(snap: &crate::store::Snapshot, f: &Fetch, rel_id: Id) -> Result<Option<(Area, Blocks)>> {
-    let id = (rel_id as u32).wrapping_add(3_600_000_000) as Id;
+    let id = area_id(rel_id);
     let Some(area) = f.by_ids::<Area>(&[id])?.into_iter().next() else { return Ok(None) };
     let mut blocks = Blocks::new();
     for &tile in &area.used {
@@ -173,11 +266,17 @@ fn stored_area(snap: &crate::store::Snapshot, f: &Fetch, rel_id: Id) -> Result<O
 }
 
 /// The area of one candidate relation (C++ `make-area` of the rules).
-fn build(f: &Fetch, rel: Relation, report: &mut AreaReport) -> Result<Option<(Area, Blocks)>> {
+/// `ways` and `positions` look up ways and nodes; the tags of ways are not used.
+fn build<S: std::hash::BuildHasher>(
+    rel: Relation,
+    ways: impl FnOnce(&[Id]) -> Result<Vec<Way>>,
+    positions: impl FnOnce(&[Id]) -> Result<HashMap<Id, crate::geo::Pt, S>>,
+    remarks: &mut Vec<String>,
+) -> Result<Option<(Area, Blocks)>> {
     let way_ids: Vec<Id> = rel.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
-    let ways = f.ways_untagged(&way_ids)?;
+    let mut ways = ways(&way_ids)?;
     // Parity check over all member ways (C++ check_node_parity).
-    let mut odd: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
+    let mut odd: BTreeSet<Id> = BTreeSet::new();
     for w in &ways {
         if w.nodes.len() < 2 {
             continue;
@@ -188,14 +287,13 @@ fn build(f: &Fetch, rel: Relation, report: &mut AreaReport) -> Result<Option<(Ar
             }
         }
     }
-    let id = (rel.id as u32).wrapping_add(3_600_000_000) as Id;
+    let id = area_id(rel.id);
     if let Some(n) = odd.iter().next() {
-        report.remarks.push(format!("make-area: Node {n} is contained in an odd number of ways."));
+        remarks.push(format!("make-area: Node {n} is contained in an odd number of ways."));
         return Ok(None);
     }
     let nids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
-    let pos = f.node_positions(&nids)?;
-    let mut ways = ways;
+    let pos = positions(&nids)?;
     ways.sort_by_key(|w| (cpp_index_order(w.idx), w.id));
     let geoms: Vec<Vec<IC>> = ways
         .iter()
@@ -233,16 +331,21 @@ mod tests {
         (areas, blocks)
     }
 
-    /// `area` with `(pivot)` or a recursion clause does not give areas (it read
-    /// every area of the database).
-    #[test]
-    fn area_statement_with_pivot_or_recursion_gives_no_areas() {
-        let dir = std::env::temp_dir().join(format!("areas-pivot-{}", std::process::id()));
+    fn monaco(name: &str) -> (Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("areas-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("db")).unwrap();
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("compat/data/monaco.osm.gz");
         crate::import::import_file(&db, &file, &mut Default::default()).unwrap();
+        (db, dir)
+    }
+
+    /// `area` with `(pivot)` or a recursion clause does not give areas (it read
+    /// every area of the database).
+    #[test]
+    fn area_statement_with_pivot_or_recursion_gives_no_areas() {
+        let (db, dir) = monaco("pivot");
         make_areas(&db).unwrap();
         let types = |q: &str| -> Vec<String> {
             let p = match crate::exec::run(&db, &format!("[out:csv(::type;false)];{q}"), Vec::new(), &Default::default()) {
@@ -311,6 +414,214 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every stored area with its blocks.
+    fn areas(db: &Db) -> Vec<(Area, Blocks)> {
+        let snap = db.snapshot().unwrap();
+        let f = Fetch::new(&snap);
+        let mut ids: Vec<Id> = snap.all_chunks(Kind::Area).unwrap().into_iter().flat_map(|v| codec::decode_areas(v, Pick::All).unwrap()).map(|a| a.id).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|id| stored_area(&snap, &f, id - 3_600_000_000).unwrap().unwrap()).collect()
+    }
+
+    fn change_with_areas(db: &Db, xml: &str) {
+        let f = db.path().with_file_name("change.osc");
+        std::fs::write(&f, format!("<osmChange version=\"0.6\">{xml}</osmChange>")).unwrap();
+        crate::import::update_files(db, &[f], None, &mut Default::default()).unwrap();
+    }
+
+    fn square(id: u64, version: u32, kind: &str) -> String {
+        format!(r#"<relation id="{id}" version="{version}"><member type="way" ref="{}" role="outer"/><tag k="type" v="{kind}"/><tag k="name" v="Square"/></relation>"#, id - 10)
+    }
+
+    /// Two squares, relations 21 and 22, side by side.
+    fn squares(name: &str) -> (Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("areas-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        let mut xml = String::from("<create>");
+        for i in 0..2 {
+            let n = i * 4;
+            for (k, lat, lon) in [(1, 47.0, 8.0), (2, 47.0, 8.1), (3, 47.1, 8.1), (4, 47.1, 8.0)] {
+                xml += &format!(r#"<node id="{}" version="1" lat="{lat}" lon="{}"/>"#, n + k, lon + i as f64);
+            }
+            xml += &format!(r#"<way id="{}" version="1"><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/></way>"#, 11 + i, n + 1, n + 2, n + 3, n + 4, n + 1);
+            xml += &square(21 + i, 1, "boundary");
+        }
+        change_with_areas(&db, &(xml + "</create>"));
+        assert_eq!(areas(&db).len(), 2);
+        (db, dir)
+    }
+
+    /// Areas follow the data in the transaction of a diff, each step with the
+    /// result of a full build.
+    #[test]
+    fn diffs_build_the_areas_they_change() {
+        let (db, dir) = squares("diffs");
+        let mut last = areas(&db);
+        let way = |v: u32, end: u32| format!(r#"<modify><way id="11" version="{v}"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="{end}"/></way></modify>"#);
+        for (what, xml, changed, left) in [
+            ("a node of the ring moves", r#"<modify><node id="3" version="2" lat="47.2" lon="8.2"/></modify>"#.to_string(), true, 2),
+            ("an open ring keeps its area", way(2, 2), false, 2),
+            ("the ring is closed again", way(3, 1), false, 2),
+            ("another node moves", r#"<modify><node id="1" version="2" lat="46.9" lon="7.9"/></modify>"#.to_string(), true, 2),
+            ("the tags stop matching", format!("<modify>{}</modify>", square(21, 2, "route")), true, 1),
+            ("the tags match again", format!("<modify>{}</modify>", square(21, 3, "multipolygon")), true, 2),
+            ("the relation is deleted", r#"<delete><relation id="21" version="4"/></delete>"#.to_string(), true, 1),
+        ] {
+            change_with_areas(&db, &xml);
+            let now = areas(&db);
+            assert_eq!((now != last, now.len()), (changed, left), "{what}");
+            make_areas(&db).unwrap();
+            assert!(now == areas(&db), "{what}: not the areas of a full build");
+            last = now;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relation whose area cannot be built (here because of a node chunk that
+    /// cannot be read) keeps its area; the diff and the other areas are stored.
+    #[test]
+    fn failed_area_does_not_stop_the_diff() {
+        let (db, dir) = squares("failed");
+        let before = areas(&db);
+        let mut t = db.write().unwrap();
+        let cell = t.cells_of(Kind::Node, &[1]).unwrap()[&1];
+        let key = t.chunk_span(Table::Data(Kind::Node), &crate::store::chunk_key(cell, 1)).unwrap().key.unwrap();
+        t.put_chunk(Table::Data(Kind::Node), &key, b"broken").unwrap();
+        assert!(guarded(|| super::super::node_positions(&t, &[1])).is_err(), "node 1 can be read");
+        t.commit().unwrap();
+        change_with_areas(&db, &format!("<modify>{}</modify><delete><relation id=\"22\" version=\"2\"/></delete>", square(21, 2, "multipolygon")));
+        assert!(areas(&db) == before[..1], "area of relation 21");
+        let snap = db.snapshot().unwrap();
+        let rel = Fetch::new(&snap).by_ids::<Relation>(&[21]).unwrap().pop().unwrap();
+        assert!(rel.tags.iter().any(|(k, v)| k == "type" && v == "multipolygon"), "the diff is stored");
+        drop(snap);
+        // a full build does not stop either
+        let r = make_areas(&db).unwrap();
+        assert_eq!((r.created, r.kept), (1, 1));
+        assert!(areas(&db) == before[..1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_in_one_area_is_logged() {
+        assert!(built_or_logged(21, || panic!("broken geometry")).is_none());
+    }
+
+    #[test]
+    fn repaired_ways_build_their_areas() {
+        let (db, dir) = squares("repair");
+        let all = areas(&db);
+        let mut t = db.write().unwrap();
+        super::super::write_areas(&mut t, &[3_600_000_021].into(), Vec::new()).unwrap();
+        t.commit().unwrap();
+        super::super::check::repair_ways(&db, &[11]).unwrap();
+        assert!(areas(&db) == all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// All areas are built again after a change of the version, and after a
+    /// program that does not build areas has changed the data.
+    #[test]
+    fn outdated_areas_are_built_again() {
+        let (db, dir) = squares("outdated");
+        let all = areas(&db);
+        let base = |db: &Db, key: &str| db.snapshot().unwrap().info(key).unwrap();
+        let update_to = |db: &Db, time: &str| {
+            let none = dir.join("none.osc");
+            std::fs::write(&none, r#"<osmChange version="0.6"></osmChange>"#).unwrap();
+            crate::import::update_files(db, &[none], Some(time), &mut Default::default()).unwrap();
+            assert_eq!((base(db, "osm_base").as_deref(), base(db, "area_base").as_deref()), (Some(time), Some(time)));
+        };
+        let lose_one = |db: &Db, key: &str, value: &str| {
+            let mut t = db.write().unwrap();
+            super::super::write_areas(&mut t, &[3_600_000_021].into(), Vec::new()).unwrap();
+            t.set_info(key, value).unwrap();
+            t.commit().unwrap();
+        };
+        update_to(&db, "2026-12-01T00:00:00Z");
+        lose_one(&db, VERSION_KEY, VERSION);
+        update_to(&db, "2026-12-02T00:00:00Z");
+        assert_eq!(areas(&db).len(), 1, "current areas are not built again");
+        lose_one(&db, VERSION_KEY, "0");
+        update_to(&db, "2026-12-03T00:00:00Z");
+        assert!(areas(&db) == all, "another version");
+        assert_eq!(base(&db, VERSION_KEY).as_deref(), Some(VERSION));
+        lose_one(&db, "osm_base", "2026-12-04T00:00:00Z");
+        super::super::check::repair_ways(&db, &[12]).unwrap();
+        assert_eq!(base(&db, "area_base").as_deref(), Some("2026-12-03T00:00:00Z"), "a repair does not make old areas current");
+        update_to(&db, "2026-12-05T00:00:00Z");
+        assert!(areas(&db) == all, "a diff applied without its areas");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_into_a_database_with_areas() {
+        let (db, dir) = squares("import");
+        let import = |db: &Db, name: &str, xml: String, time: &str| -> Result<()> {
+            let f = dir.join(name);
+            if !xml.is_empty() {
+                std::fs::write(&f, format!(r#"<osm version="0.6">{xml}</osm>"#)).unwrap();
+            }
+            let mut r = Default::default();
+            crate::import::import_file(db, &f, &mut r)?;
+            crate::import::set_base_timestamp(db, Some(time), &r)
+        };
+        let is_current = |db: &Db| current(|k| db.snapshot().unwrap().info(k)).unwrap();
+        assert!(import(&db, "no-such-file.osm", String::new(), "").is_err());
+        assert!(is_current(&db), "a failed import");
+        import(&db, "more.osm", square(22, 2, "route"), "2026-12-01T00:00:00Z").unwrap();
+        assert!(is_current(&db));
+        assert_eq!(areas(&db).len(), 1, "relation 22 is not an area any more");
+        let mut t = db.write().unwrap();
+        t.set_info("osm_base", "2026-12-02T00:00:00Z").unwrap();
+        t.commit().unwrap();
+        import(&db, "more.osm", square(22, 3, "route"), "2026-12-03T00:00:00Z").unwrap();
+        assert!(!is_current(&db), "areas that were old before the import");
+        // the bulk import does not build areas
+        let empty = Db::open(&dir.join("empty")).unwrap();
+        make_areas(&empty).unwrap();
+        assert!(is_current(&empty));
+        crate::import::import_file(&empty, &dir.join("more.osm"), &mut Default::default()).unwrap();
+        assert!(!is_current(&empty));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The watchdog of `replicate` must see that a full build is running.
+    #[test]
+    fn full_build_marks_progress() {
+        let (db, dir) = monaco("beat");
+        let before = crate::replicate::BEATS_TEST.get();
+        let r = make_areas(&db).unwrap();
+        let beats = crate::replicate::BEATS_TEST.get() - before;
+        let blocks = stored(&db).1;
+        assert!(r.candidates > 20 && blocks > 20);
+        assert!(beats >= r.candidates + blocks, "{beats} marks for {} candidates and {blocks} blocks", r.candidates);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `VERSION` has to change with the areas that the code builds.
+    #[test]
+    fn other_areas_need_another_version() {
+        const RECORDED: (&str, u64) = ("1", 0xeb7e65819c531397);
+        let (db, dir) = monaco("version");
+        make_areas(&db).unwrap();
+        let mut lines = Vec::new();
+        db.dump_lines(&mut |l| {
+            if l.starts_with("a ") {
+                lines.push(l)
+            }
+        })
+        .unwrap();
+        lines.sort_unstable();
+        let mut h = rustc_hash::FxHasher::default();
+        lines.iter().for_each(|l| std::hash::Hasher::write(&mut h, l.as_bytes()));
+        let hash = std::hash::Hasher::finish(&h);
+        assert!((VERSION, hash) == RECORDED, "the code builds other areas than before: raise VERSION, then record it here with the hash {hash:#x}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn commits(db: &Db) -> u64 {
         db.snapshot().unwrap().info("commits").unwrap().unwrap().parse().unwrap()
     }
@@ -319,12 +630,7 @@ mod tests {
     /// tables empty or half written, whatever their size.
     #[test]
     fn rebuild_is_one_transaction() {
-        let dir = std::env::temp_dir().join(format!("areas-one-txn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = Db::open(&dir.join("db")).unwrap();
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("compat/data/monaco.osm.gz");
-        crate::import::import_file(&db, &file, &mut Default::default()).unwrap();
+        let (db, dir) = monaco("one-txn");
         make_areas(&db).unwrap();
         let full = stored(&db);
         assert!(full.0 > 20 && full.1 >= full.0, "{full:?}");

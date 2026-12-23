@@ -3,6 +3,7 @@
 //! many diffs must hold the same elements and index entries as one that
 //! was loaded with the final state, and every table must agree with the
 //! elements (id index, tag index, relation members, pending entries, boxes).
+//! The areas built with the diffs must be those of a full build.
 
 use heed::types::Bytes;
 use overpass::geo::{Cell, Pt, Rect, anchor_cell};
@@ -10,6 +11,7 @@ use overpass::import::{ImportReport, apply_reader, import_file, update_files};
 use overpass::model::*;
 use overpass::store::codec::{self, Pick};
 use overpass::store::{Db, tag_prefix};
+use overpass::update::areas;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -206,6 +208,23 @@ fn random_members(r: &mut Rng, m: &Model) -> Vec<(u8, u64, String)> {
     out
 }
 
+/// Members and tags, for some relations those of an area.
+fn random_relation(r: &mut Rng, m: &Model) -> (Vec<(u8, u64, String)>, TagList) {
+    if r.chance(60) {
+        return (random_members(r, m), random_tags(r));
+    }
+    let mut rings = BTreeSet::new();
+    for _ in 0..20 {
+        if let Some(id) = pick_key(r, &m.ways) {
+            let nodes = &m.ways[&id].0;
+            if nodes.len() > 3 && nodes.first() == nodes.last() {
+                rings.insert(id);
+            }
+        }
+    }
+    (rings.into_iter().take(3).map(|id| (1, id, "outer".into())).collect(), vec![("postal_code".into(), format!("{}", r.below(9)))])
+}
+
 fn initial(r: &mut Rng, nodes: u64) -> Model {
     let mut m = Model::default();
     for id in 1..=nodes {
@@ -226,7 +245,7 @@ fn initial(r: &mut Rng, nodes: u64) -> Model {
     for _ in 0..nodes / 60 {
         let id = m.next_id;
         m.next_id += 1;
-        let rel = (random_members(r, &m), random_tags(r));
+        let rel = random_relation(r, &m);
         m.rels.insert(id, rel);
         m.version(2, id);
     }
@@ -307,13 +326,13 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
             84..=86 => {
                 let id = m.next_id;
                 m.next_id += 1;
-                let rel = (random_members(r, m), random_tags(r));
+                let rel = random_relation(r, m);
                 m.rels.insert(id, rel);
                 s += &format!("<create>{}</create>\n", m.rel_xml(id));
             }
             87..=91 => {
                 let Some(id) = pick_key(r, &m.rels) else { continue };
-                let rel = (random_members(r, m), random_tags(r));
+                let rel = random_relation(r, m);
                 m.rels.insert(id, rel);
                 s += &format!("<modify>{}</modify>\n", m.rel_xml(id));
             }
@@ -598,6 +617,19 @@ fn same(a: &Dump, b: &Dump, what: &str) {
     assert!(out.is_empty(), "{what}:\n{}", out.join("\n"));
 }
 
+/// The sorted lines of the area tables in `dbdump`.
+fn stored_areas(db: &Db) -> Vec<String> {
+    let mut lines = Vec::new();
+    db.dump_lines(&mut |l| {
+        if l.starts_with("a ") {
+            lines.push(l)
+        }
+    })
+    .unwrap();
+    lines.sort_unstable();
+    lines
+}
+
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("fuzz-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -615,19 +647,30 @@ fn run(seed: u64, nodes: u64, rounds: usize, ops: usize) {
     {
         let db = Db::open(&d.join("inc")).unwrap();
         import_file(&db, &f, &mut ImportReport::default()).unwrap();
+        areas::make_areas(&db).unwrap();
         let mut round = 0;
         while round < rounds {
             let mut t = db.write().unwrap();
+            let mut rep = ImportReport::default();
             for _ in 0..1 + r.below(3) {
                 let n = 1 + r.below(ops as u64) as usize;
                 let diff = random_diff(&mut r, &mut m, n);
-                let mut rep = ImportReport::default();
                 apply_reader(&mut t, BufReader::new(diff.as_bytes()), &mut rep).unwrap();
                 assert!(rep.skipped.is_empty(), "{:?}", rep.skipped);
                 round += 1;
             }
+            areas::update(&mut t, &rep.touched_relations).unwrap();
             t.commit().unwrap();
         }
+    }
+    {
+        let db = Db::open(&d.join("inc")).unwrap();
+        let with_diffs = stored_areas(&db);
+        areas::make_areas(&db).unwrap();
+        // hardly any way is complete in a database that starts empty
+        let n = with_diffs.iter().filter(|l| l.starts_with("a data ")).count();
+        assert!(nodes == 0 || n > 10, "{n} areas");
+        assert!(with_diffs == stored_areas(&db), "seed {seed}: areas after {rounds} diffs and after a full build");
     }
     let inc = dump(&d.join("inc"), "incremental");
     // the final state: bulk import, and applied as changes to an empty database

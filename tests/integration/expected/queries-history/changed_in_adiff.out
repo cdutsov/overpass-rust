@@ -71,5 +71,24 @@ HTTP 200
   <way id="1800000010" visible="false" version="2" timestamp="2026-03-01T12:00:00Z" changeset="990000002" uid="900002" user="Mapper Two"/>
 </new>
 </action>
+<action type="modify">
+<old>
+  <relation id="3972274" version="2" timestamp="2023-04-13T19:09:08Z" changeset="0" uid="0" user="">
+    <member type="way" ref="298792894" role="outer"/>
+    <member type="way" ref="298792888" role="inner"/>
+    <tag k="landuse" v="forest"/>
+    <tag k="name" v="Sattelwald"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+</old>
+<new>
+  <relation id="3972274" version="3" timestamp="2026-03-01T12:00:00Z" changeset="990000003" uid="900003" user="Mapper Three">
+    <member type="way" ref="298792894" role="outer"/>
+    <tag k="landuse" v="forest"/>
+    <tag k="name" v="Sattelwald"/>
+    <tag k="type" v="multipolygon"/>
+  </relation>
+</new>
+</action>
 
 </osm>

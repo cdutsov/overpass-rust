@@ -64,7 +64,12 @@ Update semantics (`osm-backend/area_updater.cc`):
   (`update_area_ids` 83-115, `update_area_tags_*`).
 - Areas are **never deleted** otherwise. A relation that stops matching the rules, or that becomes invalid, keeps
   its old area forever. Nothing calls `set_id_deleted`.
+  overpass-rust deletes the area of a relation that is deleted or stops matching the rules. A relation that matches
+  but has open rings keeps its old area.
 - Writes are buffered and flushed when more than 512Ki blocks are pending, at the end of the run, and before `print`/`is_in`.
+
+overpass-rust builds the areas of the relations that a diff touches (the relation, its ways or their nodes) at the end
+of the transaction that applies the diff.
 
 ## 3. Creating areas
 
