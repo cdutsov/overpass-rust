@@ -8,6 +8,7 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 ```sh
 cargo build --release --locked
 cargo test --release --locked                       # "unit tests" in CI, with Rust 1.99.1
+cargo test --release --locked --test store_fuzz -- --ignored   # "random diffs" in CI
 cargo clippy --locked --all-targets -- -D warnings  # "lint" in CI
 .github/scripts/phrasing.py                         # "AI phrasing" in CI
 cargo test --release --locked --lib <name>          # one test
