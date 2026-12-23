@@ -227,6 +227,20 @@ def check_server(server):
     return failed
 
 
+def check_lock(run, db):
+    """The commands that change the data do not run next to each other."""
+    import fcntl
+    failed = []
+    with open(f"{db}/update.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        change = HERE / "change-2.osc"
+        for cmd in (["import", change], ["update", change], ["replicate", "--once"], ["make-areas"], ["check-ways", "--repair"]):
+            done = run(*cmd)
+            if done.returncode == 0 or done.stdout or "another command" not in done.stderr:
+                failed.append(f"{cmd[0]} next to another command")
+    return failed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("extract", help="liechtenstein-260101.osm.pbf from Geofabrik")
@@ -243,11 +257,12 @@ def main():
         run("current", "import", args.extract)
         run("current", "make-areas", "--quiet")
         run("history", "import", "--attic", args.extract)
+        # the first update builds all areas, the second those that it changes
         run("history", "update", HERE / "change-1.osc", "--timestamp", "2026-02-02T00:00:00Z")
         run("history", "update", HERE / "change-2.osc", "--timestamp", "2026-03-02T00:00:00Z")
-        run("history", "make-areas", "--quiet")
         run("made-up", "import", HERE / "made-up.osh", "--timestamp", "2024-01-01T00:00:00Z")
         run("made-up", "make-areas", "--quiet")
+        failed += check_lock(lambda *cmd: subprocess.run([args.bin, "--db", f"{tmp}/current", *map(str, cmd)], capture_output=True, text=True), f"{tmp}/current")
         for db, queries in (("current", "queries"), ("history", "queries-history"), ("made-up", "queries-made-up")):
             with Server(args.bin, f"{tmp}/{db}", args.port) as server:
                 n, bad = check_queries(server, queries, args.record)

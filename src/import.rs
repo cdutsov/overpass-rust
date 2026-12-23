@@ -1,11 +1,12 @@
 //! Loading files into the database.
 
 use crate::bulk::{self, BulkOptions, Loader};
-use crate::model::{format_timestamp, stamp_of};
+use crate::model::{Id, format_timestamp, stamp_of};
 use crate::store::Db;
 use crate::update::pbf::PbfHeader;
 use crate::update::{self, Change};
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,8 @@ pub struct ImportReport {
     /// Elements of a diff that could not be read and were left out, with
     /// the reason (`apply_reader`).
     pub skipped: Vec<String>,
+    /// Relations that the applied changes touched (`update::areas::update`).
+    pub touched_relations: BTreeSet<Id>,
 }
 
 #[derive(Clone, Debug)]
@@ -110,7 +113,7 @@ fn apply_batch(txn: &mut crate::store::WriteTxn, batch: &mut Vec<Change>, report
     }
     report.elements += batch.len();
     report.batches += 1;
-    update::apply(txn, std::mem::take(batch))?;
+    report.touched_relations.extend(update::apply(txn, std::mem::take(batch))?.touched_relations);
     txn.flush_indexes()
 }
 
@@ -140,8 +143,10 @@ pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, repor
 }
 
 /// Apply OsmChange (or OSM) files and the new data timestamp as one
-/// transaction: readers see all of it or nothing, also after a crash.
+/// transaction: readers see all of it or nothing, also after a crash. The
+/// areas of the relations they touch are built again.
 pub fn update_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, report: &mut ImportReport) -> Result<()> {
+    update::areas::make_areas_if_outdated(db)?;
     let mut txn = db.write()?;
     let size = batch_size();
     for f in files {
@@ -155,8 +160,9 @@ pub fn update_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, report:
         })?;
         apply_batch(&mut txn, &mut batch, report)?;
     }
+    update::areas::update(&mut txn, &report.touched_relations)?;
     if let Some(ts) = base_timestamp(timestamp, report) {
-        txn.set_info("osm_base", &ts)?;
+        update::areas::set_base(&mut txn, &ts)?;
     }
     txn.commit()
 }
@@ -265,6 +271,7 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     })?;
     let mut txn = txn.expect("open transaction");
     apply_batch(&mut txn, &mut batch, report)?;
+    update::areas::update(&mut txn, &report.touched_relations)?;
     if steps {
         txn.delete_info(crate::store::IMPORT_RUNNING)?;
     }
@@ -325,7 +332,7 @@ fn report_skipped() {
 pub fn set_base_timestamp(db: &Db, value: Option<&str>, report: &ImportReport) -> Result<()> {
     let mut txn = db.write()?;
     if let Some(ts) = base_timestamp(value, report) {
-        txn.set_info("osm_base", &ts)?;
+        update::areas::set_base(&mut txn, &ts)?;
     }
     if let Some(h) = &report.replication {
         if let Some(s) = h.sequence {

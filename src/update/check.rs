@@ -78,6 +78,7 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
 /// Compute the given ways again from their nodes, in one transaction.
 pub fn repair_ways(db: &Db, ways: &[Id]) -> Result<()> {
     let mut txn = db.write()?;
-    super::apply_with(&mut txn, Vec::new(), ways)?;
+    let stats = super::apply_with(&mut txn, Vec::new(), ways)?;
+    super::areas::update(&mut txn, &stats.touched_relations.into_iter().collect())?;
     txn.commit()
 }

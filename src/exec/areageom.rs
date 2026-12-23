@@ -5,7 +5,7 @@
 //! Area geometry, ported from the C++ implementation (docs/spec/areas.md).
 //!
 //! Two models exist:
-//! - DB areas (built by `make-areas`): polylines per 2^20 x 2^20 "block
+//! - DB areas (built by `update::areas`): polylines per 2^20 x 2^20 "block
 //!   tile", tested by casting a ray south (`check_area_block`).
 //! - Implicit areas (closed ways): segments per 2^16 node tile, tested with
 //!   an L-shaped path from the tile's south-west corner (`Tilewise`).

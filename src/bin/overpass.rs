@@ -58,7 +58,7 @@ enum Cmd {
         #[arg(long, env = "OVERPASS_HISTORY_SINCE")]
         since: Option<String>,
     },
-    /// Apply OsmChange files in one transaction.
+    /// Apply OsmChange files in one transaction, with the areas they change.
     Update {
         files: Vec<PathBuf>,
         #[arg(long)]
@@ -66,6 +66,7 @@ enum Cmd {
     },
     /// Keep the database current with replication diffs (minutely, hourly or
     /// daily), e.g. https://planet.openstreetmap.org/replication/minute.
+    /// Areas are updated with the data; the first run builds all of them.
     Replicate {
         /// Replication base URL (default: from the header of the imported .pbf).
         #[arg(long)]
@@ -88,7 +89,7 @@ enum Cmd {
         timeout: u64,
     },
     /// Build areas from multipolygon/boundary relations (C++ areas.osm3s rules),
-    /// replacing the stored ones.
+    /// replacing the stored ones. `replicate` and `update` keep them current.
     MakeAreas {
         /// Memory for sorting, in MiB.
         #[arg(long, default_value_t = 256)]
@@ -168,6 +169,7 @@ fn main() -> Result<()> {
             };
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
+            let _lock = db.lock_updates()?;
             let start = Instant::now();
             let mut report = ImportReport::default();
             let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
@@ -192,6 +194,7 @@ fn main() -> Result<()> {
         Cmd::Update { files, timestamp } => {
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
+            let _lock = db.lock_updates()?;
             let start = Instant::now();
             let mut report = ImportReport::default();
             overpass::import::update_files(&db, &files, timestamp.as_deref(), &mut report)?;
@@ -200,6 +203,7 @@ fn main() -> Result<()> {
         Cmd::Replicate { url, sequence, once, interval, batch, timeout } => {
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
+            let _lock = db.lock_updates()?;
             let opts = overpass::replicate::ReplicateOptions { url, sequence, once, interval: std::time::Duration::from_secs(interval), batch, timeout: std::time::Duration::from_secs(timeout) };
             overpass::replicate::run(&db, &opts)?;
         }
@@ -217,6 +221,7 @@ fn main() -> Result<()> {
         Cmd::CheckWays { sample, seed, repair } => {
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
+            let _lock = repair.then(|| db.lock_updates()).transpose()?;
             let (n, problems) = overpass::update::check::check_ways(&db, sample, seed)?;
             for p in &problems {
                 println!("way {}: {}", p.way, p.what);
@@ -235,6 +240,7 @@ fn main() -> Result<()> {
         Cmd::MakeAreas { memory, quiet } => {
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
+            let _lock = db.lock_updates()?;
             let start = Instant::now();
             let tmp = cli.db.join("areas-tmp");
             let r = overpass::update::areas::make_areas_with(&db, &tmp, memory << 20)?;

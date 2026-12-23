@@ -279,7 +279,7 @@ impl Relation {
     }
 }
 
-/// A DB area built by `make-areas`. Its geometry lives in per-tile blocks
+/// A DB area (`update::areas`). Its geometry lives in per-tile blocks
 /// stored separately (see `exec::areageom`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Area {

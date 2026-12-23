@@ -175,6 +175,10 @@ their nodes changes, or return nothing with `around` at a pole.
 On the Germany extract, both programs applied 36 hours of diffs. The answers stayed identical
 except where the Overpass API database itself became inconsistent.
 
+Areas change together with the data, while Overpass API builds them in a separate loop. An area
+is removed when its relation is deleted or its tags no longer make it an area. Overpass API keeps
+such areas forever.
+
 ### Extensions to Overpass QL
 
 Overpass API returns a parse error for the following two extensions.
@@ -197,14 +201,16 @@ B=target/release/overpass
 
 $B --db data/db import region.osm.pbf          # also .osm/.osc, .gz/.bz2; bulk load scales to the planet
 $B --db data/db make-areas                     # areas from multipolygon/boundary relations
-$B --db data/db replicate                      # apply replication diffs, keep running
+$B --db data/db replicate                      # apply replication diffs with their areas, keep running
 $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
 
-For a server that stays up to date, run `serve` and `replicate` at the same time, and `make-areas`
-from time to time to rebuild the areas. `overpass <command> --help` lists the options of each
-command.
+For a server that stays up to date, run `serve` and `replicate` at the same time. `replicate` downloads
+new diffs and applies them. `update` applies diff files you already have. Both also update the areas.
+Their first run after an `import` builds all areas, about 30 minutes for the planet. Run `make-areas`
+yourself only for a database that does not receive diffs. `overpass <command> --help` lists the options
+of each command.
 
 Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull

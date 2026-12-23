@@ -223,6 +223,48 @@ fn loop_keeps_progress_counts_failures_and_recovers() {
     assert_eq!(node(&db, 12).unwrap().1.unwrap().version, 2);
 }
 
+/// `replicate` builds all areas of a database without them, then those that a
+/// diff changes, in the transaction of the diff.
+#[test]
+fn areas_follow_the_diffs() {
+    let (url, files) = feed();
+    let (db, _d) = fresh("areas");
+    apply(&db, &osc("<modify>\n<way id=\"100\" version=\"2\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"10\"/><nd ref=\"9\"/><nd ref=\"1\"/></way>\n<relation id=\"200\" version=\"2\"><member type=\"way\" ref=\"100\" role=\"\"/><tag k=\"postal_code\" v=\"1\"/></relation>\n</modify>\n")).unwrap();
+    let put = |seq: u64, id: u64, lat: &str, lon: &str| {
+        let mut f = files.lock().unwrap();
+        let st = format!("sequenceNumber={seq}\ntimestamp=2026-11-17T22\\:{:02}\\:00Z\n", seq - 100).into_bytes();
+        f.insert(format!("/minute/000/000/{seq:03}.osc.gz"), gz(&osc(&format!("<modify>\n<node id=\"{id}\" version=\"2\" lat=\"{lat}\" lon=\"{lon}\"/>\n</modify>\n"))));
+        f.insert(format!("/minute/000/000/{seq:03}.state.txt"), st.clone());
+        f.insert("/minute/state.txt".into(), st);
+    };
+    let in_area = |lat: &str| {
+        let p = overpass::exec::run(&db, &format!("[out:csv(::id;false)];is_in({lat},35.9305);out ids;"), Vec::new(), &Default::default()).map_err(|(_, e)| e).unwrap();
+        String::from_utf8(p.w).unwrap().lines().any(|id| id == "3600000200")
+    };
+    let commits = || db.snapshot().unwrap().info("commits").unwrap().unwrap().parse::<u64>().unwrap();
+    let opts = ReplicateOptions { url: Some(url), sequence: None, once: true, interval: Duration::from_millis(50), batch: 60, timeout: Duration::from_secs(10) };
+    put(101, 30, "-6.2", "35.8");
+    assert!(!in_area("-6.1385"));
+    assert_eq!(step(&db, &opts).unwrap(), 1);
+    assert_eq!((in_area("-6.1385"), in_area("-6.145")), (true, false), "the first run builds all areas");
+    put(102, 1, "-6.16", "35.93");
+    let before = commits();
+    assert_eq!(step(&db, &opts).unwrap(), 1);
+    assert!(in_area("-6.145"), "a corner of the area moved");
+    assert_eq!(commits() - before, 1, "one transaction");
+    let s = db.snapshot().unwrap();
+    assert_eq!(s.info("area_base").unwrap(), s.info("osm_base").unwrap());
+}
+
+#[test]
+fn one_command_changes_the_data_at_a_time() {
+    let (db, _d) = fresh("lock");
+    let lock = db.lock_updates().unwrap();
+    assert!(format!("{:#}", db.lock_updates().unwrap_err()).contains("another command"));
+    drop(lock);
+    db.lock_updates().unwrap();
+}
+
 /// A feed that answers state files (sequence 101) and stalls on diffs: with
 /// `trickle` it sends the headers and then a byte a second, so that only the
 /// time limit of the whole request ends it; else it sends nothing.
