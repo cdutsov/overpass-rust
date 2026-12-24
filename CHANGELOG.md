@@ -21,6 +21,10 @@ reproduces.
   `check-ways --repair` can run at a time on the same database. A second
   command exits with an error. Stop `replicate` before running any of the
   others.
+- Queries by id find ways and relations with ids of 4294967296 (2^32) and
+  above, also at a past date. Overpass API stores these ids in 32 bits and
+  returns nothing. In OpenStreetMap these ids are still below that. Existing
+  databases can be used as they are.
 
 ### Fixed
 

@@ -594,8 +594,7 @@ impl<'s, W: Write> Engine<'s, W> {
             sources.push(std::mem::take(T::from_set_mut(&mut given)));
         }
         if let Some(ids) = &plan.ids {
-            let ids: Vec<Id> = if T::KIND == Kind::Node { ids.clone() } else { ids.iter().copied().filter(|i| *i <= u32::MAX as u64).collect() };
-            sources.push(self.f.by_ids::<T>(&ids)?);
+            sources.push(self.f.by_ids::<T>(ids)?);
         }
         // With an input set (`node.a(w.b)`), a down recursion that refers to
         // more elements than the smallest input set holds is tested on the
