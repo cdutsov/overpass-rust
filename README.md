@@ -203,6 +203,9 @@ and 128 for a way.
 `out` sorts by id in both programs. `out qt`, `foreach` and `convert` go through the elements by their
 place on the map, and ways, relations and areas come in a different order than in Overpass API.
 
+`[diff:]`, `[adiff:]` and `compare()` match elements made by `convert` or `make` in set order when they
+differ only in id. Overpass API can match them in another order and report different ids.
+
 When a node of a way is missing from the data, as at the edge of an extract, `out geom`, `out bb` and
 `out center` use the nodes that exist. Overpass API leaves out the geometry of some of these ways and
 puts the missing nodes of others at latitude -91.
