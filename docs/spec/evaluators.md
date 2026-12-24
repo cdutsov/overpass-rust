@@ -46,17 +46,19 @@ full-match recognisers.
 
 Consequences that must be reproduced:
 
-* `INT("0x10") = 16`, `INT(" 7") = 7`, `INT("7 ")` fails, `INT("+5") = 5`, `INT("1e3")` fails (`DBL` = 1000),
-  `INT("99999999999999999999") = 9223372036854775807`.
+* `INT("0x10") = 16`, `INT(" 7") = 7`, `INT("+5") = 5`, `INT("99999999999999999999") = 9223372036854775807`.
+* `1e3` is not an integer for `INT`. Operators and functions then try `DBL` or `PDBL`, which read it as 1000, so
+  `"1e3"+"1"` is `1001`. `::id` (§11.1) accepts integers only. `"7 "` is not an integer either, and `DBL` does not
+  accept it; `PDBL` reads 7.
 * `DBL("NaN")`, `DBL("nan")`, `DBL("inf")`, `DBL("-Infinity")` succeed. Hence the evaluator's own
   output `"NaN"` **is a number** for every later operation (`number("x") + 1` → `"nan"`).
   `"NaD"`, `"NaW"` are not numbers.
 * `PDBL("information") = inf` (consumes `inf`), `PDBL("nano") = nan`, `PDBL("5.5m") = 5.5`,
   `PDBL("1e") = 1`, `PDBL("-.")` fails, `PDBL(".e1")` fails.
 
-**A leading zero, different in overpass-rust.** C++ reads `INT("010")` as octal 8, and `INT("08")` and `INT("099")`
-fail there (`DBL` gives 8 and 99). Tag values such as `ref=010` are decimal numbers, so overpass-rust reads
-`INT("010") = 10`, `INT("08") = 8` and `INT("099") = 99`. Hexadecimal and binary integers are read as in C++.
+**A leading zero, different in overpass-rust.** C++ reads `INT("010")` as octal 8. `08` and `099` are not
+integers there, and `DBL` reads them as 8 and 99. Tag values such as `ref=010` are decimal numbers, so
+overpass-rust reads `INT("010") = 10`, `INT("08") = 8` and `INT("099") = 99`. Hexadecimal and binary integers are read as in C++.
 
 Suffix extraction `double_suffix(s)` (`utils.h:90`): if `s==""` → `""`. Run `strtod`; if errno==0 and
 ≥1 char consumed: skip whitespace after the number and return the remainder; otherwise `""`.
