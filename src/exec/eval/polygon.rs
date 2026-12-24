@@ -214,16 +214,35 @@ fn meet((a, b): Edge, (c, d): Edge) -> Vec<P> {
     out
 }
 
+/// Southwest corner of the bounding box, in longitude then latitude order.
+fn lower((a, b): &Edge) -> P {
+    (a.0.min(b.0), a.1.min(b.1))
+}
+
+fn candidates(edges: &[Edge], i: usize) -> impl Iterator<Item = (usize, Edge)> + '_ {
+    let (a, b) = edges[i];
+    // The edges are sorted by their southwest corner. On one meridian
+    // this lets the search stop as soon as the next edge is too far north.
+    let upper = (a.0.max(b.0), a.1.max(b.1));
+    edges.iter().copied().enumerate().skip(i + 1).take_while(move |(_, e)| lower(e) <= upper)
+}
+
 /// The edges cut until they meet at their ends only. A cut on the grid can
 /// lead to another one. It ends, as every piece spans a unit of the grid.
 fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
     loop {
         edges.retain(|e| e.0 != e.1);
-        edges.sort_unstable_by_key(|(a, b)| a.0.min(b.0));
+        edges.sort_unstable_by_key(lower);
         let mut cuts: Vec<Vec<P>> = vec![Vec::new(); edges.len()];
         for (i, &(a, b)) in edges.iter().enumerate() {
             let mut held = 0;
-            for (j, &(c, d)) in edges.iter().enumerate().skip(i + 1).take_while(|(_, (c, d))| c.0.min(d.0) <= a.0.max(b.0)) {
+            for (j, (c, d)) in candidates(&edges, i) {
+                if (j - i) % 1024 == 0 {
+                    if thread_expired() || !thread_hold(held) {
+                        return Vec::new();
+                    }
+                    held = 0;
+                }
                 if c.1.min(d.1) > a.1.max(b.1) || c.1.max(d.1) < a.1.min(b.1) {
                     continue;
                 }
@@ -528,6 +547,14 @@ mod tests {
             assert_eq!((west, east), if line[2].1 < 0.0 { (-180.0, 0.0) } else { (0.0, line[1].1.max(line[2].1)) }, "{line:?}");
         }
         assert_eq!(poly(&[&[(90.0, 0.0), (89.95, 0.0), (89.95, 1.0)]]), [[(89.95, 0.0), (89.95, 1.0), (90.0, 1.0), (90.0, 0.0), (89.95, 0.0)]]);
+    }
+
+    #[test]
+    fn edges_on_one_meridian_only_check_their_neighbours() {
+        let mut edges: Vec<Edge> = (0..8000).rev().map(|y| ((0, y + 1), (0, y))).collect();
+        edges.sort_unstable_by_key(lower);
+        let pairs = (0..edges.len()).map(|i| candidates(&edges, i).count()).sum::<usize>();
+        assert_eq!(pairs, edges.len() - 1);
     }
 
     #[test]
