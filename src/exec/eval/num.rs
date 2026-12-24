@@ -1,5 +1,5 @@
 //! Number recognition and formatting with the C library semantics the C++
-//! evaluators rely on (`strtoll` base 0, `strtod`, `%.14g`, `%.Nf`).
+//! evaluators rely on (`strtoll`, `strtod`, `%.14g`, `%.Nf`).
 //! See docs/spec/evaluators.md §1.
 
 fn is_c_space(b: u8) -> bool {
@@ -7,6 +7,7 @@ fn is_c_space(b: u8) -> bool {
 }
 
 /// `strtoll(s, &end, 0)` consuming the whole string; overflow saturates.
+/// Unlike in C++, a leading zero does not mean octal: `ref=010` is 10.
 pub fn int(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.is_empty() {
@@ -32,8 +33,6 @@ pub fn int(s: &str) -> Option<i64> {
     } else if b.get(i) == Some(&b'0') && matches!(b.get(i + 1), Some(b'b' | b'B')) && matches!(b.get(i + 2), Some(b'0' | b'1')) {
         // glibc >= 2.38 (C23) accepts binary literals; the reference build does.
         (2, i + 2)
-    } else if b.get(i) == Some(&b'0') {
-        (8, i)
     } else {
         (10, i)
     };
@@ -187,12 +186,6 @@ pub fn dbl(s: &str) -> Option<f64> {
     (n == s.len()).then_some(v)
 }
 
-/// `atof(s)`: the longest leading number, 0 when the text does not start
-/// with one ("abc", "LAT", "None"), NaN for "nan", infinity for "inf".
-pub fn atof(s: &str) -> f64 {
-    strtod_prefix(s).map(|(v, _, _)| v).unwrap_or(0.0)
-}
-
 /// `strtod` on a prefix, failing on range errors.
 pub fn pdbl(s: &str) -> Option<f64> {
     if s.is_empty() {
@@ -293,10 +286,13 @@ mod tests {
 
     #[test]
     fn int_semantics() {
-        assert_eq!(int("010"), Some(8));
+        assert_eq!(int("010"), Some(10));
+        assert_eq!(int("-007"), Some(-7));
+        assert_eq!(int("000"), Some(0));
         assert_eq!(int("0x10"), Some(16));
-        assert_eq!(int("08"), None);
-        assert_eq!(int("099"), None);
+        assert_eq!(int("0b11"), Some(3));
+        assert_eq!(int("08"), Some(8));
+        assert_eq!(int("0x"), None);
         assert_eq!(int(" 7"), Some(7));
         assert_eq!(int("7 "), None);
         assert_eq!(int("+5"), Some(5));

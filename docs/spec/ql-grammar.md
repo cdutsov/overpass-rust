@@ -221,7 +221,7 @@ Notes:
 | `[out:F]` | format-specific config (below) | `output`, `output-config` | `F ∈ {xml, json, csv, custom, popup}`, else **parse** error `Unknown output format: F`. Default `xml`. `F` may be quoted. overpass-rust also takes `pbf` (`output.md` §14). |
 | `[timeout:V]` | all tokens up to `]` appended with single spaces | `timeout` | default `180`. `V` → `strtoll(base 0)` then optional suffix `ki`/`Mi`/`Gi` (×2^10/2^20/2^30) or `k`/`M`/`G` (×10^3/10^6/10^9), optionally after one space; anything else or ≤0 → `For the attribute "timeout" of the element "osm-script" the only allowed values are positive integers optionally with suffix "ki", "Mi", or "Gi".` Quirk: leading `0` = **octal** (`[timeout:010]` = 8 s **[verified]**). |
 | `[maxsize:V]` | same as timeout | `element-limit` | default `536870912`; message `… "element-limit" of the element "osm-script" …`. `[maxsize:2Mi]` lexes `2` `Mi` → `"2 Mi"` → OK. |
-| `[bbox:s,w,n,e]` | up to three `, TEXT` | `bbox` (joined with `,`) | fewer than 4 → `A bounding box needs four comma-separated values.`; `Latitudes in bounding boxes must be between -90.0 and 90.0.`; `Longitudes in bounding boxes must be between -180.0 and 180.0.` |
+| `[bbox:s,w,n,e]` | up to three `, TEXT` | `bbox` (joined with `,`) | fewer than 4 → `A bounding box needs four comma-separated values.`; `Latitudes in bounding boxes must be between -90.0 and 90.0.`; `Longitudes in bounding boxes must be between -180.0 and 180.0.` A word → 0; overpass-rust: error (§6.4). |
 | `[date:T]` | — | `date` | **unsupported** (attic). Format `yyyy-mm-ddThh:mm:ssZ`. |
 | `[diff:T1(,T2)?]` | optional `, TEXT` | `from`=T1, `date`=T2 | **unsupported** |
 | `[adiff:T1(,T2)?]` | optional `, TEXT` | as diff + `augmented=deletions` | **unsupported** |
@@ -300,7 +300,9 @@ Then optional `into`, then `expect ";"`.
 
 Quirks (all **[verified]**; port SHOULD reproduce since they silently change results):
 - `[K=]`, `[K=""]`, `[K!=""]` are **dropped** without error (test 124). If that leaves `TYPE;` it becomes an empty
-  query error.
+  query error. **Not in overpass-rust:** it compares with the empty value. `[K=""]` matches elements that have `K`
+  with an empty value, `[K!=""]` all others, also those without `K`. `[K=]` and `[K!=]` →
+  `Value expected - ']' found.` The XML query language keeps the behaviour of C++: `<has-kv k="K" v=""/>` ≡ `[K]`.
 - `[K!]` ≡ `[K]` (negation without operator is ignored at query build time; `query.cc:100-139`).
 - `[K ! = V]` ≡ `[K=V]` (step 5 resets negation); `[K!=V]` must use the single token `!=`.
 - `[K~""]` and `[K!~""]` ≡ `[K]` (empty regex means "no regex").
@@ -316,8 +318,7 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
 (`']' expected - '|' found.`), so no query that it accepts changes.
 - Each `V` is a TEXT: `[place="isolated dwelling"|hamlet]`, `[layer=-1|-2]`. A `|` inside quotes belongs to the
   value: `[K="a|b"]` is the one value `a|b`.
-- Empty values are left out: `[K=a|""]` ≡ `[K=a]`, and `[K=""|""]` is dropped, as `[K=""]` is. A value given twice
-  counts once.
+- The empty value counts as any other: `[K=a|""]` matches `K=a` and an empty `K`. A value given twice counts once.
 - `[K=a|]` → `Value expected - ']' found.`; `[K=|a]` → `Value expected - '|' found.`; `[K=a||b]` →
   `']' expected - '||' found.` (one token, §2.3); `[K=a|b,i]` → `']' expected - ',' found.`
 - The XML query language does not have lists: `v="a|b"` is one value.
@@ -336,7 +337,7 @@ leaf** of the tree; if that leaf is a `NUMTOK`, it is `bbox` when the root is `,
 
 | Surface syntax | Leftmost | Tree shape accepted | Internal stmt | Errors / quirks |
 |---|---|---|---|---|
-| `(S,W,N,E)` | NUMTOK | `,(,(,(S,W),N),E)` | `bbox-query` s,w,n,e | not exactly 4 → `bbox requires four arguments`. W/N/E are `atof`'d raw tokens: non-numeric silently → 0 (`(50,abc,51,8)` accepted **[verified]**); quoted first value → `Unknown query clause`. Range checks are static: `For the attribute "s" of the element "bbox-query" the only allowed values are floats between -90.0 and 90.0.` (same for n; w/e ±180), `The value of attribute "n" … must always be greater or equal than the value of attribute "s".` |
+| `(S,W,N,E)` | NUMTOK | `,(,(,(S,W),N),E)` | `bbox-query` s,w,n,e | not exactly 4 → `bbox requires four arguments`. W/N/E are `atof`'d raw tokens: non-numeric silently → 0 (`(50,abc,51,8)` accepted **[verified]**), an error in overpass-rust (below); quoted first value → `Unknown query clause`. Range checks are static: `For the attribute "s" of the element "bbox-query" the only allowed values are floats between -90.0 and 90.0.` (same for n; w/e ±180), `The value of attribute "n" … must always be greater or equal than the value of attribute "s".` |
 | `(ID)` | NUMTOK | leaf | `id-query` type, ref | `(1,2)` → `bbox requires four arguments` — lists need `id:` |
 | `(id:ID{,ID})` | `id` | `,(…,:(id,ID1)…)` | `id-query` ref, ref_1… | ids via `atoll`; `0`/non-numeric → `For the attribute "ref" of the element "id-query" the only allowed values are positive integers.` (negative ids wrap to huge uint64 and are accepted **[verified]** — port SHOULD reject); TYPE `derived` → `… "type" of the element "id-query" the only allowed values are "node", "way", "relation", or "area".` |
 | `(around[.SET]:R)` | `around` | `:(around \| .(around,SET), R)` | `around` from, radius | R decoded (quotes OK). Missing `:` → `around requires the radius as first argument` |
@@ -375,6 +376,12 @@ ARG interpretation (in this priority order):
 - else `way_cnt`/`way_link`: `:N` (lower=upper=N) or `:L-U` / `:L-` (tree `-(L,U)`).
 - else → `A recursion of type '<NAME>' cannot have restrictions.`
 - A compound role (`(r:"a"+"b")`) → `Simple role token expected, structured syntax tree found.`
+
+**Coordinates that are not numbers.** C++ reads the values of a box, of `around`, of `is_in`, of `out geom(…)` and of
+`[bbox:…]` with `atof`: a word is 0 (`(around:50,LAT,LON)` searches at 0,0), `NaN` finds nothing, and a quoted radius
+is its leading number (`"50m"` = 50). overpass-rust refuses each value that is not a finite number:
+`Number expected - 'LAT' found.` A number in quotes is that number (C++ reads 0 for a quoted box or `around`
+coordinate). In the XML query language a word is still 0.
 
 ### 6.5 Statement synthesis (:1173-1268)
 Let C = tag/item clauses, P = paren filters, F = input set after TYPE.
@@ -623,13 +630,14 @@ double-quoted with only `"`/`\` escaped; numbers reformatted (`50.0`→`50`); de
 
 MUST reproduce (silently change results or acceptance): §2.3 tokenization rules incl. `-.`/`:::` pitfalls; XML
 detection by leading `<`; mandatory `;` after settings and after every non-block statement; stray `;` is an error;
-dropped empty-value filters; `[K!]`≡`[K]`; `[K ! = V]`≡`[K=V]`; `[K~""]`≡`[K]`; left-associative ternary;
+`[K!]`≡`[K]`; `[K ! = V]`≡`[K=V]`; `[K~""]`≡`[K]`; left-associative ternary;
 first-role-only for `(r:…)`; `(<.S)` ignores `S`; octal `[timeout:010]`; header flag "anything but `false`";
 filter dispatch by leftmost token (quoted first bbox value fails).
 
-SHOULD fix but flag (treat as errors in the port, document divergence): `(poly)`/`(newer)` without `:` silently
-yielding nothing; non-numeric bbox/around coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names;
-decoder-B `\u` bug; unpaired surrogates; `[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
+SHOULD fix but flag (treat as errors in the port, document divergence): dropped empty-value filters (compared with
+the empty value in the port); `(poly)`/`(newer)` without `:` silently yielding nothing; non-numeric bbox/around
+coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names; decoder-B `\u` bug; unpaired surrogates;
+`[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
 
 Added: lists of values in tag filters, `[K=V|V…]` and `[K!=V|V…]`, and `[!~KR]` (§6.3).
 

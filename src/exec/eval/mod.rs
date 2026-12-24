@@ -1515,14 +1515,24 @@ mod tests {
             (BinOp::And, "true", "", "0"),
             (BinOp::And, "false", "false", "1"),
             (BinOp::Or, "", "", "0"),
-            (BinOp::Eq, "010", "8", "1"),
-            (BinOp::Eq, "010", "10", "0"),
+            (BinOp::Add, "010", "1", "11"),
+            (BinOp::Add, "0x10", "1", "17"),
+            (BinOp::Eq, "010", "8", "0"),
+            (BinOp::Eq, "010", "10", "1"),
+            (BinOp::Lt, "010", "9", "0"),
             (BinOp::Eq, "NaN", "NaN", "0"),
             (BinOp::Ne, "NaN", "NaN", "1"),
         ];
         for (op, l, r, want) in cases {
             assert_eq!(binary(op, l, r), want, "{l:?} {op:?} {r:?}");
         }
+    }
+
+    #[test]
+    fn leading_zeros_are_decimal() {
+        assert_eq!(min_max(["010", "9"].into_iter(), false, false), "9");
+        assert_eq!(min_max(["010", "9"].into_iter(), true, false), "10");
+        assert_eq!(min_max(["010", "0x1", "a"].into_iter(), true, false), "a");
     }
 
     /// `printed_ll` is what printing a coordinate with 7 decimals and

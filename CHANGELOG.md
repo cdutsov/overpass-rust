@@ -32,6 +32,28 @@ reproduces.
   returns nothing. In OpenStreetMap these ids are still below that. Existing
   databases can be used as they are.
 
+### Changed
+
+- `[name=""]` finds the elements that have a `name` tag with an empty value,
+  and `[name!=""]` all others, also those without a name. Before, both filters
+  were ignored, as on Overpass API: `node(1)[name=""]` returned node 1. An
+  empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
+  which were also ignored, are parse errors. In the XML query language
+  `<has-kv k="name" v=""/>` still finds every element with a name.
+- Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11
+  and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
+  Overpass API. This changes calculations and comparisons with tag values
+  such as `ref=010`.
+- A word in place of a coordinate or a radius is a parse error:
+  `node(around:50,LAT,LON)` answers "Number expected - 'LAT' found." Since
+  0.3.2 a word was read as 0, as on Overpass API, so this query searched at
+  0,0 and found nothing. The same holds for `NaN` and `None`, and for a quoted
+  text that is not a number (`"50m"` was read as 50 in a radius). It applies
+  to `around`, boxes, `[bbox:...]`, `is_in` and `out geom(...)`. The error
+  stops the whole query, also when its other statements have real
+  coordinates. Numbers in quotes still work. The XML query language still
+  reads a word as 0.
+
 ### Fixed
 
 - `[adiff:]` no longer reports an element as created when it existed at the

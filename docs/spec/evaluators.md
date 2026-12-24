@@ -40,20 +40,25 @@ full-match recognisers.
 
 | name | C++ | accepts | value |
 |---|---|---|---|
-| `INT(s)` | `try_int64`: `s != ""` and `strtoll(s, &end, 0)` consumed the **whole** string | optional ws, optional `+`/`-`, then base‑0 integer: `0x`/`0X` hex, leading `0` = **octal**, else decimal. glibc ≥ 2.38 (C23 mode, the default for g++) also accepts `0b`/`0B` binary — environment dependent, see §13 | `i64`; **overflow saturates** to `i64::MAX`/`i64::MIN` and still counts as success (errno ignored) |
+| `INT(s)` | `try_int64`: `s != ""` and `strtoll(s, &end, 0)` consumed the **whole** string | optional ws, optional `+`/`-`, then base‑0 integer: `0x`/`0X` hex, leading `0` = **octal** (decimal in overpass-rust, below), else decimal. glibc ≥ 2.38 (C23 mode, the default for g++) also accepts `0b`/`0B` binary — environment dependent, see §13 | `i64`; **overflow saturates** to `i64::MAX`/`i64::MIN` and still counts as success (errno ignored) |
 | `DBL(s)` | `try_double`: `s != ""` and `strtod` consumed the whole string | optional ws, sign, decimal with optional fraction/exponent (`1.`, `.5`, `1e3`, `1E-3`), hex floats (`0x1p3`, `0x1A`), `inf`, `infinity`, `nan`, `nan(chars)` — all case-insensitive | `f64`; overflow → ±inf, underflow → 0/denormal, still success (errno ignored) |
 | `PDBL(s)` | `try_starts_with_double`: `s != ""`, `strtod` consumed ≥1 char **and errno == 0** | any *prefix* of the above; rest ignored | `f64`; **fails on ERANGE** (`1e400`, `1e-400`) |
 
 Consequences that must be reproduced:
 
-* `INT("010") = 8`, `INT("0x10") = 16`, `INT("08")` fails (but `DBL("08") = 8`), `INT("099")` fails (`DBL` = 99),
-  `INT(" 7") = 7`, `INT("7 ")` fails, `INT("+5") = 5`, `INT("1e3")` fails (`DBL` = 1000),
-  `INT("99999999999999999999") = 9223372036854775807`.
+* `INT("0x10") = 16`, `INT(" 7") = 7`, `INT("+5") = 5`, `INT("99999999999999999999") = 9223372036854775807`.
+* `1e3` is not an integer for `INT`. Operators and functions then try `DBL` or `PDBL`, which read it as 1000, so
+  `"1e3"+"1"` is `1001`. `::id` (§11.1) accepts integers only. `"7 "` is not an integer either, and `DBL` does not
+  accept it; `PDBL` reads 7.
 * `DBL("NaN")`, `DBL("nan")`, `DBL("inf")`, `DBL("-Infinity")` succeed. Hence the evaluator's own
   output `"NaN"` **is a number** for every later operation (`number("x") + 1` → `"nan"`).
   `"NaD"`, `"NaW"` are not numbers.
 * `PDBL("information") = inf` (consumes `inf`), `PDBL("nano") = nan`, `PDBL("5.5m") = 5.5`,
   `PDBL("1e") = 1`, `PDBL("-.")` fails, `PDBL(".e1")` fails.
+
+**A leading zero, different in overpass-rust.** C++ reads `INT("010")` as octal 8. `08` and `099` are not
+integers there, and `DBL` reads them as 8 and 99. Tag values such as `ref=010` are decimal numbers, so
+overpass-rust reads `INT("010") = 10`, `INT("08") = 8` and `INT("099") = 99`. Hexadecimal and binary integers are read as in C++.
 
 Suffix extraction `double_suffix(s)` (`utils.h:90`): if `s==""` → `""`. Run `strtod`; if errno==0 and
 ≥1 char consumed: skip whitespace after the number and return the remainder; otherwise `""`.
@@ -271,8 +276,8 @@ operand → `""`.
 | `C ? A : B` | `TRUE(C)` → evaluate and return `A`, else `B` (lazy). Missing branch → `""`; missing condition → `"0"` | `ternary_operator.cc:110` |
 
 "Both INT" means **both** sides pass; mixing an int with a non-int double falls to the double path.
-Non-transitive equality results from octal parsing: `"010"=="8"` → `1`, `"010"=="10"` → `0`,
-`"010"=="10.0"` → `1`, `"99"=="099"` → `1`; saturation: `"99999999999999999999"=="99999999999999999998"` → `1`.
+With the octal numbers of C++ `"010"=="8"` → `1`, `"010"=="10"` → `0` and `"010"=="10.0"` → `1`; overpass-rust gives
+`0`, `1` and `1`. `"99"=="099"` → `1` in both; saturation: `"99999999999999999999"=="99999999999999999998"` → `1`.
 
 NaN sign: x86‑64 produces a *negative* default NaN for invalid operations on non-NaN operands
 (`0/0`, `inf-inf`, `0*inf`) and propagates an existing NaN operand unchanged (first operand wins if
@@ -380,7 +385,7 @@ Operators/functions/ternaries forward the position to their children; element fu
 
 | function | result |
 |---|---|
-| `number(s)` | `INT(s)` → `I(v)` (so `number("010")="8"`, `number("0x10")="16"`, `number(" 12")="12"`); else `PDBL(s)` → `G14(v)` (`"3."`→`3`, `"1e12"`→`1000000000000`, `"5.5m"`→`5.5`, `"12 "`→`12`, `"information"`→`inf`, `"nano"`→`nan`); else `"NaN"` (`""`, `"-."`, `"1e400"`, `"1e-400"`) |
+| `number(s)` | `INT(s)` → `I(v)` (so `number("010")="10"`, in C++ `"8"`, `number("0x10")="16"`, `number(" 12")="12"`); else `PDBL(s)` → `G14(v)` (`"3."`→`3`, `"1e12"`→`1000000000000`, `"5.5m"`→`5.5`, `"12 "`→`12`, `"information"`→`inf`, `"nano"`→`nan`); else `"NaN"` (`""`, `"-."`, `"1e400"`, `"1e-400"`) |
 | `is_number(s)` | same tests → `"1"`/`"0"` (`is_number("5 apples")="1"`, `is_number("")="0"`) |
 | `suffix(s)` | `double_suffix(s)` (§1.2): `""`→`""`, `"1e100"`→`""`, `"5.5m"`→`m`, `"200 "`→`""`, `"40 m/s"`→`m/s`, `"4 2"`→`2`, `"3,14"`→`,14`, `"1e"`→`e`, `"9 3/4"`→`3/4`, `"abc"`→`""` |
 | `abs(s)` | like `number` but absolute value (`abs(i64::MIN)` stays negative): `"-3.14"`→`3.14`, `"-1e12"`→`1000000000000`, `"-42"`→`42`, `"-."`→`NaN` |
@@ -774,7 +779,7 @@ sorted by `(key,value)` at creation; then special `_…` tags appended):
 ## 13. Quirk checklist / environment notes
 
 1. `G14` everywhere for doubles, `I` for ints, `FIX3` for `length`/`angle`, `FIX7` for `lat`/`lon`.
-2. Octal (`010`=8) and hex (`0x10`=16) integers in all int paths (`+ - * ==`, `number`, `sum`,
+2. Octal (`010`=8; decimal in overpass-rust) and hex (`0x10`=16) integers in all int paths (`+ - * ==`, `number`, `sum`,
    `min/max`, `::id`). Binary `0b101`=5 **only if** the reference binary was built against glibc ≥ 2.38
    in C23 mode — probe the reference with `make t v="0b11"+"0";` (`3` vs `0b110`).
 3. Integer overflow: parsing saturates, arithmetic wraps.
