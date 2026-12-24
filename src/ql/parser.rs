@@ -404,7 +404,7 @@ impl Parser {
                 if key == "timeout" {
                     s.timeout = n.min(u32::MAX as u64) as u32;
                 } else {
-                    s.maxsize = n;
+                    s.maxsize = Some(n);
                 }
             }
             "bbox" => {
@@ -2091,9 +2091,9 @@ mod tests {
             assert_eq!(parse(&format!("[timeout:{v}];node(1);")).unwrap().settings.timeout, seconds, "{v}");
         }
         assert!(parse("[timeout:00];node(1);").is_err());
-        assert_eq!(parse("[maxsize:010Mi];node(1);").unwrap().settings.maxsize, 10 << 20);
+        assert_eq!(parse("[maxsize:010Mi];node(1);").unwrap().settings.maxsize, Some(10 << 20));
         assert_eq!(parse(r#"<osm-script timeout="010"/>"#).unwrap().settings.timeout, 10);
-        assert_eq!(parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize, 2 << 20);
+        assert_eq!(parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize, Some(2 << 20));
         // An empty XML script is valid, as in C++ (an empty result).
         assert!(parse("<osm-script/>").unwrap().stmts.is_empty());
         let s = parse("node[a!~b];").unwrap();

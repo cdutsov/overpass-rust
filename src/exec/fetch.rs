@@ -99,7 +99,7 @@ pub struct MemBudget {
     pub sets: std::sync::atomic::AtomicU64,
     /// What the running statement decoded, and what is kept beside the sets.
     pub bytes: std::sync::atomic::AtomicU64,
-    max: u64,
+    pub(super) max: u64,
 }
 
 impl MemBudget {
