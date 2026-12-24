@@ -3812,7 +3812,7 @@ mod tests {
         // [maxsize:] and 10%
         let ends = |maxsize: u64| crate::exec::run(&db, &format!("[maxsize:{maxsize}];{all};out count;"), Vec::new(), &crate::exec::RunOptions::default()).map(|_| ()).map_err(|(_, e)| e.to_string());
         assert_eq!(ends(set), Ok(()));
-        assert_eq!(ends(set * 9 / 10), Err(format!("runtime error: Query run out of memory using about {} MB of RAM.", set * 99 / 100 >> 20)));
+        assert_eq!(ends(set * 9 / 10), Err(format!("runtime error: Query run out of memory using about {} MB of RAM.", (set * 99 / 100) >> 20)));
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
