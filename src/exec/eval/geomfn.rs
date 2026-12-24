@@ -236,12 +236,36 @@ pub fn hull(g: &DGeom) -> DGeom {
     if ring.len() < 3 {
         return DGeom::LineString(ring);
     }
-    DGeom::Polygon(polygon(&[ring]))
+    let rings = polygon(&[ring]);
+    if rings.is_empty() {
+        return DGeom::LineString(vec![w, e]);
+    }
+    DGeom::Polygon(rings)
 }
 
 /// `poly(l1, l2, ...)`: every argument with a line geometry becomes a ring,
-/// closed when it is open; lines of fewer than 2 points are skipped.
+/// closed when it is open; lines of fewer than 2 points are skipped. Without
+/// an area there is no geometry.
 pub fn make_polygon(gs: &[DGeom]) -> DGeom {
     let rings: Vec<Vec<LatLon>> = gs.iter().filter_map(|g| g.line()).collect();
-    DGeom::Polygon(polygon(&rings))
+    let rings = polygon(&rings);
+    if rings.is_empty() { DGeom::Null } else { DGeom::Polygon(rings) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_without_area_have_a_valid_center() {
+        let row = DGeom::LineString(vec![(47.0, 9.0), (47.0, 9.02), (47.0, 9.05)]);
+        assert!(matches!(hull(&row), DGeom::LineString(l) if l == [(47.0, 9.0), (47.0, 9.05)]));
+        let across = DGeom::LineString(vec![(47.0, 179.98), (47.0, -180.0), (47.0, -179.97)]);
+        assert!(matches!(hull(&across), DGeom::LineString(l) if l == [(47.0, 179.98), (47.0, -179.97)]));
+        for flat in [vec![(47.0, 9.0), (47.001, 9.001), (47.0, 9.0)], vec![(47.0, 9.0)]] {
+            let got = make_polygon(&[DGeom::LineString(flat)]);
+            assert!(matches!(got, DGeom::Null) && got.center().is_none());
+        }
+        assert!(matches!(make_polygon(&[]), DGeom::Null));
+    }
 }
