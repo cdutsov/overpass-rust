@@ -7,12 +7,11 @@ use super::{Engine, geom::way_vertices_by_state};
 use crate::geo::{BBox, Pt};
 use crate::model::*;
 use crate::output::flags::*;
-use crate::output::{DGeom, GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds};
+use crate::output::{GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds};
 use crate::ql::ast::{Expr, OutOpts, Stmt};
 use crate::update::Stored;
 use anyhow::Result;
 use rustc_hash::FxHashMap as HashMap;
-use std::cmp::Ordering;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -195,155 +194,35 @@ fn compare_entries<T: Compared>(lhs: &mut [Entry<T>], rhs: Vec<Entry<T>>, out: &
     }
 }
 
-fn dgeom_center(g: &DGeom) -> Option<LatLon> {
-    g.center()
-}
-
-fn compare_points(a: &[LatLon], b: &[LatLon]) -> Ordering {
-    if a.len() != b.len() {
-        return a.len().cmp(&b.len());
-    }
-    for (p, q) in a.iter().zip(b) {
-        match p.partial_cmp(q) {
-            Some(Ordering::Equal) | None => {}
-            Some(o) => return o,
-        }
-    }
-    Ordering::Equal
-}
-
-/// `compare_geometry` of `set_comparison.cc`.
-fn compare_geometry(l: &DGeom, r: &DGeom) -> Ordering {
-    match (dgeom_center(l), dgeom_center(r)) {
-        (Some(a), Some(b)) => match a.partial_cmp(&b) {
-            Some(Ordering::Equal) | None => {}
-            Some(o) => return o,
-        },
-        (Some(_), None) => return Ordering::Less,
-        (None, Some(_)) => return Ordering::Greater,
-        (None, None) => {}
-    }
-    match (l.components(), r.components()) {
-        (Some(a), Some(b)) => {
-            if a.len() != b.len() {
-                return a.len().cmp(&b.len());
-            }
-            for (p, q) in a.iter().zip(b) {
-                let o = compare_geometry(p, q);
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            return Ordering::Equal;
-        }
-        (Some(_), None) => return Ordering::Greater,
-        (None, Some(_)) => return Ordering::Less,
-        (None, None) => {}
-    }
-    match (l.line(), r.line()) {
-        (Some(a), Some(b)) => return compare_points(&a, &b),
-        (Some(_), None) => return Ordering::Less,
-        (None, Some(_)) => return Ordering::Greater,
-        (None, None) => {}
-    }
-    match (l.multiline(), r.multiline()) {
-        (Some(a), Some(b)) => {
-            if a.len() != b.len() {
-                return a.len().cmp(&b.len());
-            }
-            for (p, q) in a.iter().zip(&b) {
-                let o = compare_points(p, q);
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            Ordering::Equal
-        }
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => Ordering::Equal,
-    }
-}
-
-/// `Derived_Structure_Handle::operator<`, as an ordering.
-fn compare_derived(l: &Derived, r: &Derived) -> Ordering {
-    let center = |d: &Derived| d.geom.as_ref().and_then(dgeom_center);
-    match (center(l), center(r)) {
-        (Some(a), Some(b)) => match a.partial_cmp(&b) {
-            Some(Ordering::Equal) | None => {}
-            Some(o) => return o,
-        },
-        (Some(_), None) => return Ordering::Less,
-        (None, Some(_)) => return Ordering::Greater,
-        (None, None) => {}
-    }
-    match (&l.geom, &r.geom) {
-        (Some(a), Some(b)) => {
-            let o = compare_geometry(a, b);
-            if o != Ordering::Equal {
-                return o;
-            }
-        }
-        (Some(_), None) => return Ordering::Less,
-        (None, Some(_)) => return Ordering::Greater,
-        (None, None) => {}
-    }
-    let links = |t: &(String, String)| t.0 == "_next" || t.0 == "_previous";
-    let (mut i, mut j) = (0, 0);
-    while i < l.tags.len() && j < r.tags.len() {
-        if l.tags[i] == r.tags[j] {
-            i += 1;
-            j += 1;
-        } else if links(&l.tags[i]) {
-            i += 1;
-        } else if links(&r.tags[j]) {
-            j += 1;
-        } else {
-            return l.tags[i].cmp(&r.tags[j]);
-        }
-    }
-    while i < l.tags.len() && links(&l.tags[i]) {
-        i += 1;
-    }
-    while j < r.tags.len() && links(&r.tags[j]) {
-        j += 1;
-    }
-    if j < r.tags.len() {
-        Ordering::Less
-    } else if i < l.tags.len() {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    }
-}
-
-/// `compute_deriveds`: derived elements present on one side only.
+/// Derived elements on one side only. Without `::id` they get new ids on each side, so
+/// elements that differ only in id cancel too, after those with the same id.
 fn diff_derived(lhs: &[Derived], rhs: &[Derived], out: &mut DiffSet) {
-    let mut l: Vec<&Derived> = lhs.iter().collect();
-    let mut r: Vec<&Derived> = rhs.iter().collect();
-    // The comparison ignores the id. Keep equal elements in set order
-    // so the last ones on the longer side are left over.
-    l.sort_by(|a, b| compare_derived(a, b));
-    r.sort_by(|a, b| compare_derived(a, b));
-    let (mut i, mut j) = (0, 0);
-    while i < l.len() && j < r.len() {
-        match compare_derived(l[i], r[j]) {
-            Ordering::Less => {
-                out.lhs_derived.push(l[i].clone());
-                i += 1;
-            }
-            Ordering::Greater => {
-                out.rhs_derived.push(r[j].clone());
-                j += 1;
-            }
-            Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
+    fn tags(d: &Derived) -> impl PartialEq + std::fmt::Debug + '_ {
+        d.tags.iter().filter(|t| t.0 != "_next" && t.0 != "_previous").collect::<Vec<_>>()
+    }
+    // both sides are sorted by id
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    let (mut left, mut right) = (lhs.iter().peekable(), rhs.iter().peekable());
+    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
+        let (a_goes, b_goes) = (a.id <= b.id, b.id <= a.id);
+        let same = a.id == b.id && a.geom == b.geom && tags(a) == tags(b);
+        l.extend(left.next_if(|_| a_goes).filter(|_| !same));
+        r.extend(right.next_if(|_| b_goes).filter(|_| !same));
+    }
+    l.extend(left);
+    r.extend(right);
+    let content = |d: &Derived| format!("{:?}", (&d.geom, tags(d)));
+    let mut open: HashMap<String, std::collections::VecDeque<&Derived>> = HashMap::default();
+    for d in l {
+        open.entry(content(d)).or_default().push_back(d);
+    }
+    for d in r {
+        if open.get_mut(&content(d)).and_then(|v| v.pop_front()).is_none() {
+            out.rhs_derived.push(d.clone());
         }
     }
-    out.lhs_derived.extend(l[i..].iter().map(|d| (*d).clone()));
-    out.rhs_derived.extend(r[j..].iter().map(|d| (*d).clone()));
+    out.lhs_derived.extend(open.into_values().flatten().cloned());
+    out.lhs_derived.sort_by_key(|d| d.id);
 }
 
 /// Box of the valid positions, as `Double_Coords`: through the quantized
