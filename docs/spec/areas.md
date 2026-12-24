@@ -411,7 +411,7 @@ Per element type (expensive filter, 262-392):
 
 ## 8. `is_in` (`<coord-query>`, `statements/coord_query.cc`)
 Syntax: `is_in;`, `.s is_in;`, `is_in(lat,lon);`, `… ->.t;`. XML: `<coord-query from lat lon into/>`. If `lat` or `lon` is given, both
-are parsed with `atof` and checked: `For the attribute "lat" of the element "coord-query" the only allowed values are floats between -90.0 and 90.0.`
+are parsed with `atof` (overpass-rust refuses a value that is not a number, `ql-grammar.md` §6.4) and checked: `For the attribute "lat" of the element "coord-query" the only allowed values are floats between -90.0 and 90.0.`
 (and the same for lon with -180.0 and 180.0). An empty attribute fails as well. lat=100 is the internal "absent" sentinel.
 
 Input points: the (lat,lon) pair if given (the input set is then ignored), else every node of the input set (ways, relations and areas in the

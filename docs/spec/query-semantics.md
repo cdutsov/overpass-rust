@@ -199,7 +199,7 @@ and then **continues with a full scan** of that element type (applying the remai
 
 ## 5. `bbox` — `(s,w,n,e)`
 
-Parsing: `atof` on each value. Static errors (statement not executed): `s`/`n` outside [-90,90] or empty, `n < s`, `w`/`e` outside [-180,180] or empty (`bbox_query.cc:150-195`; messages `For the attribute "s" of the element "bbox-query" the only allowed values are floats between -90.0 and 90.0.` etc., `The value of attribute "n" of the element "bbox-query" must always be greater or equal than the value of attribute "s".`). `w > e` is allowed and means the box crosses the antimeridian.
+Parsing: `atof` on each value; overpass-rust refuses a value that is not a number (`ql-grammar.md` §6.4). Static errors (statement not executed): `s`/`n` outside [-90,90] or empty, `n < s`, `w`/`e` outside [-180,180] or empty (`bbox_query.cc:150-195`; messages `For the attribute "s" of the element "bbox-query" the only allowed values are floats between -90.0 and 90.0.` etc., `The value of attribute "n" of the element "bbox-query" must always be greater or equal than the value of attribute "s".`). `w > e` is allowed and means the box crosses the antimeridian.
 
 **Nodes** (integer test, `bbox_filter.cc:39-58`), inclusive on all sides:
 ```

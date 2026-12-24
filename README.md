@@ -183,6 +183,9 @@ such areas forever.
 
 Expressions read `010` as 10; Overpass API reads it as the octal number 8.
 
+A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
+reads it as 0.
+
 ### Extensions to Overpass QL
 
 Overpass API returns a parse error for the following two extensions.
