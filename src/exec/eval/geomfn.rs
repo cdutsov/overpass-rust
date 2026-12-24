@@ -2,7 +2,7 @@
 //! (docs/spec/evaluators.md §10).
 
 use crate::geo::{V3, cartesian, great_circle_dist};
-use super::rhr::rhr_polygon;
+use super::polygon::polygon;
 use crate::output::{DGeom, LatLon};
 
 fn gc(a: LatLon, b: LatLon) -> f64 {
@@ -236,15 +236,12 @@ pub fn hull(g: &DGeom) -> DGeom {
     if ring.len() < 3 {
         return DGeom::LineString(ring);
     }
-    // RHR_Polygon_Geometry(Free_Polygon_Geometry({ring})): the ring is closed
-    // and normalised like any `poly()` input.
-    DGeom::Polygon(rhr_polygon(&[ring]))
+    DGeom::Polygon(polygon(&[ring]))
 }
 
-/// `poly(l1, l2, ...)`: every argument with a line geometry becomes a ring of
-/// a `Free_Polygon_Geometry` (fewer than 2 points skipped, open rings closed),
-/// which is then normalised to a right-hand-rule polygon (§10.4).
+/// `poly(l1, l2, ...)`: every argument with a line geometry becomes a ring,
+/// closed when it is open; lines of fewer than 2 points are skipped.
 pub fn make_polygon(gs: &[DGeom]) -> DGeom {
     let rings: Vec<Vec<LatLon>> = gs.iter().filter_map(|g| g.line()).collect();
-    DGeom::Polygon(rhr_polygon(&rings))
+    DGeom::Polygon(polygon(&rings))
 }

@@ -168,22 +168,22 @@ fn memory_scope_gives_back() {
     assert!(mem.add(5000).is_ok());
 }
 
-/// An edge of a polygon through a pole is interpolated with 7 x 10^6 points
-/// (100 MB and more), and a ring can have thousands of them: 40 took a server
-/// with 3 GB down. The points count against the memory limit of the query.
+/// An edge of a polygon from a pole to the equator gets 900 points, and a
+/// ring can have thousands of them. The points count against the memory
+/// limit of the query.
 #[test]
 fn polygon_edges_through_a_pole_count_as_memory() {
     on_query_thread(|| {
         let (db, dir) = fresh("pole");
-        let ring = |n: usize| (1..=n).map(|i| format!("pt(90,0),pt(0,{i})")).collect::<Vec<_>>().join(",");
-        for q in [format!("[timeout:20];make x ::geom=poly(lstr({}));out geom;", ring(40)), format!("[timeout:20];make x ::geom=hull(poly(lstr({})));out geom;", ring(40)), format!("[timeout:20];node(1);convert x ::geom=poly(lstr({}));out geom;", ring(500))] {
+        let ring = |n: usize| (1..=n).map(|i| format!("pt(90,0),pt(0,{})", i as f64 / 50.0)).collect::<Vec<_>>().join(",");
+        for q in ["make x ::geom=poly(lstr({}));out geom;", "make x ::geom=hull(poly(lstr({})));out geom;", "node(1);convert x ::geom=poly(lstr({}));out geom;"] {
+            let q = format!("[timeout:20][maxsize:1000];{}", q.replace("{}", &ring(6000)));
             let start = Instant::now();
             let (_, err) = query(&db, &q);
-            let err = err.unwrap_or_else(|| panic!("{}: no error", &q[..60]));
-            assert!(err.contains("Query run out of memory"), "{err}");
+            assert_eq!(err.as_deref(), Some("runtime error: Query run out of memory using about 1024 MB of RAM."), "{}", &q[..60]);
             assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
         }
-        // an edge near a pole, as before
+        // an edge near a pole
         let (out, err) = query(&db, "[out:csv(n)];make x ::geom=poly(lstr(pt(89,0),pt(89,120),pt(89,-120))),n=1;out geom;");
         assert_eq!((out.as_str(), err), ("n\n1\n", None));
         let _ = std::fs::remove_dir_all(dir);

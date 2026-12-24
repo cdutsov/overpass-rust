@@ -101,6 +101,16 @@ reproduces.
   stops the whole query, also when its other statements have real
   coordinates. Numbers in quotes still work. The XML query language still
   reads a word as 0.
+- `poly()` and `hull()` return polygons with fewer points: one every 0.1
+  degrees on long edges, where Overpass API puts one every 0.0065 degrees.
+  Edges shorter than that keep their two ends. Rings start at their
+  westernmost point, and outer rings come before holes. Outer rings run
+  counterclockwise and holes clockwise. Overpass API gives some small rings
+  the other direction, and a ring around the south pole as well.
+- In a difference (`[diff:]`, `[adiff:]`, `compare`), elements made by
+  `convert` or `make` that are equal except for their id cancel each other out
+  in the order of their set. Which of them are left over can differ from
+  Overpass API.
 
 ### Fixed
 

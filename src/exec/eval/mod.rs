@@ -7,7 +7,7 @@
 
 pub mod geomfn;
 pub mod num;
-pub mod rhr;
+pub mod polygon;
 
 use super::Engine;
 use super::query::{Plan, QElem};
