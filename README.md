@@ -181,7 +181,8 @@ such areas forever.
 
 `[name=""]` finds elements with an empty name; Overpass API ignores this filter.
 
-Expressions read `010` as 10; Overpass API reads it as the octal number 8.
+Expressions, `[timeout:]` and `[maxsize:]` read `010` as 10; Overpass API reads it as the octal
+number 8.
 
 A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
 reads it as 0.
