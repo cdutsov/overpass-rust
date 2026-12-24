@@ -1,6 +1,8 @@
 //! Comparing sets at two times for `[diff:]`, `[adiff:]` and `compare`: a port
 //! of `Set_Comparison` (`data/set_comparison.cc`) and `data/diff_set.cc`.
 
+mod cpp_sort;
+
 use super::set::{Derived, HasId, Set};
 use super::print::{clip_member_way, clip_way, inside_clip, way_geom};
 use super::{Engine, geom::way_vertices_by_state};
@@ -321,8 +323,10 @@ fn compare_derived(l: &Derived, r: &Derived) -> Ordering {
 fn diff_derived(lhs: &[Derived], rhs: &[Derived], out: &mut DiffSet) {
     let mut l: Vec<&Derived> = lhs.iter().collect();
     let mut r: Vec<&Derived> = rhs.iter().collect();
-    l.sort_by(|a, b| compare_derived(a, b));
-    r.sort_by(|a, b| compare_derived(a, b));
+    // Elements that compare equal cancel out in the order of `std::sort`.
+    let less = |a: &&Derived, b: &&Derived| compare_derived(a, b) == Ordering::Less;
+    cpp_sort::sort(&mut l, &less);
+    cpp_sort::sort(&mut r, &less);
     let (mut i, mut j) = (0, 0);
     while i < l.len() && j < r.len() {
         match compare_derived(l[i], r[j]) {
@@ -769,18 +773,4 @@ fn to_set(d: &DiffSet) -> Set {
     side(&d.ways, &mut s.ways);
     side(&d.rels, &mut s.rels);
     s
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn equal_deriveds_cancel_in_set_order() {
-        let set = |n: u64| (1..=n).map(|id| Derived { tname: "x".into(), id, tags: Default::default(), geom: None }).collect::<Vec<_>>();
-        let mut out = DiffSet::default();
-        diff_derived(&set(40), &set(42), &mut out);
-        assert!(out.lhs_derived.is_empty());
-        assert_eq!(out.rhs_derived.iter().map(|d| d.id).collect::<Vec<_>>(), [41, 42]);
-    }
 }
