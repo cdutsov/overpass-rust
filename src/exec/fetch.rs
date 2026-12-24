@@ -564,16 +564,21 @@ impl FirstPairs {
         use regex_syntax::hir::literal::{ExtractKind, Extractor};
         // the parser of `filter::required_literals`
         let hir = regex_syntax::ParserBuilder::new().dot_matches_new_line(true).build().parse(re.as_str()).ok()?;
-        let seq = Extractor::new().kind(ExtractKind::Prefix).limit_literal_len(2).extract(&hir);
-        let lits = seq.literals()?;
+        let seq = Extractor::new().kind(ExtractKind::Prefix).limit_literal_len(if re.accents() { 8 } else { 2 }).extract(&hir);
+        let mut lits: Vec<Vec<u8>> = seq.literals()?.iter().map(|l| l.as_bytes().to_vec()).collect();
         // Substitutes of word-difference characters (lead byte F1) are not
         // in values (as in `required_literals`).
-        if lits.is_empty() || lits.iter().any(|l| l.len() < 2 || l.as_bytes().contains(&0xF1)) {
+        if lits.is_empty() || lits.iter().any(|l| l.contains(&0xF1)) {
+            return None;
+        }
+        if re.accents() {
+            lits = super::accents::starts(&lits, true)?;
+        }
+        if lits.iter().any(|l| l.len() < 2) {
             return None;
         }
         let mut bits = Box::new([0u64; 1024]);
-        for l in lits {
-            let b = l.as_bytes();
+        for b in lits {
             let i = (b[0] as usize) << 8 | b[1] as usize;
             bits[i >> 6] |= 1 << (i & 63);
         }
@@ -1665,11 +1670,13 @@ mod tests {
     /// rv-scan: `FirstPairs` passes every value its regex matches, for
     /// generated patterns: classes, POSIX classes, alternatives, groups,
     /// repeats, anchors, `.`, escapes, non-ASCII letters with special case
-    /// rules, with and without `,i`.
+    /// rules, with and without `,i` and `,a`. The prefixes for the tag index
+    /// hold them too.
     #[test]
     #[ignore = "randomized, about 3 s: cargo test --release --lib rv_first_pairs_generated_patterns -- --ignored"]
     fn rv_first_pairs_generated_patterns() {
-        use super::super::filter::compile_regex;
+        use super::super::filter::{anchored_prefixes, compile_regex};
+        use crate::ql::ast::Flags;
         let mut x = 0x0123_4567_89ab_cdefu64;
         let mut next = |n: u64| {
             x ^= x << 13;
@@ -1719,8 +1726,9 @@ mod tests {
             if next(4) == 0 {
                 pat.push('$');
             }
-            for ci in [false, true] {
-                let Ok(re) = compile_regex(&pat, ci) else { continue };
+            for flags in [Flags::default(), Flags { ci: true, accents: false }, Flags { ci: false, accents: true }, Flags { ci: true, accents: true }] {
+                let Ok(re) = compile_regex(&pat, flags) else { continue };
+                let prefixes = anchored_prefixes(&re);
                 let Some(pairs) = FirstPairs::of(&re) else { continue };
                 with += 1;
                 for k in 0..300 {
@@ -1745,7 +1753,8 @@ mod tests {
                         if words.iter().any(|w| pat.contains(*w)) && v.chars().any(|c| "\u{301}\u{200d}‿\u{e48}".contains(c)) {
                             wsub += 1;
                         }
-                        assert!(pairs.may_match(v.as_bytes()), "round {round}: {pat:?} (ci {ci}) matches {v:?}");
+                        assert!(pairs.may_match(v.as_bytes()), "round {round}: {pat:?} {flags:?} matches {v:?}");
+                        assert!(prefixes.as_ref().is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))), "round {round}: {pat:?} {flags:?} {v:?}");
                         assert!(value_passes(&re, Some(&pairs), v.as_bytes()));
                     }
                 }
@@ -1930,11 +1939,12 @@ mod tests {
     }
 
     /// A value the regex matches passes its `FirstPairs`, for patterns with
-    /// and without `,i`, classes, alternatives, anchors and non-ASCII letters;
+    /// and without `,i` and `,a`, classes, alternatives, anchors and non-ASCII letters;
     /// patterns whose matches may start with anything have none.
     #[test]
     fn first_pairs_pass_every_match() {
-        use super::super::filter::compile_regex;
+        use super::super::filter::{anchored_prefixes, compile_regex};
+        use crate::ql::ast::Flags;
         let words = ["Dead Sea", "dead sea", "DEAD SEA", "Red Sea", "Zürich", "ZÜRICH", "zürich", "Bahnhofstrasse", "bahnhof", "Rue de la Paix", "RUE", "rue", "Mini", "MINI", "mını", "İstanbul", "istanbul", "ISTANBUL", "Kelvin", "\u{212a}elvin", "ſea", "улица Ленина", "УЛИЦА", "a", "ab", "", "x", "Straße", "STRASSE", "ǅ", "ǆ", "Ǆ"];
         let mut values: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         for a in words {
@@ -1943,17 +1953,19 @@ mod tests {
                 values.push(format!("{a}{b}"));
             }
         }
-        let patterns = ["Dead Sea", "dead", "Sea$", "^Red", "(Bahnhof|Station)", "Zürich", "rue", "Mini", "istanbul", "kelvin", "sea", "улица", "str(a|ä)(ss|ß)e", "[Dd]ead", "D.ad", "ea", "x?Sea", "a*b", ".*Sea", "^$", "S", "ǆ", "Straße", "[[:alpha:]]+ Sea", "(Dead|Red) Sea"];
+        let patterns = ["Dead Sea", "dead", "Sea$", "^Red", "(Bahnhof|Station)", "Zürich", "rue", "Mini", "istanbul", "kelvin", "sea", "улица", "str(a|ä)(ss|ß)e", "[Dd]ead", "D.ad", "ea", "x?Sea", "a*b", ".*Sea", "^$", "S", "ǆ", "Straße", "[[:alpha:]]+ Sea", "(Dead|Red) Sea", "^zurich", "^stra(ss|ß)e", "se", "^улица"];
         let mut with = 0;
         let mut dropped = 0;
         for p in patterns {
-            for ci in [false, true] {
-                let re = compile_regex(p, ci).unwrap();
+            for flags in [Flags::default(), Flags { ci: true, accents: false }, Flags { ci: false, accents: true }, Flags { ci: true, accents: true }] {
+                let re = compile_regex(p, flags).unwrap();
+                let prefixes = anchored_prefixes(&re);
                 let Some(pairs) = FirstPairs::of(&re) else { continue };
                 with += 1;
                 for v in &values {
                     if re.is_match(v) {
-                        assert!(pairs.may_match(v.as_bytes()), "{p} (ci {ci}) matches {v:?}");
+                        assert!(pairs.may_match(v.as_bytes()), "{p} {flags:?} matches {v:?}");
+                        assert!(prefixes.as_ref().is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))), "{p} {flags:?} {v:?}");
                     } else if !pairs.may_match(v.as_bytes()) {
                         dropped += 1;
                     }
@@ -1963,7 +1975,7 @@ mod tests {
         }
         assert!(with >= 20 && dropped > 10_000, "{with} patterns with pairs, {dropped} values dropped");
         for p in [".*Sea", "a*b", "S", "^$", "[[:alpha:]]+ Sea"] {
-            assert!(FirstPairs::of(&compile_regex(p, false).unwrap()).is_none(), "{p}");
+            assert!(FirstPairs::of(&compile_regex(p, Flags::default()).unwrap()).is_none(), "{p}");
         }
     }
 

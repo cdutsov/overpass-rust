@@ -19,6 +19,7 @@ flate2 = "1"
 form_urlencoded = "1"
 futures-core = "0.3"
 heed = { version = "0.21", features = ["read-txn-no-tls"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 lz4_flex = "0.11"
 memmap2 = "0.9"
 osmpbf = "0.3"

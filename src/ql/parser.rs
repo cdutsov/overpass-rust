@@ -926,15 +926,15 @@ impl Parser {
             }
         } else if self.eat_p("~") {
             let re = self.text("Value")?;
-            let mut ci = false;
+            let mut flags = Flags::default();
             if self.eat_p(",") {
-                match self.peek() {
-                    Tok::Word(w) if w == "i" => {
-                        self.next();
-                        ci = true;
-                    }
-                    _ => return self.expected("i"),
-                }
+                flags = match self.peek() {
+                    Tok::Word(w) if w == "i" => Flags { ci: true, accents: false },
+                    Tok::Word(w) if w == "a" => Flags { ci: false, accents: true },
+                    Tok::Word(w) if w == "ia" || w == "ai" => Flags { ci: true, accents: true },
+                    _ => return self.expected_either("i", "a"),
+                };
+                self.next();
             }
             self.expect_p("]")?;
             if key_regex {
@@ -946,12 +946,12 @@ impl Parser {
                 }
                 self.check_regex(line, &key)?;
                 self.check_regex(line, &re)?;
-                Filter::KeyRegex { key, value: re, ci }
+                Filter::KeyRegex { key, value: re, flags }
             } else if re.is_empty() {
                 Filter::HasKey(key)
             } else {
                 self.check_regex(line, &re)?;
-                Filter::Regex { key, re, ci, neg }
+                Filter::Regex { key, re, flags, neg }
             }
         } else {
             return self.err(format!("'!', '~', '=', '!=', or ']'  expected - '{}' found.", self.found()));
@@ -1781,7 +1781,7 @@ impl Parser {
             bail!("line {line}: static error: The regular expressions of this query take too long to compile.");
         }
         let start = std::time::Instant::now();
-        let ok = crate::exec::filter::compile_regex(re, false).is_ok();
+        let ok = crate::exec::filter::compile_regex(re, Flags::default()).is_ok();
         self.regex_time += start.elapsed();
         if !ok {
             bail!("line {line}: static error: Invalid regular expression: \"{re}\"");
@@ -2078,7 +2078,7 @@ mod tests {
     fn regex_escapes_decode_like_cpp() {
         let s = parse(r#"node["name"~"^\\d+$",i];"#).unwrap();
         match &s.stmts[0].kind {
-            StmtKind::Query { filters, .. } => assert_eq!(filters[0], Filter::Regex { key: "name".into(), re: r"^\d+$".into(), ci: true, neg: false }),
+            StmtKind::Query { filters, .. } => assert_eq!(filters[0], Filter::Regex { key: "name".into(), re: r"^\d+$".into(), flags: Flags { ci: true, accents: false }, neg: false }),
             _ => panic!(),
         }
     }

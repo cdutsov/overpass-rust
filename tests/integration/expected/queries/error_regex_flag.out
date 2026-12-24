@@ -10,7 +10,7 @@ HTTP 400
 <body>
 
 <p>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</p>
-<p><strong style="color:#FF0000">Error</strong>: line 1: parse error: 'i' expected - 'x' found. </p>
+<p><strong style="color:#FF0000">Error</strong>: line 1: parse error: 'i' or 'a' expected - 'x' found. </p>
 
 </body>
 </html>
