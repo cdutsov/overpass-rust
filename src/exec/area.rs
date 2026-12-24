@@ -245,7 +245,7 @@ impl AreaDb {
     /// The point test changes only across a segment where the polylines
     /// of an area close within the tile or end on its north, west or east
     /// edge (or at 180 degrees). An end elsewhere that is not matched by
-    /// another polyline (an open ring, where make-areas left out a member
+    /// another polyline (an open ring, where the area was built without a member
     /// way; a piece across a tile border that occurs twice in a ring and
     /// that the block order keeps once) makes it change along the line
     /// north of that end, away from any segment: such an area keeps its

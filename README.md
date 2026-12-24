@@ -82,7 +82,7 @@ Overpass API from the Docker image `wiktorn/overpass-api:v0.7.62.11` over HTTP.
 
 | | Overpass API | overpass-rust |
 |---|---|---|
-| import with metadata | 90 min | 17.5 min |
+| import with metadata, without areas | 90 min | 17.5 min |
 | database | 28 GB | 9.8 GB |
 | 60 minutely planet diffs | 97 s | 7.9 s |
 | 212 hand-written queries, warm, sum of medians | 393 s | 106 s |
@@ -200,17 +200,19 @@ cargo build --release
 B=target/release/overpass
 
 $B --db data/db import region.osm.pbf          # also .osm/.osc, .gz/.bz2; bulk load scales to the planet
-$B --db data/db make-areas                     # areas from multipolygon/boundary relations
 $B --db data/db replicate                      # apply replication diffs with their areas, keep running
 $B --db data/db query -q '[out:json];node[amenity=cafe](50.7,7.1,50.8,7.2);out;'
 $B --db data/db serve --listen 0.0.0.0:8080    # /api/interpreter, /api/status, /api/timestamp
 ```
 
 For a server that stays up to date, run `serve` and `replicate` at the same time. `replicate` downloads
-new diffs and applies them. `update` applies diff files you already have. Both also update the areas.
-Their first run after an `import` builds all areas, about 30 minutes for the planet. Run `make-areas`
-yourself only for a database that does not receive diffs. `overpass <command> --help` lists the options
-of each command.
+new diffs and applies them. `update` applies diff files you already have.
+
+`import` ends with building the areas of multipolygon and boundary relations, and `replicate` and `update`
+change them together with the data. When a new version builds areas differently, the next `replicate`,
+`update` or `import` builds all of them again. For the planet this takes about 30 minutes, and much longer
+on a machine with little memory. If your database does not receive diffs, run `update` without files after
+an upgrade. `overpass <command> --help` lists the options of each command.
 
 Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull

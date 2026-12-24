@@ -8,19 +8,25 @@ reproduces.
 
 ### New
 
+- `import` now builds the areas at the end, and the command `make-areas` is
+  gone. Remove it from your scripts and scheduled jobs. An import takes longer
+  by the time of this build: about 30 minutes for the planet, and much longer
+  on a machine with little memory. If the build is interrupted, the imported
+  data is complete, and the next `replicate` or `update` builds the areas. The
+  list of relations with open rings that `make-areas` printed is gone too.
 - `replicate` and `update` now keep areas up to date. For each diff, they
   rebuild the areas of the relations it changes. They remove areas when a
   diff deletes a relation or the relation loses the tags that make it an area.
-  All area changes happen in the same transaction as the diff. Remove any
-  scheduled runs of `make-areas`. The first run of `replicate` or `update`
-  after this upgrade or a new database import builds all areas before applying
-  diffs. This takes about 30 minutes on the planet database. If an area fails
-  to build, the command keeps the previous version, logs the relation and
-  still applies the diff.
-- Only one of `import`, `update`, `replicate`, `make-areas` and
-  `check-ways --repair` can run at a time on the same database. A second
-  command exits with an error. Stop `replicate` before running any of the
-  others.
+  All area changes happen in the same transaction as the diff. The first run
+  of `replicate` or `update` after this upgrade builds all areas before
+  applying diffs, which takes as long as the build at the end of an import.
+  An `import` into an existing database builds them at its end. If your
+  database does not receive diffs, run `update` without files once after the
+  upgrade. If an area fails to build, the command keeps the previous version,
+  logs the relation and still applies the diff.
+- Only one of `import`, `update`, `replicate` and `check-ways --repair` can
+  run at a time on the same database. A second command exits with an error.
+  Stop `replicate` before running any of the others.
 - Queries by id find ways and relations with ids of 4294967296 (2^32) and
   above, also at a past date. Overpass API stores these ids in 32 bits and
   returns nothing. In OpenStreetMap these ids are still below that. Existing

@@ -25,7 +25,6 @@ To try a change by hand, use the extract in the repository:
 ```sh
 B=target/release/overpass
 $B --db data/monaco import compat/data/monaco.osm.gz
-$B --db data/monaco make-areas
 $B --db data/monaco query -q '[out:json];node[amenity=cafe](43.7,7.4,43.8,7.5);out;'
 $B --db data/monaco serve --listen 127.0.0.1:8080
 ```

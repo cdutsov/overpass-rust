@@ -326,8 +326,8 @@ fn spread(l: Load) -> bool {
 }
 
 /// Whether a query may spread work over the thread pool (`spread`). Starts
-/// the pool on first use. Outside a query (`make-areas` runs as a process
-/// of its own) the work stays on the calling thread, as in 0.2.8: there the
+/// the pool on first use. Outside a query (`import` or `replicate`, processes
+/// of their own) the work stays on the calling thread, as in 0.2.8: there the
 /// pool would not take turns with the queries of the server. The unit tests
 /// call sections directly.
 fn parallel_ok() -> bool {
