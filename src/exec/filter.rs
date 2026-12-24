@@ -195,6 +195,8 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool) -> Option<String> {
             }
             let inner = &chars[from..*i];
             if close == ':' {
+                // A class cannot end a range: after an open `a-`, U+0000 fails to parse.
+                class_of(&format!(r"{out}\x{{0}}]"))?;
                 let name: String = inner.iter().collect();
                 classes.push_str(posix_class(&name, ci)?);
                 start = out.len();
@@ -610,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn caret_in_brackets() {
+    fn brackets_as_grep() {
         // As grep -E, without and with -i; grep -i refuses the ranges ^-z and ^-b.
         for (re, plain, folded) in [
             ("[[:digit:]^a]", "05^a", "05A^a"),
@@ -624,6 +626,10 @@ mod tests {
             ("[a^-z]", "^_abz", "ABZ^_abz"),
             ("[^^-b]", "05-ABZz", "05-Zz"),
             ("[[:digit:]^-b]", "05^_ab", "05AB^_ab"),
+            ("[-[:digit:]]", "05-", "05-"),
+            ("[^-[:digit:]]", "ABZ^_abz", "ABZ^_abz"),
+            ("[a-b[:digit:]]", "05ab", "05ABab"),
+            ("[a-[.b.][:digit:]]", "05ab", "05ABab"),
         ] {
             for (ci, expected) in [(false, plain), (true, folded)] {
                 let r = compile_regex(&format!("^{re}$"), ci).unwrap();
@@ -631,7 +637,9 @@ mod tests {
                 assert_eq!(found, expected, "{re} {ci}");
             }
         }
-        assert!(compile_regex("[a^-A]", false).is_err() && compile_regex("[a^-A]", true).is_err());
+        for bad in ["[a^-A]", "[a-[:digit:]]", "[a-[:digit:]z]", "[^A-[:digit:]]", "[a^-[:digit:]]", "[[.a.]-[:digit:]]"] {
+            assert!(compile_regex(bad, false).is_err() && compile_regex(bad, true).is_err(), "{bad}");
+        }
     }
 
     #[test]
