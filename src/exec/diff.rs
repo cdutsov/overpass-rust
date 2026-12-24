@@ -188,23 +188,6 @@ fn selected<'a, T: Compared>(s: &'a Set, now: bool, ids: Option<&[Id]>) -> Vec<&
     v
 }
 
-/// `std::binary_search` on a list that may be unsorted: C++ asks it of the
-/// ids that appeared in the result, which come in storage order. An id can
-/// be missed then, and for a byte-identical result it has to be.
-fn cpp_binary_search(ids: &[Id], id: Id) -> bool {
-    let (mut first, mut len) = (0, ids.len());
-    while len > 0 {
-        let half = len >> 1;
-        if ids[first + half] < id {
-            first += half + 1;
-            len -= half + 1;
-        } else {
-            len = half;
-        }
-    }
-    first < ids.len() && id >= ids[first]
-}
-
 /// The sides of the elements of a set that do not exist on the other side
 /// yet: sorted like the C++ `With_Context` types.
 fn sort_entries<T: Compared>(v: &mut [Entry<T>]) {
@@ -551,10 +534,9 @@ impl<'s, W: Write> Engine<'s, W> {
         let metas = self.metas_at::<T>(&ids, self.diff_from)?;
         for (a, b) in out.iter_mut().filter(|p| p.0.side == Side::Absent) {
             let id = b.elem.id();
-            let seen = cpp_binary_search(&ids, id);
-            a.side = if seen && found.binary_search(&id).is_ok() { Side::Elsewhere } else { Side::Absent };
+            a.side = if found.binary_search(&id).is_ok() { Side::Elsewhere } else { Side::Absent };
             a.elem = T::blank(id);
-            if let Some(m) = metas.get(&id).filter(|_| seen) {
+            if let Some(m) = metas.get(&id) {
                 a.meta = *m;
             }
         }
