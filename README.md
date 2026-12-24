@@ -181,6 +181,8 @@ such areas forever.
 
 `[name=""]` finds elements with an empty name; Overpass API ignores this filter.
 
+Expressions read `010` as 10; Overpass API reads it as the octal number 8.
+
 ### Extensions to Overpass QL
 
 Overpass API returns a parse error for the following two extensions.

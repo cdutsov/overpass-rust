@@ -34,6 +34,10 @@ reproduces.
   empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
   which were also ignored, are parse errors. In the XML query language
   `<has-kv k="name" v=""/>` still finds every element with a name.
+- Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11
+  and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
+  Overpass API. This changes calculations and comparisons with tag values
+  such as `ref=010`.
 
 ### Fixed
 
