@@ -64,8 +64,10 @@ reproduces.
   those of glibc. A few rare letters find their other case now: `ß` finds
   `ẞ`, so `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å`
   and `ω` find the Kelvin, Ångström and ohm signs. `i` and `I` no longer find
-  the Turkish `ı`: Unicode treats it as a letter of its own, like `ü` and `u`.
-  Write `[name~"diyarbak[iı]r",i]` to find both. A range in brackets matches as
+  the Turkish `ı`, and `ı` no longer finds `I`, its capital in Turkish: Unicode
+  treats `ı` as a letter of its own, like `ü` and `u`. `[name~"diyarbakir",i]`
+  does not find "Diyarbakır", and `[name~"çarşı",i]` does not find "ÇARŞI".
+  Write `[name~"çarş[ıI]",i]` to find both. A range in brackets matches as
   written, plus the other case of its letters. `[а-ё]` is no longer an error,
   `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
   `[à-ÿ]` no longer matches `ß`, `č` or `œ`.
