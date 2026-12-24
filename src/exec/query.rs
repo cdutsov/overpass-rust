@@ -4663,6 +4663,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_values() {
+        let node = |id: usize, tags: &str| format!("<node id=\"{id}\" lat=\"10\" lon=\"10\" {{m}}>{tags}<tag k=\"kind\" v=\"test\"/></node>\n");
+        let nodes = node(300_001, "<tag k=\"k\" v=\"\"/>") + &node(300_002, "<tag k=\"k\" v=\"x\"/>") + &node(300_003, "<tag k=\"k\" v=\"y\"/>") + &node(300_004, "");
+        let (db, dir) = osm_db("empty-values", &grid_osm_with(&nodes, "", ""));
+        for (f, ids) in [
+            ("[k=\"\"]", "1"),
+            ("[k=\"\"|x]", "1 2"),
+            ("[k!=\"\"]", "2 3 4"),
+            ("[k!=\"\"|x]", "3 4"),
+            ("[k]", "1 2 3"),
+            ("[k~\"\"]", "1 2 3"),
+            ("[k][k!=\"\"]", "2 3"),
+            ("[k~\"^$\"]", "1"),
+        ] {
+            for q in ["node{}[kind=test];", "node{}(9,9,11,11);", "node(id:300001,300002,300003,300004){};", "node(around:10,10,10){};", "node[kind]->.a;node.a{};"] {
+                let out = output(&db, &format!("[out:csv(::id;false)];{}out ids;", q.replace("{}", f)));
+                assert_eq!(out.lines().map(|l| &l[5..]).collect::<Vec<_>>().join(" "), ids, "{q} {f}");
+            }
+        }
+        assert_eq!(output(&db, "[out:csv(::id;false)];node[k=\"\"];out ids;"), "300001\n");
+        assert_eq!(output(&db, "[out:csv(::id;false)];node[k=x];node._[k=\"\"];out ids;"), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn value_lists_of_long_values() {
         // two values with the same index entry
         let part = |s: &str| {

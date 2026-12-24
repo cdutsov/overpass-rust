@@ -26,6 +26,15 @@ reproduces.
   returns nothing. In OpenStreetMap these ids are still below that. Existing
   databases can be used as they are.
 
+### Changed
+
+- `[name=""]` finds the elements that have a `name` tag with an empty value,
+  and `[name!=""]` all others, also those without a name. Before, both filters
+  were ignored, as on Overpass API: `node(1)[name=""]` returned node 1. An
+  empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
+  which were also ignored, are parse errors. In the XML query language
+  `<has-kv k="name" v=""/>` still finds every element with a name.
+
 ### Fixed
 
 - `[adiff:]` no longer reports an element as created when it existed at the
