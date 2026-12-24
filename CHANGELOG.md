@@ -61,10 +61,11 @@ reproduces.
   which were also ignored, are parse errors. In the XML query language
   `<has-kv k="name" v=""/>` still finds every element with a name.
 - Case-insensitive filters (`,i`) follow the case rules of Unicode instead of
-  those of glibc. No letter loses a match, and `i` still finds the Turkish
-  `ı`. A few rare letters find their other case now: `ß` finds `ẞ`, so
-  `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å` and `ω`
-  find the Kelvin, Ångström and ohm signs. A range in brackets matches as
+  those of glibc. A few rare letters find their other case now: `ß` finds
+  `ẞ`, so `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å`
+  and `ω` find the Kelvin, Ångström and ohm signs. `i` and `I` no longer find
+  the Turkish `ı`: Unicode treats it as a letter of its own, like `ü` and `u`.
+  Write `[name~"diyarbak[iı]r",i]` to find both. A range in brackets matches as
   written, plus the other case of its letters. `[а-ё]` is no longer an error,
   `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
   `[à-ÿ]` no longer matches `ß`, `č` or `œ`.

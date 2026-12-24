@@ -31,16 +31,6 @@ fn posix_class(name: &str, ci: bool) -> Option<&'static str> {
     })
 }
 
-/// Add what `,i` also matches: Unicode simple case folding, and `i` for the
-/// Turkish `ı`, as people type `diyarbakir` for "Diyarbakır".
-fn fold(set: &mut ClassUnicode) {
-    let i = ['I', 'i', 'ı'].map(|c| ClassUnicodeRange::new(c, c));
-    if i.iter().any(|r| range_of(set, r.start()).is_some()) {
-        set.union(&ClassUnicode::new(i));
-    }
-    set.case_fold_simple();
-}
-
 /// The set of a Rust class such as `[a-c\p{Nd}]` (a single character too).
 fn class_of(text: &str) -> Option<ClassUnicode> {
     use regex_syntax::hir::{Class, HirKind};
@@ -84,7 +74,7 @@ fn negated(neg: bool, class: &str) -> String {
 fn literal(c: char, ci: bool, words: bool, out: &mut String) {
     let mut set = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
     if ci {
-        fold(&mut set);
+        set.case_fold_simple();
     }
     let set: Vec<char> = set.iter().flat_map(|r| r.start()..=r.end()).map(|x| if words { word_sub(x).unwrap_or(x) } else { x }).collect();
     if set.len() > 1 {
@@ -229,7 +219,7 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool) -> Option<String> {
         out.clear();
     } else if ci {
         let mut set = class_of(&out)?;
-        fold(&mut set);
+        set.case_fold_simple();
         out = class_text(&set);
     }
     Some(negated(neg, &if classes.is_empty() { out } else { format!("[{classes}{out}]") }))
@@ -245,9 +235,9 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool) -> Option<String> {
 /// letter d). Inside a bracket expression a backslash is an ordinary
 /// character. Perl extensions such as `(?i)` are not ERE and are rejected.
 /// Under `ci` every letter and class becomes the explicit set of what it
-/// matches (`fold`). With word boundaries the word-difference characters
-/// stand at their substitutes (`word_diff`); `Ere::is_match` replaces them
-/// in the text too.
+/// matches: the simple case folding of Unicode. With word boundaries the
+/// word-difference characters stand at their substitutes (`word_diff`);
+/// `Ere::is_match` replaces them in the text too.
 pub fn translate_ere(re: &str, ci: bool) -> Option<String> {
     translate(re, ci).map(|t| t.0)
 }
@@ -411,12 +401,11 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
 const MAX_LITERALS: usize = 16;
 
 /// Whether a literal set tells enough for a prefilter: at most 16
-/// spellings, each at least 3 bytes. Under `,i` the dotless `ı` counts as
-/// `i` and the Kelvin sign as `k`: `mini` has 36 spellings and counts 16.
-/// Longer sets, such as most words of 5 letters and more under `,i`, do not
-/// give a prefilter.
+/// spellings, each at least 3 bytes. Under `,i` the Kelvin sign counts as
+/// `k`: `park` has 24 spellings and counts 16. Longer sets, such as most
+/// words of 5 letters and more under `,i`, do not give a prefilter.
 fn literals_fit(v: &[Vec<u8>]) -> bool {
-    let counted: std::collections::BTreeSet<String> = v.iter().map(|l| String::from_utf8_lossy(l).replace('ı', "i").replace('\u{212a}', "k")).collect();
+    let counted: std::collections::BTreeSet<String> = v.iter().map(|l| String::from_utf8_lossy(l).replace('\u{212a}', "k")).collect();
     v.iter().all(|l| l.len() >= 3) && counted.len() <= MAX_LITERALS
 }
 
@@ -594,24 +583,25 @@ mod tests {
 
     #[test]
     fn case_insensitive_pairs() {
-        assert!(mi("^diyarbakir$", "Diyarbakır") && mi("^DIYARBAKIR$", "Diyarbakır") && mi("^kadıköy$", "KADIKÖY"));
-        assert!(mi("^ı$", "I") && mi("^ı$", "i") && mi("^I$", "ı") && mi("^\\i$", "ı"));
+        for (plain, name) in [("zurich", "Zürich"), ("lodz", "Łódź"), ("tromso", "Tromsø"), ("istanbul", "İstanbul"), ("diyarbakir", "Diyarbakır")] {
+            assert!(!mi(plain, name) && mi(name, name), "{name}");
+        }
+        assert!(!mi("^ı$", "I") && !mi("^ı$", "i") && !mi("^I$", "ı") && mi("^ı$", "ı"));
         assert!(!mi("^i$", "İ") && mi("^İ$", "İ") && !mi("^İ$", "i"));
-        assert!(!m("^i$", "ı") && !m("^[i]$", "ı"));
         assert!(mi("^k$", "\u{212a}") && mi("^\u{212a}$", "K") && mi("^k$", "K"));
         assert!(mi("^ω$", "\u{2126}") && mi("^å$", "\u{212b}") && mi("^θ$", "\u{3f4}"));
         assert!(mi("^ß$", "ẞ") && mi("^ẞ$", "ß") && mi("^ß$", "ß") && !mi("^ß$", "ss"));
         assert!(mi("^σ$", "ς") && mi("^ς$", "Σ") && mi("^µ$", "Μ") && mi("^ǅ$", "ǆ") && mi("^s$", "ſ"));
         assert!(mi("^école$", "ÉCOLE") && mi("^москва$", "МОСКВА") && mi("^ϑ$", "θ"));
-        assert!(mi("^[a-z]$", "ſ") && mi("^[a-z]$", "ı") && mi("^[A-Z]$", "a") && mi("^[a-z]$", "\u{212a}"));
+        assert!(mi("^[a-z]$", "ſ") && !mi("^[a-z]$", "ı") && mi("^[A-Z]$", "a") && mi("^[a-z]$", "\u{212a}"));
         assert!(mi("^[A-z]$", "q") && mi("^[A-z]$", "_") && mi("^[а-ё]$", "Ж"));
-        assert!(!mi("^[^A-Z]$", "ı") && !mi("^[^A-Z]$", "\u{212a}") && !mi("^[^a]$", "A") && !mi("^[^ı]$", "I"));
-        assert!(mi("^[ik]$", "ı") && mi("^[IK]$", "k") && mi("^[ß]$", "ẞ") && mi("^[é]$", "É") && mi("^[]I-]$", "ı") && mi("^[[=i=]]$", "ı"));
-        assert!(!mi("^[a-h]$", "ı") && !mi("^[à-ÿ]$", "ı") && mi("^[à-ÿ]$", "É"));
+        assert!(mi("^[^A-Z]$", "ı") && !mi("^[^A-Z]$", "\u{212a}") && !mi("^[^a]$", "A") && mi("^[^ı]$", "I"));
+        assert!(mi("^[ik]$", "I") && mi("^[IK]$", "k") && mi("^[ß]$", "ẞ") && mi("^[é]$", "É") && mi("^[]I-]$", "i") && mi("^[[=i=]]$", "I"));
+        assert!(!mi("^[a-h]$", "I") && !mi("^[à-ÿ]$", "č") && mi("^[à-ÿ]$", "É"));
         assert!(mi("^[0-9a-f]+$", "A1f") && !mi("^[0-9a-f]$", "g"));
         assert!(mi("^\\w+$", "Diyarbakır_1") && !mi("^\\W$", "_") && mi("^\\W$", " "));
         assert!(mi("^[[:lower:]_]$", "_") && !mi("^[^[:upper:]]$", "ı"));
-        assert!(mi("\\b[^a]\\b", "b") && !mi("^[^a]\\b", "A") && mi("\\b\u{212a}[i]\\b", "kı"));
+        assert!(mi("\\b[^a]\\b", "b") && !mi("^[^a]\\b", "A") && mi("\\b\u{212a}[i]\\b", "kI"));
         // Operators keep their meaning; escaped letters are literal letters.
         assert!(mi("^(ab|cd)+$", "ABcD") && mi("^a{2}$", "aA") && mi("^\\d$", "D"));
         for bad in ["*a", "a{2", "[z-a]", "(?s)a", "[[:foo:]]"] {
@@ -624,7 +614,7 @@ mod tests {
         for name in ["alnum", "alpha", "upper", "lower", "digit", "xdigit", "space", "blank", "cntrl", "print", "graph", "punct"] {
             let set = class_of(posix_class(name, true).unwrap()).unwrap();
             let mut folded = set.clone();
-            fold(&mut folded);
+            folded.case_fold_simple();
             assert_eq!(set, folded, "{name}");
         }
         assert!(mi("^[[:digit:]a]+$", "1A") && !mi("^[^[:digit:]a]$", "A") && mi("^[a[:digit:]-]+$", "A-1") && !m("^[a[:digit:]-z]$", "b"));
@@ -632,16 +622,13 @@ mod tests {
 
     #[test]
     fn case_insensitive_prefixes_hold_every_match() {
-        let spellings: Vec<String> = ["K", "k", "\u{212a}"].iter().flat_map(|k| ["I", "i", "ı"].map(|i| format!("{k}{i}"))).collect();
-        let mut want = spellings.clone();
-        want.sort();
-        assert_eq!(pre("^ki", true), Some(want));
+        assert_eq!(pre("^ki", true), Some(["KI", "Ki", "kI", "ki", "\u{212a}I", "\u{212a}i"].map(String::from).to_vec()));
         let mut pairs = 0;
         for c in (0x80..=0x10FFFFu32).filter_map(char::from_u32) {
             let mut set = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
             set.case_fold_simple();
             let same: Vec<char> = set.ranges().iter().flat_map(|r| r.start()..=r.end()).collect();
-            if same.len() == 1 && c != 'ı' {
+            if same.len() == 1 {
                 continue;
             }
             let re = compile_regex(&format!("^{c}{c}"), true).unwrap();
@@ -669,7 +656,7 @@ mod tests {
         assert!(m("[\u{301}]\\b", "b\u{301}c") && !m("e.\\b", "e\u{301}") && !m("\\b[^a]\\b", "🍺\u{fe0f} Bar"));
         // \< is the start and \> the end of a word, not any boundary.
         assert!(!m("a\\<", "a b") && !m("\\>a", "a b") && m("\\<b", "a b") && m("b\\>", "b\u{301}c"));
-        assert!(mi("\\bCAFE\\b", "cafe\u{301}") && mi("\\bDIYARBAKIR\\b", "Diyarbakır\u{200c}"));
+        assert!(mi("\\bCAFE\\b", "cafe\u{301}") && mi("\\bKADIKÖY\\b", "Kadiköy\u{200c}"));
         // Without boundaries the text is matched as it is.
         assert!(m("^e\u{301}$", "e\u{301}") && m("^[^[:alnum:]]$", "\u{301}") && m("^.$", "\u{200c}"));
         // The tag index prefixes leave out the substitutes.
@@ -742,10 +729,9 @@ mod tests {
         assert_eq!(lits(&many.join("|"), false), None);
         assert_eq!(lits(&many[..16].join("|"), false).map(|v| v.len()), Some(16));
         assert_eq!(lits("rue", true).map(|v| v.len()), Some(8));
-        // mini under ,i: 36 spellings (i also as ı), counted as 16; all kept.
         let mini = lits("Mini", true).unwrap();
-        assert!(mini.len() == 36 && mini.contains(&"mını".to_string()) && mini.contains(&"MINI".to_string()), "{mini:?}");
-        for s in ["Minigolf", "MINI pitch", "mını", "Kalamini"] {
+        assert!(mini.len() == 16 && mini.contains(&"MINI".to_string()), "{mini:?}");
+        for s in ["Minigolf", "MINI pitch", "Kalamini"] {
             assert!(mini.iter().any(|x| s.contains(x.as_str())), "{s}");
         }
         assert_eq!(lits("Park", true).map(|v| v.len()), Some(24));
