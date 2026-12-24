@@ -838,12 +838,9 @@ pub fn encode_ways(ways: &[&Way]) -> Vec<u8> {
     let mut w = Writer::new();
     let keys: Vec<(Cell, Id)> = ways.iter().map(|x| (x.cell(), x.id)).collect();
     write_head(&mut w, &keys);
-    let mut pidx = 0i64;
     let mut pn = 0i64;
     for (way, (cell, _)) in ways.iter().zip(&keys) {
         write_box(&mut w, *cell, &way.bbox, way.missing);
-        w.zigzag(way.idx as i64 - pidx);
-        pidx = way.idx as i64;
         w.varint(way.nodes.len() as u64);
         for &nd in &way.nodes {
             w.zigzag((nd as i64).wrapping_sub(pn));
@@ -861,11 +858,9 @@ pub fn decode_ways(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Way>
     let head = read_head(&mut r)?;
     let mut out = Vec::new();
     let mut picked = Vec::new();
-    let mut pidx = 0i64;
     let mut pn = 0i64;
     for (i, &(cell, id)) in head.iter().enumerate() {
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nn = r.count()?;
         if pick.test(cell, id) {
             let mut nodes = Vec::with_capacity(nn);
@@ -873,7 +868,7 @@ pub fn decode_ways(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec<Way>
                 pn = pn.wrapping_add(r.zigzag()?);
                 nodes.push(pn as u64);
             }
-            out.push(Way { id, nodes, tags: Tags::new(), bbox, idx: pidx as u32, missing, expires: NOW });
+            out.push(Way { id, nodes, tags: Tags::new(), bbox, missing, expires: NOW });
             picked.push(i);
         } else {
             for _ in 0..nn {
@@ -900,11 +895,9 @@ pub fn decode_ways_using(value: &[u8], pick: Pick, boxed: impl Fn(&Rect) -> bool
     let mut out = Vec::new();
     let mut picked = Vec::new();
     let mut nodes: Vec<Id> = Vec::new();
-    let mut pidx = 0i64;
     let mut pn = 0i64;
     for (i, &(cell, id)) in head.iter().enumerate() {
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nn = r.count()?;
         if pick.test(cell, id) && boxed(&bbox) {
             nodes.clear();
@@ -914,7 +907,7 @@ pub fn decode_ways_using(value: &[u8], pick: Pick, boxed: impl Fn(&Rect) -> bool
                 nodes.push(pn as u64);
             }
             if keep(&nodes) {
-                out.push(Way { expires: crate::model::NOW, id, nodes: nodes.clone(), tags: Tags::new(), bbox, idx: pidx as u32, missing });
+                out.push(Way { expires: crate::model::NOW, id, nodes: nodes.clone(), tags: Tags::new(), bbox, missing });
                 picked.push(i);
             }
         } else {
@@ -943,9 +936,9 @@ pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<
     let n = skip_head(&mut r)?;
     let body = r.pos;
     for _ in 0..n {
-        // box flags, the box when present, the index, the node list
+        // box flags, the box when present, the node list
         let h = r.varint()?;
-        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
+        r.skip_varints(if h & 1 != 0 { 4 } else { 0 })?;
         let nn = r.count()?;
         r.skip_varints(nn)?;
     }
@@ -962,11 +955,9 @@ pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<
     let mut r = Reader { buf: &data, pos: body };
     let mut out = Vec::with_capacity(pass.len());
     let mut pass = pass.into_iter().peekable();
-    let mut pidx = 0i64;
     let mut pn = 0i64;
     for (i, &(cell, id)) in head[..=last].iter().enumerate() {
         let (bbox, missing) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nn = r.count()?;
         match pass.next_if(|(p, _)| *p == i) {
             Some((_, tags)) => {
@@ -975,7 +966,7 @@ pub fn decode_ways_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec<
                     pn = pn.wrapping_add(r.zigzag()?);
                     nodes.push(pn as u64);
                 }
-                out.push(Way { expires: crate::model::NOW, id, nodes, tags, bbox, idx: pidx as u32, missing });
+                out.push(Way { expires: crate::model::NOW, id, nodes, tags, bbox, missing });
             }
             None => {
                 for _ in 0..nn {
@@ -1008,12 +999,9 @@ pub fn encode_relations(rels: &[&Relation]) -> Vec<u8> {
     for r in &roles {
         w.str(r);
     }
-    let mut pidx = 0i64;
     let mut pm = [0i64; 3];
     for (rel, (cell, _)) in rels.iter().zip(&keys) {
         write_box(&mut w, *cell, &rel.bbox, rel.spatial);
-        w.zigzag(rel.idx as i64 - pidx);
-        pidx = rel.idx as i64;
         w.varint(rel.members.len() as u64);
         for m in &rel.members {
             let t = m.mtype.code().min(2) as usize;
@@ -1038,11 +1026,9 @@ pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec
     }
     let mut out = Vec::new();
     let mut picked = Vec::new();
-    let mut pidx = 0i64;
     let mut pm = [0i64; 3];
     for (i, &(cell, id)) in head.iter().enumerate() {
         let (bbox, spatial) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nm = r.count()?;
         let want = pick.test(cell, id);
         let mut members = Vec::with_capacity(if want { nm } else { 0 });
@@ -1059,7 +1045,7 @@ pub fn decode_relations(value: &[u8], pick: Pick, with_tags: bool) -> Result<Vec
             }
         }
         if want {
-            out.push(Relation { id, members, tags: Tags::new(), bbox, idx: pidx as u32, spatial, expires: NOW });
+            out.push(Relation { id, members, tags: Tags::new(), bbox, spatial, expires: NOW });
             picked.push(i);
         }
     }
@@ -1087,10 +1073,9 @@ pub fn decode_relations_where(value: &[u8], pick: Pick, test: TagTest) -> Result
     }
     let body = r.pos;
     for _ in 0..n {
-        // box flags, the box when present, the index, the members (role
-        // and type, id)
+        // box flags, the box when present, the members (role and type, id)
         let h = r.varint()?;
-        r.skip_varints(if h & 1 != 0 { 5 } else { 1 })?;
+        r.skip_varints(if h & 1 != 0 { 4 } else { 0 })?;
         let nm = r.count()?;
         r.skip_varints(2 * nm)?;
     }
@@ -1112,11 +1097,9 @@ pub fn decode_relations_where(value: &[u8], pick: Pick, test: TagTest) -> Result
     debug_assert_eq!(r.pos, body);
     let mut out = Vec::with_capacity(pass.len());
     let mut pass = pass.into_iter().peekable();
-    let mut pidx = 0i64;
     let mut pm = [0i64; 3];
     for (i, &(cell, id)) in head[..=last].iter().enumerate() {
         let (bbox, spatial) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nm = r.count()?;
         let want = pass.next_if(|(p, _)| *p == i);
         let mut members = Vec::with_capacity(if want.is_some() { nm } else { 0 });
@@ -1133,7 +1116,7 @@ pub fn decode_relations_where(value: &[u8], pick: Pick, test: TagTest) -> Result
             }
         }
         if let Some((_, tags)) = want {
-            out.push(Relation { expires: crate::model::NOW, id, members, tags, bbox, idx: pidx as u32, spatial });
+            out.push(Relation { expires: crate::model::NOW, id, members, tags, bbox, spatial });
         }
     }
     Ok(out)
@@ -1146,11 +1129,8 @@ pub fn encode_areas(areas: &[&Area]) -> Vec<u8> {
     let mut w = Writer::new();
     let keys: Vec<(Cell, Id)> = areas.iter().map(|x| (x.cell(), x.id)).collect();
     write_head(&mut w, &keys);
-    let mut pidx = 0i64;
     for (a, (cell, _)) in areas.iter().zip(&keys) {
         write_box(&mut w, *cell, &a.bbox, false);
-        w.zigzag(a.idx as i64 - pidx);
-        pidx = a.idx as i64;
         w.varint(a.used.len() as u64);
         let mut pu = 0u64;
         for &u in &a.used {
@@ -1169,10 +1149,8 @@ pub fn decode_areas(value: &[u8], pick: Pick) -> Result<Vec<Area>> {
     let head = read_head(&mut r)?;
     let mut out = Vec::new();
     let mut picked = Vec::new();
-    let mut pidx = 0i64;
     for (i, &(cell, id)) in head.iter().enumerate() {
         let (bbox, _) = read_box(&mut r, cell)?;
-        pidx += r.zigzag()?;
         let nu = r.count()?;
         let mut used = Vec::with_capacity(nu);
         let mut pu = 0u64;
@@ -1181,7 +1159,7 @@ pub fn decode_areas(value: &[u8], pick: Pick) -> Result<Vec<Area>> {
             used.push(pu as u32);
         }
         if pick.test(cell, id) {
-            out.push(Area { id, tags: Tags::new(), used, idx: pidx as u32, bbox });
+            out.push(Area { id, tags: Tags::new(), used, bbox });
             picked.push(i);
         }
     }
@@ -1199,22 +1177,20 @@ pub fn decode_areas_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
     }
     let mut r = Reader::new(&data);
     let head = read_head(&mut r)?;
-    // per picked area: where its box starts, its index
+    // where the box of each picked area starts
     let mut picked = Vec::new();
     let mut at = Vec::new();
-    let mut pidx = 0i64;
     for (i, &(cell, id)) in head.iter().enumerate() {
         let start = r.pos;
         let h = r.varint()?;
         if h & 1 != 0 {
             r.skip_varints(4)?;
         }
-        pidx += r.zigzag()?;
         let nu = r.count()?;
         r.skip_varints(nu)?;
         if pick.test(cell, id) {
             picked.push(i);
-            at.push((start, pidx));
+            at.push(start);
         }
     }
     let pass = tags_passing(&mut r, head.len(), &picked, test, None)?;
@@ -1224,11 +1200,9 @@ pub fn decode_areas_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
         while picked[k] != i {
             k += 1;
         }
-        let (start, idx) = at[k];
-        let mut r = Reader { buf: &data, pos: start };
+        let mut r = Reader { buf: &data, pos: at[k] };
         let (cell, id) = head[i];
         let (bbox, _) = read_box(&mut r, cell)?;
-        r.zigzag()?;
         let nu = r.count()?;
         let mut used = Vec::with_capacity(nu);
         let mut pu = 0u64;
@@ -1236,7 +1210,7 @@ pub fn decode_areas_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
             pu = pu.wrapping_add(r.varint()?);
             used.push(pu as u32);
         }
-        out.push(Area { id, tags, used, idx: idx as u32, bbox });
+        out.push(Area { id, tags, used, bbox });
     }
     Ok(out)
 }
@@ -1594,7 +1568,6 @@ impl AtticBody for Node {
 impl AtticBody for Way {
     fn write_body(&self, w: &mut Writer, prev: Option<&Self>) {
         write_rect_delta(w, &self.bbox, prev.map_or(&Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, |p| &p.bbox));
-        delta(w, self.idx, prev.map_or(0, |p| p.idx));
         w.varint(self.missing as u64);
         let mut last = 0i64;
         write_list(w, &self.nodes, prev.map(|p| p.nodes.as_slice()), |w, &n| {
@@ -1603,9 +1576,8 @@ impl AtticBody for Way {
         });
     }
     fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Way>) -> Result<()> {
-        let w = cur.get_or_insert_with(|| Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, idx: 0, missing: false, expires: NOW });
+        let w = cur.get_or_insert_with(|| Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, missing: false, expires: NOW });
         w.bbox = read_rect_delta(r, &w.bbox)?;
-        w.idx = undelta(r, w.idx)?;
         w.missing = r.varint()? != 0;
         let mut last = 0i64;
         read_list(r, &mut w.nodes, |r| {
@@ -1614,9 +1586,7 @@ impl AtticBody for Way {
         })
     }
     fn skip_body(r: &mut Reader) -> Result<()> {
-        for _ in 0..6 {
-            r.varint()?;
-        }
+        r.skip_varints(5)?;
         skip_list(r, |r| r.varint().map(|_| ()))
     }
     fn body_tags(&self) -> &Tags {
@@ -1630,7 +1600,6 @@ impl AtticBody for Way {
 impl AtticBody for Relation {
     fn write_body(&self, w: &mut Writer, prev: Option<&Self>) {
         write_rect_delta(w, &self.bbox, prev.map_or(&Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, |p| &p.bbox));
-        delta(w, self.idx, prev.map_or(0, |p| p.idx));
         w.varint(self.spatial as u64);
         let mut last = 0i64;
         write_list(w, &self.members, prev.map(|p| p.members.as_slice()), |w, m| {
@@ -1641,9 +1610,8 @@ impl AtticBody for Relation {
         });
     }
     fn step_body(r: &mut Reader, id: Id, cur: &mut Option<Relation>) -> Result<()> {
-        let rel = cur.get_or_insert_with(|| Relation { id, members: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, idx: 0, spatial: false, expires: NOW });
+        let rel = cur.get_or_insert_with(|| Relation { id, members: Vec::new(), tags: Tags::new(), bbox: Rect { y0: 0, x0: 0, y1: 0, x1: 0 }, spatial: false, expires: NOW });
         rel.bbox = read_rect_delta(r, &rel.bbox)?;
-        rel.idx = undelta(r, rel.idx)?;
         rel.spatial = r.varint()? != 0;
         let mut last = 0i64;
         let mut roles: FxHashMap<&str, std::sync::Arc<str>> = FxHashMap::default();
@@ -1656,9 +1624,7 @@ impl AtticBody for Relation {
         })
     }
     fn skip_body(r: &mut Reader) -> Result<()> {
-        for _ in 0..6 {
-            r.varint()?;
-        }
+        r.skip_varints(5)?;
         skip_list(r, |r| {
             r.byte()?;
             r.varint()?;
@@ -2477,8 +2443,8 @@ mod tests {
     fn ways_and_relations_roundtrip() {
         let mut bbox = Rect::point(Pt::from_ll(51.0, 7.0));
         bbox.extend(Pt::from_ll(51.01, 7.02));
-        let way = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("highway".to_string(), "x".repeat(600))]), bbox, idx: 0x8000_0001, missing: true, expires: NOW };
-        let empty = Way { id: 78, nodes: vec![1], tags: Tags::new(), bbox: Rect::EMPTY, idx: 0xfe, missing: true, expires: NOW };
+        let way = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("highway".to_string(), "x".repeat(600))]), bbox, missing: true, expires: NOW };
+        let empty = Way { id: 78, nodes: vec![1], tags: Tags::new(), bbox: Rect::EMPTY, missing: true, expires: NOW };
         let enc = encode_ways(&[&way, &empty]);
         assert_eq!(decode_ways(&enc, Pick::All, true).unwrap(), vec![way.clone(), empty.clone()]);
         assert_eq!(decode_ways(&enc, Pick::Ids(&[78]), true).unwrap(), vec![empty]);
@@ -2491,7 +2457,6 @@ mod tests {
             ],
             tags: Tags::new(),
             bbox,
-            idx: 7,
             spatial: true,
             expires: NOW,
         };
@@ -2729,7 +2694,7 @@ mod tests {
                 Rect { y0: y, x0: x, y1: y + r.skewed(4, 20) as u32, x1: x + r.skewed(4, 20) as u32 }
             };
             let mut ways: Vec<Way> = (0..n)
-                .map(|i| Way { expires: crate::model::NOW, id: i * 3 + r.n(3), nodes: (0..r.len(20, 2000, 30)).map(|_| r.n(1 << 40)).collect(), tags: some_tags(&mut r), bbox: rect(&mut r), idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 })
+                .map(|i| Way { expires: crate::model::NOW, id: i * 3 + r.n(3), nodes: (0..r.len(20, 2000, 30)).map(|_| r.n(1 << 40)).collect(), tags: some_tags(&mut r), bbox: rect(&mut r), missing: r.n(5) == 0 })
                 .collect();
             ways.sort_by_key(|w| (w.cell(), w.id));
             let roles = ["", "outer", "inner", "stop"];
@@ -2740,7 +2705,6 @@ mod tests {
                     members: (0..r.len(20, 1500, 12)).map(|_| Member { mtype: types[r.n(3) as usize], id: r.n(1 << 36), role: roles[r.n(4) as usize].into() }).collect(),
                     tags: some_tags(&mut r),
                     bbox: rect(&mut r),
-                    idx: r.n(1 << 32) as u32,
                     spatial: r.n(2) == 0,
                 })
                 .collect();
@@ -2750,7 +2714,7 @@ mod tests {
                     let mut used: Vec<u32> = (0..r.n(40)).map(|_| r.n(1 << 32) as u32).collect();
                     used.sort_unstable();
                     used.dedup();
-                    Area { id: i * 2 + r.n(2), tags: some_tags(&mut r), used, idx: r.n(1 << 32) as u32, bbox: rect(&mut r) }
+                    Area { id: i * 2 + r.n(2), tags: some_tags(&mut r), used, bbox: rect(&mut r) }
                 })
                 .collect();
             areas.sort_by_key(|a| (a.cell(), a.id));
@@ -2823,7 +2787,7 @@ mod tests {
                 let y0 = r.n(1 << 31) as u32;
                 let x0 = r.n(1 << 31) as u32;
                 let bbox = if r.n(10) == 0 { Rect::EMPTY } else { Rect { y0, x0, y1: y0 + r.skewed(4, 16) as u32, x1: x0 + r.skewed(4, 16) as u32 } };
-                ways.push(Way { expires: crate::model::NOW, id, nodes, tags: some_tags(&mut r), bbox, idx: r.n(1 << 32) as u32, missing: r.n(5) == 0 });
+                ways.push(Way { expires: crate::model::NOW, id, nodes, tags: some_tags(&mut r), bbox, missing: r.n(5) == 0 });
             }
             ways.sort_by_key(|w| (w.cell(), w.id));
             let enc = encode_ways(&ways.iter().collect::<Vec<_>>());
@@ -2875,7 +2839,7 @@ mod tests {
         assert!(a.state_at(30).is_none());
 
         let bbox = Rect { y0: 1, x0: 2, y1: 3, x1: 4 };
-        let w = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("k", "v")]), bbox, idx: 0x8000_0001, missing: true, expires: NOW };
+        let w = Way { id: 77, nodes: vec![5, 3, 1_000_000_000_000], tags: Tags::from_pairs([("k", "v")]), bbox, missing: true, expires: NOW };
         let r = AtticRec { cell: Cell::tile(3), id: 77, states: vec![AtticState { from: 1, expires: 2, meta: meta(1, 10), elem: Some(w), shape_ended: false }] };
         assert_eq!(decode_attic::<Way>(&encode_attic(&[&r]), Pick::All).unwrap(), vec![r]);
         let rel = Relation {
@@ -2883,7 +2847,6 @@ mod tests {
             members: vec![Member { mtype: ElemType::Way, id: 77, role: "outer".into() }, Member { mtype: ElemType::Node, id: 5, role: "".into() }],
             tags: Tags::new(),
             bbox,
-            idx: 7,
             spatial: true,
             expires: NOW,
         };

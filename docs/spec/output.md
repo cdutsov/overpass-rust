@@ -304,7 +304,7 @@ Box center: `lat = (s+n)/2`; `lon = (w+e)/2` if `w <= e`, else `(w+e)/2 + 180` i
 Point geometry: bbox = the point itself; center = the point.
 
 ### 7.5 C++ quirks to reproduce (or consciously deviate from)
-1. `out bb(…)`/`out center(…)` on ways and relations, and `out bb`/`out center` on relations with missing node members: sentinel coordinates `(-91.0, -214.7483648)` enter the min/max. Clean planet data without clip bbox never triggers this.
+1. (overpass-rust uses the known positions only.) `out bb(…)`/`out center(…)` on ways and relations, and `out bb`/`out center` on relations with missing node members: sentinel coordinates `(-91.0, -214.7483648)` enter the min/max. Clean planet data without clip bbox never triggers this.
 2. Relation `center` across the antimeridian is `(minlon+maxlon)/2` after the recompute, e.g. members at ±170 → center lon `0.0000000`.
 3. Ways never get antimeridian handling for `bb`/`center`, but do for `geom` (via 7.4).
 

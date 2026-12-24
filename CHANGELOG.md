@@ -29,11 +29,31 @@ reproduces.
   Stop `replicate` before running any of the others.
 - Queries by id find ways and relations with ids of 4294967296 (2^32) and
   above, also at a past date. Overpass API stores these ids in 32 bits and
-  returns nothing. In OpenStreetMap these ids are still below that. Existing
-  databases can be used as they are.
+  returns nothing. In OpenStreetMap these ids are still below that.
 
 ### Changed
 
+- **The storage format changed.** Import the data again, or convert the
+  database once with the script `examples/migrate.rs`:
+  `cargo run --release --example migrate OLD NEW` writes a converted copy. The
+  old database can be served and updated meanwhile, and `replicate` on the copy
+  continues where the copy ends. The disk needs room for both. This version
+  refuses databases in the old format, and earlier versions refuse the new one.
+- `out qt`, `foreach` and `convert` return ways, relations and areas in a
+  different order: by their place in the database of overpass-rust. Until now
+  they followed the order of Overpass API, which needed an extra number for
+  each element. With a limit, `out qt 50` can therefore return other elements
+  than before. Plain `out` sorts by id as before.
+- When a way has a node that is missing from the data, as at the edge of an
+  extract, `out geom`, `out bb` and `out center` use the other nodes. Before,
+  some of these ways came without a geometry, and others had a box that
+  reached to latitude -91, as in Overpass API.
+- `out geom` with a box returns an empty list for a member way of a relation
+  when all its nodes are outside the box. Before, some of these ways had a
+  list of `null`.
+- `[diff:]` and `[adiff:]` with a box in `out geom` list an element that moved
+  only when the part inside the box changed. Before, some elements that moved
+  outside the box were listed as well, with the same `<old>` and `<new>`.
 - `[name=""]` finds the elements that have a `name` tag with an empty value,
   and `[name!=""]` all others, also those without a name. Before, both filters
   were ignored, as on Overpass API: `node(1)[name=""]` returned node 1. An

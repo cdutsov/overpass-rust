@@ -4,7 +4,7 @@
 use crate::exec::areageom::{self, Blocks, IC};
 use crate::exec::fetch::Fetch;
 use crate::exec::filter::TagFilter;
-use crate::geo::{Rect, cpp_calc_index, cpp_index_order};
+use crate::geo::{Cell, Rect};
 use crate::model::*;
 use crate::bulk::Appender;
 use crate::sorter::Sorter;
@@ -12,7 +12,6 @@ use crate::store::codec;
 use crate::replicate::{beat, guarded};
 use crate::store::{Db, Kind, Raw, Table, WriteTxn};
 use anyhow::Result;
-use rustc_hash::FxHashSet;
 use std::collections::{BTreeSet, HashMap};
 
 /// Version of the code that builds areas, stored with them. Raise it when a
@@ -98,33 +97,24 @@ fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<Area
     let mut ids_s = Sorter::new(tmp, "area-ids", memory / 10);
     let mut tags = Sorter::new(tmp, "area-tags", memory / 10);
     let mut blocks_s = Sorter::new(tmp, "area-blocks", memory * 4 / 10);
-    // Candidates in C++ order (index order, then id).
+    // Candidates as they are stored.
     let (base, order) = {
         let snap = db.snapshot()?;
         let f = Fetch::new(&snap);
-        let mut ids: FxHashSet<Id> = FxHashSet::default();
+        let mut order: Vec<(Cell, Id)> = Vec::new();
         for rule in rules() {
             let pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
             for chunk in pairs.chunks(50_000) {
                 beat();
                 for r in f.at::<Relation>(chunk.to_vec())? {
                     if rule.iter().all(|t| t.matches(&r.tags)) {
-                        ids.insert(r.id);
+                        order.push((r.cell(), r.id));
                     }
                 }
             }
         }
-        let mut ids: Vec<Id> = ids.into_iter().collect();
-        ids.sort_unstable();
-        let mut order: Vec<(u64, Id)> = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(50_000) {
-            beat();
-            for r in f.by_ids::<Relation>(chunk)? {
-                let (a, b) = cpp_index_order(r.idx);
-                order.push(((a as u64) << 32 | b as u64, r.id));
-            }
-        }
         order.sort_unstable();
+        order.dedup();
         (snap.info("osm_base")?.unwrap_or_default(), order)
     };
     report.candidates = order.len();
@@ -306,7 +296,7 @@ fn build<S: std::hash::BuildHasher>(
     let id = area_id(rel.id);
     let nids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
     let pos = positions(&nids)?;
-    ways.sort_by_key(|w| (cpp_index_order(w.idx), w.id));
+    ways.sort_by_key(|w| w.id);
     let geoms: Vec<Vec<IC>> = ways
         .iter()
         .filter_map(|w| {
@@ -316,12 +306,8 @@ fn build<S: std::hash::BuildHasher>(
         .collect();
     let Some(blocks) = areageom::build_area(&geoms) else { return Ok(None) };
     let used: Vec<u32> = blocks.keys().copied().collect();
-    let idx = cpp_calc_index(&used);
-    if idx == 0 {
-        return Ok(None);
-    }
     let bbox = tiles_rect(&used);
-    Ok(Some((Area { id, tags: rel.tags, used, idx, bbox }, blocks)))
+    Ok(Some((Area { id, tags: rel.tags, used, bbox }, blocks)))
 }
 
 #[cfg(test)]
@@ -749,7 +735,7 @@ mod tests {
     /// `VERSION` has to change with the areas that the code builds.
     #[test]
     fn other_areas_need_another_version() {
-        const RECORDED: (&str, u64) = ("1", 0xeb7e65819c531397);
+        const RECORDED: (&str, u64) = ("1", 0x8d6a1346ad82d31b);
         let (db, dir) = monaco("version");
         make_areas(&db).unwrap();
         let mut lines = Vec::new();

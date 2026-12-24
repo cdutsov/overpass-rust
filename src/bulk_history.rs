@@ -827,7 +827,7 @@ mod tests {
     fn attic_records_round_trip() {
         let cell = Cell::from_bytes(&[1, 2, 3, 4, 5]);
         let tags = |v: &str| Tags::from_pairs([("highway", v), ("name", "A")]);
-        let way = |nodes: Vec<Id>, t: Tags, y: u32| Way { id: 77, nodes, tags: t, bbox: Rect { y0: y, x0: 5, y1: y + 9, x1: 50 }, idx: 3, missing: y > 20, expires: NOW };
+        let way = |nodes: Vec<Id>, t: Tags, y: u32| Way { id: 77, nodes, tags: t, bbox: Rect { y0: y, x0: 5, y1: y + 9, x1: 50 }, missing: y > 20, expires: NOW };
         let meta = |version, timestamp, changeset, uid| Meta { version, timestamp, changeset, uid };
         let state = |from, expires, m, elem, shape_ended| AtticState { from, expires, meta: m, elem, shape_ended };
         let rec = AtticRec {

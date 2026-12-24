@@ -164,7 +164,7 @@ available. Small batches run on the query thread.
 
 overpass-rust follows the specifications in `docs/spec/`, extracted from the Overpass API source
 code. It reproduces implementation details that affect the answers, including number formatting,
-iteration order, area geometry and the behaviour of `strtod` (the C function that reads numbers).
+area geometry and the behaviour of `strtod` (the C function that reads numbers).
 
 Of 1,103 test queries over 13 datasets, 899 give byte-identical output and 142 return nothing in
 either program, including 80 rejected by both with the same error. 12 depend on timing (Overpass
@@ -186,6 +186,13 @@ number 8.
 
 A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
 reads it as 0.
+
+`out` sorts by id in both programs. `out qt`, `foreach` and `convert` go through the elements by their
+place on the map, and ways, relations and areas come in a different order than in Overpass API.
+
+When a node of a way is missing from the data, as at the edge of an extract, `out geom`, `out bb` and
+`out center` use the nodes that exist. Overpass API leaves out the geometry of some of these ways and
+puts the missing nodes of others at latitude -91.
 
 ### Extensions to Overpass QL
 

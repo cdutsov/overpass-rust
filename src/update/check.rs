@@ -43,7 +43,7 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
         }
         for w in &ways {
             checked += 1;
-            let (bbox, _, missing) = super::way_geometry(w, |n| pos.get(&n).copied());
+            let (bbox, missing) = super::way_geometry(w, |n| pos.get(&n).copied());
             if bbox != w.bbox {
                 problems.push(Problem { way: w.id, what: format!("stored box {:?}, nodes give {:?}", w.bbox, bbox) });
             } else if missing != w.missing {

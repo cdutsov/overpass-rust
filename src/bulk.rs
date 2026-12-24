@@ -358,7 +358,6 @@ fn node_from(k: &[u8], v: &[u8]) -> Result<Node> {
 
 pub(crate) fn way_record(w: &Way) -> Vec<u8> {
     let mut o = Writer::new();
-    o.varint(w.idx as u64);
     o.varint(w.missing as u64 | (w.bbox.is_empty() as u64) << 1);
     if !w.bbox.is_empty() {
         put_rect(&mut o, &w.bbox);
@@ -376,7 +375,6 @@ pub(crate) fn way_record(w: &Way) -> Vec<u8> {
 fn way_from(k: &[u8], v: &[u8]) -> Result<Way> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
-    let idx = r.varint()? as u32;
     let flags = r.varint()?;
     let bbox = if flags & 2 != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
     let n = r.varint()? as usize;
@@ -386,12 +384,11 @@ fn way_from(k: &[u8], v: &[u8]) -> Result<Way> {
         p = p.wrapping_add(r.zigzag()?);
         nodes.push(p as Id);
     }
-    Ok(Way { id, nodes, tags: get_tags(&mut r)?, bbox, idx, missing: flags & 1 != 0, expires: NOW })
+    Ok(Way { id, nodes, tags: get_tags(&mut r)?, bbox, missing: flags & 1 != 0, expires: NOW })
 }
 
 pub(crate) fn rel_record(rel: &Relation) -> Vec<u8> {
     let mut o = Writer::new();
-    o.varint(rel.idx as u64);
     o.varint(rel.spatial as u64 | (rel.bbox.is_empty() as u64) << 1);
     if !rel.bbox.is_empty() {
         put_rect(&mut o, &rel.bbox);
@@ -409,7 +406,6 @@ pub(crate) fn rel_record(rel: &Relation) -> Vec<u8> {
 fn rel_from(k: &[u8], v: &[u8]) -> Result<Relation> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
-    let idx = r.varint()? as u32;
     let flags = r.varint()?;
     let bbox = if flags & 2 != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
     let n = r.varint()? as usize;
@@ -422,12 +418,11 @@ fn rel_from(k: &[u8], v: &[u8]) -> Result<Relation> {
         let mid = r.varint()?;
         members.push(Member { mtype: ElemType::from_code(t as u8), id: mid, role: r.str_ref()?.into() });
     }
-    Ok(Relation { id, members, tags: get_tags(&mut r)?, bbox, idx, spatial: flags & 1 != 0, expires: NOW })
+    Ok(Relation { id, members, tags: get_tags(&mut r)?, bbox, spatial: flags & 1 != 0, expires: NOW })
 }
 
 pub fn area_record(a: &Area) -> Vec<u8> {
     let mut o = Writer::new();
-    o.varint(a.idx as u64);
     o.varint(a.bbox.is_empty() as u64);
     if !a.bbox.is_empty() {
         put_rect(&mut o, &a.bbox);
@@ -443,14 +438,13 @@ pub fn area_record(a: &Area) -> Vec<u8> {
 pub fn area_from(k: &[u8], v: &[u8]) -> Result<Area> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
-    let idx = r.varint()? as u32;
     let bbox = if r.varint()? != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
     let n = r.varint()? as usize;
     let mut used = Vec::with_capacity(n.min(r.remaining()));
     for _ in 0..n {
         used.push(r.varint()? as u32);
     }
-    Ok(Area { id, tags: get_tags(&mut r)?, used, idx, bbox })
+    Ok(Area { id, tags: get_tags(&mut r)?, used, bbox })
 }
 
 fn meta_record(m: &Meta) -> Vec<u8> {
@@ -708,24 +702,24 @@ impl Locations {
     }
 }
 
-/// Way bounding boxes, C++ indexes and completeness.
+/// Way bounding boxes and completeness.
 struct WayBoxes(IdTable);
 
 impl WayBoxes {
-    fn set(&mut self, id: Id, bbox: &Rect, idx: u32, complete: bool) -> Result<()> {
-        let mut v = [0u8; 24];
-        for (i, x) in [bbox.y0, bbox.x0, bbox.y1, bbox.x1, idx, complete as u32].iter().enumerate() {
+    fn set(&mut self, id: Id, bbox: &Rect, complete: bool) -> Result<()> {
+        let mut v = [0u8; 20];
+        for (i, x) in [bbox.y0, bbox.x0, bbox.y1, bbox.x1, complete as u32].iter().enumerate() {
             v[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
         }
         self.0.push(id, &v)
     }
 
-    fn decode(s: &[u8]) -> (Rect, u32, bool) {
+    fn decode(s: &[u8]) -> (Rect, bool) {
         let u = |i: usize| u32::from_le_bytes(s[4 * i..4 * i + 4].try_into().unwrap());
-        (Rect { y0: u(0), x0: u(1), y1: u(2), x1: u(3) }, u(4), u(5) != 0)
+        (Rect { y0: u(0), x0: u(1), y1: u(2), x1: u(3) }, u(4) != 0)
     }
 
-    fn get_many(&self, refs: Vec<(Id, u32)>) -> Vec<Option<(Rect, u32, bool)>> {
+    fn get_many(&self, refs: Vec<(Id, u32)>) -> Vec<Option<(Rect, bool)>> {
         self.0.get_many(refs, Self::decode)
     }
 }
@@ -795,7 +789,7 @@ impl<'d> Loader<'d> {
             stage: 0,
             phase: Self::new_phase(&opts, Kind::Node),
             locations: Locations(IdTable::create(&opts.tmp, "node-locations", 8)?),
-            ways: WayBoxes(IdTable::create(&opts.tmp, "way-boxes", 24)?),
+            ways: WayBoxes(IdTable::create(&opts.tmp, "way-boxes", 20)?),
             pending: Sorter::new(&opts.tmp, "pending", small),
             members: Sorter::new(&opts.tmp, "members", small),
             changes: Sorter::new(&opts.tmp, "changes", small),
@@ -943,9 +937,9 @@ impl<'d> Loader<'d> {
             let p = &pos[at..at + w.nodes.len()];
             at += w.nodes.len();
             let mut it = p.iter();
-            (w.bbox, w.idx, w.missing) = way_geometry(&w, |_| it.next().copied().flatten());
+            (w.bbox, w.missing) = way_geometry(&w, |_| it.next().copied().flatten());
             debug_assert!(it.next().is_none());
-            self.ways.set(w.id, &w.bbox, w.idx, !w.missing)?;
+            self.ways.set(w.id, &w.bbox, !w.missing)?;
             if w.missing {
                 for (&n, q) in w.nodes.iter().zip(p) {
                     if q.is_none() {
@@ -978,7 +972,7 @@ impl<'d> Loader<'d> {
         let wbox = self.ways.get_many(wrefs);
         let (mut ni, mut wi) = (npos.iter(), wbox.iter());
         for (mut r, meta, user) in batch {
-            (r.bbox, r.idx, r.spatial) = relation_geometry(&r, |_| ni.next().copied().flatten(), |_| wi.next().copied().flatten());
+            (r.bbox, r.spatial) = relation_geometry(&r, |_| ni.next().copied().flatten(), |_| wi.next().copied().flatten());
             for m in &r.members {
                 let mut k = Vec::with_capacity(18);
                 k.push(m.mtype.code());

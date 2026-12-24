@@ -5761,7 +5761,7 @@ mod rv_tests {
                             None => missing = true,
                         }
                     }
-                    let w = Way { expires: crate::model::NOW, id: k as Id, nodes, tags: Default::default(), bbox, idx: 0, missing };
+                    let w = Way { expires: crate::model::NOW, id: k as Id, nodes, tags: Default::default(), bbox, missing };
                     let geom = EGeom::Line(w.nodes.iter().map(|id| pos.get(id).copied()).collect());
                     plain.add(&geom);
                     if bbox.is_empty() {

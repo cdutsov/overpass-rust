@@ -80,7 +80,7 @@ fn convert(el: Element, history: bool) -> Result<Option<Change>> {
             let tags = Tags::from_pairs(w.tags());
             let nodes = w.refs().map(|r| r as Id).collect();
             Change {
-                elem: Elem::Way(Way { id: w.id() as Id, nodes, tags, bbox: Rect::EMPTY, idx: 0, missing: false, expires: NOW }),
+                elem: Elem::Way(Way { id: w.id() as Id, nodes, tags, bbox: Rect::EMPTY, missing: false, expires: NOW }),
                 delete: history && info.deleted(),
                 meta: meta_of(info.version().unwrap_or(0), info.milli_timestamp().unwrap_or(0), info.changeset().unwrap_or(0), info.uid().unwrap_or(0)),
                 user: info.user().and_then(|u| u.ok()).map(|u| u.to_string()),
@@ -102,7 +102,7 @@ fn convert(el: Element, history: bool) -> Result<Option<Change>> {
                 })
                 .collect();
             Change {
-                elem: Elem::Relation(Relation { id: r.id() as Id, members, tags, bbox: Rect::EMPTY, idx: 0, spatial: false, expires: NOW }),
+                elem: Elem::Relation(Relation { id: r.id() as Id, members, tags, bbox: Rect::EMPTY, spatial: false, expires: NOW }),
                 delete: history && info.deleted(),
                 meta: meta_of(info.version().unwrap_or(0), info.milli_timestamp().unwrap_or(0), info.changeset().unwrap_or(0), info.uid().unwrap_or(0)),
                 user: info.user().and_then(|u| u.ok()).map(|u| u.to_string()),

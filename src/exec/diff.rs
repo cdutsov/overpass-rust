@@ -3,7 +3,7 @@
 
 use super::set::{Derived, HasId, Set};
 use super::eval::rhr::cpp_sort;
-use super::print::{clip_member_way, clip_way, cpp_way_positions, inside_clip, way_geom};
+use super::print::{clip_member_way, clip_way, inside_clip, way_geom};
 use super::{Engine, geom::way_vertices_by_state};
 use crate::geo::{BBox, Pt};
 use crate::model::*;
@@ -100,13 +100,8 @@ pub trait Compared: Stored {
     type Geom: Clone + Default + PartialEq + std::fmt::Debug;
     /// An element with this id and nothing else.
     fn blank(id: Id) -> Self;
-    /// Position or node or member list, and storage index, are the same.
+    /// Position or node or member list are the same.
     fn same_shape(&self, o: &Self) -> bool;
-    /// Whether `g` is a geometry of all parts of the element, which C++
-    /// requires before it compares geometries.
-    fn full_geom(&self, g: &Self::Geom) -> bool;
-    /// Position of the storage index of the element in C++ iteration.
-    fn storage_order(&self) -> (u64, u64);
     fn of_set(s: &Set) -> &Vec<Self>;
     fn of_set_mut(s: &mut Set) -> &mut Vec<Self>;
 }
@@ -119,12 +114,6 @@ impl Compared for Node {
     fn same_shape(&self, o: &Node) -> bool {
         self.pos == o.pos
     }
-    fn full_geom(&self, _: &()) -> bool {
-        false
-    }
-    fn storage_order(&self) -> (u64, u64) {
-        (crate::geo::tile_of(self.pos) as u64, 0)
-    }
     fn of_set(s: &Set) -> &Vec<Node> {
         &s.nodes
     }
@@ -136,17 +125,10 @@ impl Compared for Node {
 impl Compared for Way {
     type Geom = Vec<Option<Pt>>;
     fn blank(id: Id) -> Way {
-        Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, idx: 0xfd, missing: false, expires: 0 }
+        Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, missing: false, expires: 0 }
     }
     fn same_shape(&self, o: &Way) -> bool {
-        self.idx == o.idx && self.nodes == o.nodes
-    }
-    fn full_geom(&self, g: &Self::Geom) -> bool {
-        g.len() == self.nodes.len()
-    }
-    fn storage_order(&self) -> (u64, u64) {
-        let (a, b) = crate::geo::cpp_index_order(self.idx);
-        (a as u64, b as u64)
+        self.nodes == o.nodes
     }
     fn of_set(s: &Set) -> &Vec<Way> {
         &s.ways
@@ -159,17 +141,10 @@ impl Compared for Way {
 impl Compared for Relation {
     type Geom = Vec<Vec<Option<Pt>>>;
     fn blank(id: Id) -> Relation {
-        Relation { id, members: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, idx: 0xfd, spatial: false, expires: 0 }
+        Relation { id, members: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, spatial: false, expires: 0 }
     }
     fn same_shape(&self, o: &Relation) -> bool {
-        self.idx == o.idx && self.members == o.members
-    }
-    fn full_geom(&self, g: &Self::Geom) -> bool {
-        g.len() == self.members.len()
-    }
-    fn storage_order(&self) -> (u64, u64) {
-        let (a, b) = crate::geo::cpp_index_order(self.idx);
-        (a as u64, b as u64)
+        self.members == o.members
     }
     fn of_set(s: &Set) -> &Vec<Relation> {
         &s.rels
@@ -180,11 +155,11 @@ impl Compared for Relation {
 }
 
 /// Elements of a set that count at the read time, optionally only those
-/// with an id in `ids` (sorted): attic elements do not count at `NOW`. In
-/// C++ iteration order: current elements first, by storage index.
+/// with an id in `ids` (sorted): attic elements do not count at `NOW`.
+/// Current elements come first, both kinds by id.
 fn selected<'a, T: Compared>(s: &'a Set, now: bool, ids: Option<&[Id]>) -> Vec<&'a T> {
     let mut v: Vec<&T> = T::of_set(s).iter().filter(|e| !(now && e.expires() != NOW) && ids.is_none_or(|l| l.binary_search(&e.id()).is_ok())).collect();
-    v.sort_by_key(|e| (e.expires() != NOW, e.storage_order(), e.id()));
+    v.sort_by_key(|e| e.expires() != NOW);
     v
 }
 
@@ -209,7 +184,7 @@ fn compare_entries<T: Compared>(lhs: &mut [Entry<T>], rhs: Vec<Entry<T>>, out: &
             Some(l) => {
                 let differs = l.side != Side::Present
                     || !l.elem.same_shape(&r.elem)
-                    || (r.elem.full_geom(&r.geom) && l.geom != r.geom)
+                    || l.geom != r.geom
                     || l.elem.tags() != r.elem.tags()
                     || l.meta.timestamp != r.meta.timestamp;
                 if differs {
@@ -452,13 +427,11 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(elems
             .into_iter()
             .map(|w| {
-                let v = cpp_way_positions(verts.remove(&(w.id, w.expires)).unwrap_or_default(), w.idx);
+                let v = verts.remove(&(w.id, w.expires)).unwrap_or_default();
                 let geom = match clip {
                     Some(b) => clip_way(&v, b),
                     None => v,
                 };
-                // Only a geometry with every vertex is kept.
-                let geom = if geom.len() == w.nodes.len() { geom } else { Vec::new() };
                 Entry { side: Side::Present, elem: w.clone(), meta: metas.get(&(w.id, w.expires)).copied().unwrap_or_default(), geom }
             })
             .collect())
@@ -477,7 +450,7 @@ impl<'s, W: Write> Engine<'s, W> {
                     .map(|m| match m.mtype {
                         ElemType::Node => vec![npos.get(&m.id).copied().filter(|p| clip.is_none_or(|b| inside_clip(*p, b)))],
                         ElemType::Way => {
-                            let v = wverts.get(&m.id).map(|(_, v)| v.clone()).unwrap_or_default();
+                            let v = wverts.get(&m.id).cloned().unwrap_or_default();
                             match clip {
                                 Some(b) => clip_member_way(&v, b),
                                 None => v,

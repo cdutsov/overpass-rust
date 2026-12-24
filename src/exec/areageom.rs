@@ -996,10 +996,9 @@ fn seg_rel_position(tile: u32, seg: &TSeg, b: &TBlock) -> RelPos {
     RelPos::Outside
 }
 
-type TKey = (u32, u32, u64);
+type TKey = (u64, usize);
 
-/// Union of implicit areas, indexed by node tile. Entries per tile are kept
-/// in the C++ order of the area ways (index order, then id).
+/// Union of implicit areas, indexed by node tile.
 ///
 /// Only tiles that hold segments are stored. The C++ code also materializes
 /// every tile inside an area (the inside flag travels east along tile rows,
@@ -1024,12 +1023,11 @@ impl Tilewise {
         (blocks + fills + self.tiles.len() * 48) as u64
     }
 
-    /// `ways`: (C++ index, way id, vertex coordinates) of closed ways.
-    pub fn build(ways: &[(u32, u64, Vec<IC>)]) -> Tilewise {
+    /// `ways`: (way id, vertex coordinates) of closed ways.
+    pub fn build(ways: &[(u64, Vec<IC>)]) -> Tilewise {
         let mut t = Tilewise::default();
-        for (idx, id, geom) in ways {
-            let (a, b) = crate::geo::cpp_index_order(*idx);
-            let key = (a, b, *id);
+        for (i, (id, geom)) in ways.iter().enumerate() {
+            let key = (*id, i);
             make_entries(geom, &mut |tile, seg| {
                 t.tiles.entry(tile).or_default().entry(key).or_default().segs.push(seg);
             });
@@ -1165,10 +1163,10 @@ impl Tilewise {
     /// Ids of the area ways containing a point (border included).
     pub fn covering(&self, lat: u32, lon: i32) -> Vec<u64> {
         let tile = node_tile(lat, lon);
-        let mut out: Vec<u64> = if Self::in_tile(tile, lat, lon) { self.filled(tile).map(|k| k.2).collect() } else { Vec::new() };
+        let mut out: Vec<u64> = if Self::in_tile(tile, lat, lon) { self.filled(tile).map(|k| k.0).collect() } else { Vec::new() };
         let Some(entries) = self.tiles.get(&tile) else { return out };
         let (south, west) = tile_sw(tile);
-        out.extend(entries.iter().filter(|(_, b)| rel_pos(lat, lon, b, south, west) != RelPos::Outside).map(|(k, _)| k.2));
+        out.extend(entries.iter().filter(|(_, b)| rel_pos(lat, lon, b, south, west) != RelPos::Outside).map(|(k, _)| k.0));
         out
     }
 }
@@ -1266,7 +1264,7 @@ mod tests {
     #[test]
     fn square_implicit_area() {
         let ring = vec![ic(51.25, 7.15), ic(51.25, 7.16), ic(51.26, 7.16), ic(51.26, 7.15), ic(51.25, 7.15)];
-        let t = Tilewise::build(&[(0, 1, ring)]);
+        let t = Tilewise::build(&[(1, ring)]);
         assert_eq!(t.point(ilat(51.255), ilon(7.155), false), RelPos::Inside);
         assert_eq!(t.point(ilat(51.27), ilon(7.155), true), RelPos::Outside);
         assert_eq!(t.point(ilat(51.25), ilon(7.155), true), RelPos::Border);

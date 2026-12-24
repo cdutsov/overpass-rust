@@ -489,12 +489,12 @@ mod tests {
     }
 
     fn way(id: Id, nodes: Vec<Id>, tags: &[(&str, &str)]) -> Elem {
-        Elem::Way(Way { id, nodes, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, idx: 0, missing: false, expires: NOW })
+        Elem::Way(Way { id, nodes, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, missing: false, expires: NOW })
     }
 
     fn relation(id: Id, members: Vec<(ElemType, Id, String)>, tags: &[(&str, &str)]) -> Elem {
         let members = members.into_iter().map(|(mtype, id, role)| Member { mtype, id, role: role.into() }).collect();
-        Elem::Relation(Relation { id, members, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, idx: 0, spatial: false, expires: NOW })
+        Elem::Relation(Relation { id, members, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, spatial: false, expires: NOW })
     }
 
     fn meta(n: u64) -> Option<(Meta, Option<&'static str>)> {

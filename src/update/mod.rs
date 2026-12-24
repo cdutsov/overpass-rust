@@ -410,65 +410,55 @@ fn node_positions(txn: &WriteTxn, ids: &[Id]) -> Result<HashMap<Id, Pt>> {
     Ok(out)
 }
 
-/// Bounding box, C++ index and missing-node flag of a way from its existing nodes.
-/// Bounding box, C++ index and missing flag of a way. `pos` is called once
+/// Bounding box of the existing nodes of a way, and whether others are missing. `pos` is called once
 /// per node, in order (the bulk loader hands out positions it looked up before).
-pub(crate) fn way_geometry(way: &Way, mut pos: impl FnMut(Id) -> Option<Pt>) -> (Rect, u32, bool) {
+pub(crate) fn way_geometry(way: &Way, mut pos: impl FnMut(Id) -> Option<Pt>) -> (Rect, bool) {
     let mut r = Rect::EMPTY;
-    let mut tiles = Vec::with_capacity(way.nodes.len());
     let mut missing = false;
     for nd in &way.nodes {
         match pos(*nd) {
-            Some(p) => {
-                r.extend(p);
-                tiles.push(crate::geo::tile_of(p));
-            }
+            Some(p) => r.extend(p),
             None => missing = true,
         }
     }
-    (r, crate::geo::cpp_calc_index(&tiles), missing)
+    (r, missing)
 }
 
-/// Look up way bounding boxes, C++ indexes and completeness inside a write transaction.
-fn way_bboxes(txn: &WriteTxn, ids: &[Id]) -> Result<HashMap<Id, (Rect, u32, bool)>> {
+/// Look up way bounding boxes and completeness inside a write transaction.
+fn way_bboxes(txn: &WriteTxn, ids: &[Id]) -> Result<HashMap<Id, (Rect, bool)>> {
     let mut out = HashMap::new();
     for (v, want) in txn.chunks_with_ids(Kind::Way, ids)? {
         for w in codec::decode_ways(v, Pick::Ids(&want), false).with_context(|| format!("decoding the way chunk of way {}", want[0]))? {
-            out.insert(w.id, (w.bbox, w.idx, !w.missing));
+            out.insert(w.id, (w.bbox, !w.missing));
         }
     }
     Ok(out)
 }
 
-/// Bounding box, C++ index and spatial flag of a relation from its node and
-/// way members (way lookups give bounding box, C++ index and completeness).
+/// Bounding box and spatial flag of a relation from its node and way
+/// members (way lookups give bounding box and completeness).
 /// `nodes` and `ways` are called once per node or way member, in member order.
-pub(crate) fn relation_geometry(rel: &Relation, mut nodes: impl FnMut(Id) -> Option<Pt>, mut ways: impl FnMut(Id) -> Option<(Rect, u32, bool)>) -> (Rect, u32, bool) {
+pub(crate) fn relation_geometry(rel: &Relation, mut nodes: impl FnMut(Id) -> Option<Pt>, mut ways: impl FnMut(Id) -> Option<(Rect, bool)>) -> (Rect, bool) {
     let mut r = Rect::EMPTY;
-    let mut idxs = Vec::new();
     let mut spatial = false;
     for m in &rel.members {
         match m.mtype {
             ElemType::Node => {
                 if let Some(p) = nodes(m.id) {
                     r.extend(p);
-                    idxs.push(crate::geo::tile_of(p));
                     spatial = true;
                 }
             }
             ElemType::Way => {
-                if let Some((b, i, complete)) = ways(m.id) {
+                if let Some((b, complete)) = ways(m.id) {
                     r.union(&b);
-                    idxs.push(i);
                     spatial |= complete && !b.is_empty();
                 }
             }
             _ => {}
         }
     }
-    idxs.sort_unstable();
-    idxs.dedup();
-    (r, crate::geo::cpp_calc_index(&idxs), spatial)
+    (r, spatial)
 }
 
 /// Apply a batch of changes in one transaction. Changes may mix types; they
@@ -658,7 +648,7 @@ fn apply_ways(txn: &mut WriteTxn, ways: Vec<Change>, mut touched_ways: BTreeSet<
     let nd_refs: Vec<Id> = new_ways.iter().flat_map(|(w, _)| w.nodes.iter().copied()).collect();
     let pos = node_positions(txn, &nd_refs)?;
     for (mut w, m) in new_ways {
-        (w.bbox, w.idx, w.missing) = way_geometry(&w, |n| pos.get(&n).copied());
+        (w.bbox, w.missing) = way_geometry(&w, |n| pos.get(&n).copied());
         if w.missing {
             for n in w.nodes.iter().filter(|n| !pos.contains_key(n)) {
                 txn.pending_add(*n, w.id)?;
@@ -732,7 +722,7 @@ fn apply_rels(txn: &mut WriteTxn, rels: Vec<Change>, mut touched_rels: BTreeSet<
     let npos = node_positions(txn, &n_ids)?;
     let wbox = way_bboxes(txn, &w_ids)?;
     for (mut r, m) in new_rels {
-        (r.bbox, r.idx, r.spatial) = relation_geometry(&r, |n| npos.get(&n).copied(), |w| wbox.get(&w).copied());
+        (r.bbox, r.spatial) = relation_geometry(&r, |n| npos.get(&n).copied(), |w| wbox.get(&w).copied());
         rel_ed.insert(txn, r, m)?;
     }
     rel_ed.flush(txn)?;
