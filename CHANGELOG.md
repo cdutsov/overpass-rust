@@ -22,6 +22,14 @@ reproduces.
   command exits with an error. Stop `replicate` before running any of the
   others.
 
+### Fixed
+
+- `[adiff:]` no longer reports an element as created when it existed at the
+  first date and only entered the result later, for example a road that got a
+  `surface` tag. It is now always a `modify` action whose `<old>` part has the
+  id and metadata of the earlier version. Before, this depended on the
+  position of the element on the map. Overpass API has the same bug.
+
 ## 0.4.0 (2026-12-23)
 
 ### New

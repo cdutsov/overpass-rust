@@ -1,0 +1,40 @@
+HTTP 200
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API via overpass-rust v.x">
+<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>
+<meta osm_base="2024-01-01T00:00:00Z"/>
+
+<action type="modify">
+<old>
+  <node id="11" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</old>
+<new>
+  <node id="11" lat="50.4000000" lon="7.4000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</new>
+</action>
+<action type="modify">
+<old>
+  <node id="12" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</old>
+<new>
+  <node id="12" lat="50.4000000" lon="7.6000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</new>
+</action>
+<action type="modify">
+<old>
+  <node id="13" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</old>
+<new>
+  <node id="13" lat="50.6000000" lon="7.6000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</new>
+</action>
+<action type="modify">
+<old>
+  <node id="14" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</old>
+<new>
+  <node id="14" lat="50.6000000" lon="7.4000000" version="1" timestamp="2020-01-01T00:00:00Z" changeset="1" uid="1" user="Anna"/>
+</new>
+</action>
+
+</osm>
