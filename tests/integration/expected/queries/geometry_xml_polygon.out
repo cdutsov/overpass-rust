@@ -7,14 +7,26 @@ HTTP 200
   <p id="1">
     <linestring>
       <vertex lat="47.1000000" lon="9.5000000"/>
-      <vertex lat="47.1500109" lon="9.5499530"/>
+      <vertex lat="47.1142910" lon="9.5142627"/>
+      <vertex lat="47.1285803" lon="9.5285330"/>
+      <vertex lat="47.1428678" lon="9.5428111"/>
+      <vertex lat="47.1571535" lon="9.5570968"/>
+      <vertex lat="47.1714375" lon="9.5713902"/>
+      <vertex lat="47.1857196" lon="9.5856912"/>
       <vertex lat="47.2000000" lon="9.6000000"/>
+      <vertex lat="47.2000082" lon="9.5750000"/>
+      <vertex lat="47.2000109" lon="9.5500000"/>
+      <vertex lat="47.2000082" lon="9.5250000"/>
       <vertex lat="47.2000000" lon="9.5000000"/>
+      <vertex lat="47.1800000" lon="9.5000000"/>
+      <vertex lat="47.1600000" lon="9.5000000"/>
+      <vertex lat="47.1400000" lon="9.5000000"/>
+      <vertex lat="47.1200000" lon="9.5000000"/>
       <vertex lat="47.1000000" lon="9.5000000"/>
     </linestring>
   </p>
   <p id="1">
-    <bounds minlat="47.1000000" minlon="9.5000000" maxlat="47.2000000" maxlon="9.6000000"/>
+    <bounds minlat="47.1000000" minlon="9.5000000" maxlat="47.2000109" maxlon="9.6000000"/>
   </p>
 
 </osm>

@@ -20,7 +20,8 @@ fn side(a: P, b: P, p: P) -> i128 {
     (b.0 - a.0) as i128 * (p.1 - a.1) as i128 - (b.1 - a.1) as i128 * (p.0 - a.0) as i128
 }
 
-/// Points on the great circle between `a` and `b`, at most 0.1 degrees apart.
+/// Points on the great circle between `a` and `b`, at most 0.02 degrees apart:
+/// the straight lines between them stay within 30 cm of it up to 70 degrees north.
 /// Both directions of an edge give the same points. An edge over a pole or
 /// from one has the pole with the longitude of each side.
 fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
@@ -46,8 +47,8 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
     }
     let (u, v) = (cartesian(a.0, a.1), cartesian(b.0, b.1));
     let angle = u.dot(&v).clamp(-1.0, 1.0).acos();
-    // less 1e-9: a whole number of steps does not depend on the last bit of `acos`
-    let n = (angle.to_degrees() / 0.1 - 1e-9).ceil() as usize;
+    // less 1e-6: a whole number of steps does not depend on the last bits of `acos`
+    let n = (angle.to_degrees() / 0.02 - 1e-6).ceil() as usize;
     (1..n)
         .map(|i| {
             let t = angle * i as f64 / n as f64;
@@ -60,8 +61,12 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
 /// Keep longitudes continuous across the date line. The last point can
 /// differ from the first by whole turns around a pole.
 fn ring(line: &[LatLon]) -> Vec<P> {
-    let grid = |p: LatLon| ((p.1 * DEGREE as f64).round() as i64, (p.0 * DEGREE as f64).round() as i64);
+    let grid = |p: LatLon| {
+        let x = (p.1 * DEGREE as f64).round() as i64;
+        (if x == -TURN / 2 { TURN / 2 } else { x }, (p.0 * DEGREE as f64).round() as i64)
+    };
     let mut out = vec![grid(line[0])];
+    let mut last = out[0].0;
     for (i, &a) in line.iter().enumerate() {
         let b = line[(i + 1) % line.len()];
         let mut points = arc(a, b);
@@ -70,8 +75,10 @@ fn ring(line: &[LatLon]) -> Vec<P> {
             return Vec::new();
         }
         for (x, y) in points.into_iter().map(grid) {
-            let turns = (out[out.len() - 1].0 - x) as f64 / TURN as f64;
-            out.push((x + turns.round() as i64 * TURN, y));
+            // from the two longitudes only: a step of 180 degrees and the way back cancel
+            let turns = ((x - last) as f64 / TURN as f64).round() as i64;
+            out.push((out[out.len() - 1].0 + x - last - turns * TURN, y));
+            last = x;
         }
     }
     out
@@ -353,6 +360,15 @@ fn rings(mut next: BTreeMap<P, Vec<P>>) -> Vec<Vec<P>> {
 /// rings come first and run counterclockwise as in GeoJSON, holes clockwise.
 /// They can lie across the 180th meridian when there is a gap elsewhere.
 pub fn polygon(lines: &[Vec<LatLon>]) -> Vec<Vec<LatLon>> {
+    let degrees = |r: Vec<P>| {
+        let lon = |x: i64| if x > TURN / 2 { x - TURN } else { x };
+        r.into_iter().map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0) as f64 / DEGREE as f64)).collect()
+    };
+    grid_rings(lines).into_iter().map(degrees).collect()
+}
+
+/// The rings of `polygon`, with longitudes above 180 degrees across the date line.
+fn grid_rings(lines: &[Vec<LatLon>]) -> Vec<Vec<P>> {
     let mut all = Vec::new();
     for line in lines.iter().filter(|l| l.len() > 1) {
         let r = ring(line);
@@ -374,11 +390,7 @@ pub fn polygon(lines: &[Vec<LatLon>]) -> Vec<Vec<LatLon>> {
     let mut out = rings(directed(cut(edges)));
     let area = |r: &[P]| r.windows(2).map(|w| side(r[0], w[0], w[1])).sum::<i128>();
     out.sort_by_key(|r| area(r) < 0);
-    let degrees = |r: Vec<P>| {
-        let lon = |x: i64| if x > TURN / 2 { x - TURN } else { x };
-        r.into_iter().map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0) as f64 / DEGREE as f64)).collect()
-    };
-    out.into_iter().map(degrees).collect()
+    out
 }
 
 #[cfg(test)]
@@ -423,39 +435,39 @@ mod tests {
 
     #[test]
     fn rings_get_their_directions() {
-        let (square, back): ([LatLon; 4], [LatLon; 4]) = ([(1.0, 1.0), (1.05, 1.0), (1.05, 1.05), (1.0, 1.05)], [(1.0, 1.0), (1.0, 1.05), (1.05, 1.05), (1.05, 1.0)]);
-        let want = vec![vec![(1.0, 1.0), (1.0, 1.05), (1.05, 1.05), (1.05, 1.0), (1.0, 1.0)]];
+        let (square, back): ([LatLon; 4], [LatLon; 4]) = ([(1.0, 1.0), (1.02, 1.0), (1.02, 1.02), (1.0, 1.02)], [(1.0, 1.0), (1.0, 1.02), (1.02, 1.02), (1.02, 1.0)]);
+        let want = vec![vec![(1.0, 1.0), (1.0, 1.02), (1.02, 1.02), (1.02, 1.0), (1.0, 1.0)]];
         assert_eq!(poly(&[&square]), want);
         assert_eq!(poly(&[&back]), want);
         let mut closed = back.to_vec();
         closed.push(back[0]);
         assert_eq!(poly(&[&closed]), want);
-        let inner: Vec<LatLon> = square.iter().map(|p| (p.0 / 2.0 + 0.51, p.1 / 2.0 + 0.51)).collect();
-        let island: Vec<LatLon> = square.iter().map(|p| (p.0 / 5.0 + 0.82, p.1 / 5.0 + 0.82)).collect();
+        let inner: Vec<LatLon> = square.iter().map(|p| (p.0 / 2.0 + 0.505, p.1 / 2.0 + 0.505)).collect();
+        let island: Vec<LatLon> = square.iter().map(|p| (p.0 / 5.0 + 0.806, p.1 / 5.0 + 0.806)).collect();
         let far: Vec<LatLon> = square.iter().map(|p| (p.0 + 1.0, p.1 + 1.0)).collect();
         let got = on_grid(&poly(&[&inner, &island, &far, &square]));
         assert_simple(&got);
         assert_eq!(got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(), [1, 1, 1, -1]);
-        assert_eq!((got[0][0], got[3][0]), ((10_000_000, 10_000_000), (10_100_000, 10_100_000)));
-        assert!(poly(&[]).is_empty() && poly(&[&[(1.0, 1.0)]]).is_empty() && poly(&[&[(1.0, 1.0), (1.0, 1.05)]]).is_empty());
-        assert!(poly(&[&[(1.0, 1.0), (1.0, 1.02), (1.0, 1.05), (1.0, 1.0)]]).is_empty() && poly(&[&square, &back]).is_empty());
+        assert_eq!((got[0][0], got[3][0]), ((10_000_000, 10_000_000), (10_050_000, 10_050_000)));
+        assert!(poly(&[]).is_empty() && poly(&[&[(1.0, 1.0)]]).is_empty() && poly(&[&[(1.0, 1.0), (1.0, 1.02)]]).is_empty());
+        assert!(poly(&[&[(1.0, 1.0), (1.0, 1.01), (1.0, 1.02), (1.0, 1.0)]]).is_empty() && poly(&[&square, &back]).is_empty());
     }
 
     #[test]
     fn rings_that_cross_or_touch_are_split() {
-        let got = on_grid(&poly(&[&[(1.0, 1.0), (1.04, 1.04), (1.0, 1.04), (1.04, 1.0)]]));
+        let got = on_grid(&poly(&[&[(1.0, 1.0), (1.01, 1.01), (1.0, 1.01), (1.01, 1.0)]]));
         assert_simple(&got);
-        assert_eq!(got.iter().map(|r| (r.len(), area(r))).collect::<Vec<_>>(), [(4, 80_000_000_000); 2]);
-        let square = |at: f64| [(at, at), (at + 0.04, at), (at + 0.04, at + 0.04), (at, at + 0.04)];
-        let got = on_grid(&poly(&[&square(1.0), &square(1.02)]));
+        assert_eq!(got.iter().map(|r| (r.len(), area(r))).collect::<Vec<_>>(), [(4, 5_000_000_000); 2]);
+        let square = |at: f64| [(at, at), (at + 0.01, at), (at + 0.01, at + 0.01), (at, at + 0.01)];
+        let got = on_grid(&poly(&[&square(1.0), &square(1.005)]));
         assert_simple(&got);
-        assert_eq!((got.len(), got.iter().map(|r| area(r)).sum::<i128>()), (2, 480_000_000_000));
-        assert_eq!(poly(&[&square(1.0), &[(1.0, 1.04), (1.04, 1.04), (1.04, 1.08), (1.0, 1.08)]]).len(), 1);
-        assert_eq!(poly(&[&square(1.0), &square(1.04)]).len(), 2);
-        let got = on_grid(&poly(&[&square(1.0), &[(1.0, 1.0), (1.02, 1.01), (1.02, 1.02)]]));
+        assert_eq!((got.len(), got.iter().map(|r| area(r)).sum::<i128>()), (2, 30_000_000_000));
+        assert_eq!(poly(&[&square(1.0), &[(1.0, 1.01), (1.01, 1.01), (1.01, 1.02), (1.0, 1.02)]]).len(), 1);
+        assert_eq!(poly(&[&square(1.0), &square(1.01)]).len(), 2);
+        let got = on_grid(&poly(&[&square(1.0), &[(1.0, 1.0), (1.005, 1.0025), (1.005, 1.005)]]));
         assert_simple(&got);
         assert_eq!(got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(), [1, -1]);
-        assert_eq!(poly(&[&[(1.0, 1.0), (1.04, 1.0), (1.04, 1.04), (1.08, 1.08), (1.04, 1.04), (1.0, 1.04)]]), poly(&[&square(1.0)]));
+        assert_eq!(poly(&[&[(1.0, 1.0), (1.01, 1.0), (1.01, 1.01), (1.02, 1.02), (1.01, 1.01), (1.0, 1.01)]]), poly(&[&square(1.0)]));
     }
 
     #[test]
@@ -546,7 +558,7 @@ mod tests {
             let (west, east) = got[0].iter().fold((180.0f64, -180.0f64), |b, p| (b.0.min(p.1), b.1.max(p.1)));
             assert_eq!((west, east), if line[2].1 < 0.0 { (-180.0, 0.0) } else { (0.0, line[1].1.max(line[2].1)) }, "{line:?}");
         }
-        assert_eq!(poly(&[&[(90.0, 0.0), (89.95, 0.0), (89.95, 1.0)]]), [[(89.95, 0.0), (89.95, 1.0), (90.0, 1.0), (90.0, 0.0), (89.95, 0.0)]]);
+        assert_eq!(poly(&[&[(90.0, 0.0), (89.98, 0.0), (89.98, 1.0)]]), [[(89.98, 0.0), (89.98, 1.0), (90.0, 1.0), (90.0, 0.0), (89.98, 0.0)]]);
     }
 
     #[test]
@@ -595,6 +607,30 @@ mod tests {
             assert!(poly(&[&there_and_back]) == want);
             there_and_back.reverse();
             assert!(poly(&[&there_and_back]) == want);
+        }
+    }
+
+    #[test]
+    fn a_way_there_and_back_does_not_change_the_area() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) % n
+        };
+        let size = |line: &[LatLon]| grid_rings(&[line.to_vec()]).iter().map(|r| area(r)).sum::<i128>() as f64 / 2e14;
+        for round in 0..40 {
+            // not symmetric to the equator, where both poles can be as near
+            let mut p = || ([-90.0, -61.0, -32.0, 1.0, 29.0, 58.0, 90.0][next(7) as usize], next(13) as f64 * 30.0 - 180.0);
+            let line: Vec<LatLon> = (0..4).map(|_| p()).collect();
+            let want = size(&line);
+            let far = (p().0, if line[3].1 > 0.0 { line[3].1 - 180.0 } else { line[3].1 + 180.0 });
+            let spur = [&line[..], &[far, line[3]]].concat();
+            let back: Vec<LatLon> = line.iter().rev().copied().collect();
+            for other in [spur, back, [&line[2..], &line[..2]].concat()] {
+                assert!((size(&other) - want).abs() < 0.01, "{round}: {line:?} {want}, {other:?} {}", size(&other));
+            }
         }
     }
 

@@ -101,7 +101,7 @@ reproduces.
   stops the whole query, also when its other statements have real
   coordinates. Numbers in quotes still work. The XML query language still
   reads a word as 0.
-- `poly()` and `hull()` return polygons with fewer points: one every 0.1
+- `poly()` and `hull()` return polygons with fewer points: one every 0.02
   degrees on long edges, where Overpass API puts one every 0.0065 degrees.
   Edges shorter than that keep their two ends. Rings start at their
   westernmost point, and outer rings come before holes. Outer rings run
@@ -109,6 +109,9 @@ reproduces.
   the other direction, and a ring around the south pole as well. Across the
   180th meridian, holes keep their direction even when another ring lies far
   away. Going out and back along an edge keeps the same pole inside.
+  A ring around the globe closes at the pole that gives the smaller area. Two
+  such rings on either side of the equator give two polar caps, and the area
+  between them is outside.
   When the points do not surround an area, `hull()` returns the line between
   its ends, and an element with `poly()` is printed without a geometry.
   Overpass API prints an empty polygon or a flat ring.

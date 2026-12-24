@@ -257,11 +257,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hull_keeps_its_points_inside() {
+        // 2 m wide and 15 km long; with points every 0.1 degrees it fell into two rings
+        let thin = [(47.0, 9.0), (47.0, 9.2), (47.00002, 9.05)];
+        assert!(matches!(hull(&DGeom::LineString(thin.to_vec())), DGeom::Polygon(r) if r.len() == 1));
+        // the last point was 5.6 m outside
+        let wide = [(70.0, 9.0), (70.0, 9.28), (69.9, 9.1), (70.00005, 9.14)];
+        let DGeom::Polygon(rings) = hull(&DGeom::LineString(wide.to_vec())) else { panic!() };
+        let north = rings[0].windows(2).find(|w| w[1].1 <= 9.14 && 9.14 <= w[0].1).unwrap();
+        let at = north[0].0 + (north[1].0 - north[0].0) * (9.14 - north[0].1) / (north[1].1 - north[0].1);
+        assert!((at - 70.00005).abs() < 3e-6, "{at}");
+    }
+
+    #[test]
     fn shapes_without_area_have_a_valid_center() {
-        let row = DGeom::LineString(vec![(47.0, 9.0), (47.0, 9.02), (47.0, 9.05)]);
-        assert!(matches!(hull(&row), DGeom::LineString(l) if l == [(47.0, 9.0), (47.0, 9.05)]));
-        let across = DGeom::LineString(vec![(47.0, 179.98), (47.0, -180.0), (47.0, -179.97)]);
-        assert!(matches!(hull(&across), DGeom::LineString(l) if l == [(47.0, 179.98), (47.0, -179.97)]));
+        let row = DGeom::LineString(vec![(47.0, 9.0), (47.0, 9.01), (47.0, 9.02)]);
+        assert!(matches!(hull(&row), DGeom::LineString(l) if l == [(47.0, 9.0), (47.0, 9.02)]));
+        let across = DGeom::LineString(vec![(47.0, 179.99), (47.0, -180.0), (47.0, -179.99)]);
+        assert!(matches!(hull(&across), DGeom::LineString(l) if l == [(47.0, 179.99), (47.0, -179.99)]));
         for flat in [vec![(47.0, 9.0), (47.001, 9.001), (47.0, 9.0)], vec![(47.0, 9.0)]] {
             let got = make_polygon(&[DGeom::LineString(flat)]);
             assert!(matches!(got, DGeom::Null) && got.center().is_none());
