@@ -181,6 +181,8 @@ such areas forever.
 
 `[name=""]` finds elements with an empty name; Overpass API ignores this filter.
 
+Case-insensitive filters (`,i`) follow the case rules of Unicode, so `ß` also finds `ẞ`.
+
 Expressions, `[timeout:]` and `[maxsize:]` read `010` as 10; Overpass API reads it as the octal
 number 8.
 

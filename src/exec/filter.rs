@@ -31,63 +31,14 @@ fn posix_class(name: &str, ci: bool) -> Option<&'static str> {
     })
 }
 
-/// `towupper` of glibc in C.UTF-8 (see `towupper.rs`).
-fn glibc_upper(c: char) -> char {
-    use super::towupper::TOWUPPER;
-    match TOWUPPER.binary_search_by_key(&(c as u32), |&(a, _)| a) {
-        Ok(i) => char::from_u32(TOWUPPER[i].1).unwrap_or(c),
-        Err(_) => c,
+/// Add what `,i` also matches: Unicode simple case folding, and `i` for the
+/// Turkish `ı`, as people type `diyarbakir` for "Diyarbakır".
+fn fold(set: &mut ClassUnicode) {
+    let i = ['I', 'i', 'ı'].map(|c| ClassUnicodeRange::new(c, c));
+    if i.iter().any(|r| range_of(set, r.start()).is_some()) {
+        set.union(&ClassUnicode::new(i));
     }
-}
-
-/// The characters that `c` matches under REG_ICASE: glibc compares
-/// `towupper` of the text with `towupper` of the pattern, so `i` matches
-/// `I` and the dotless `ı`, while `k` does not match the Kelvin sign.
-fn ci_chars(c: char) -> Vec<char> {
-    use super::towupper::TOWUPPER;
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static LOWER: OnceLock<HashMap<char, Vec<char>>> = OnceLock::new();
-    let lower = LOWER.get_or_init(|| {
-        let mut m: HashMap<char, Vec<char>> = HashMap::new();
-        for &(a, b) in TOWUPPER {
-            if let (Some(a), Some(b)) = (char::from_u32(a), char::from_u32(b)) {
-                m.entry(b).or_default().push(a);
-            }
-        }
-        m
-    });
-    let u = glibc_upper(c);
-    let mut v: Vec<char> = lower.get(&u).cloned().unwrap_or_default();
-    if glibc_upper(u) == u {
-        v.push(u);
-    }
-    v.sort_unstable();
-    v
-}
-
-/// The characters x with `towupper(x)` in `set`: what a bracket expression
-/// matches under REG_ICASE, where glibc uppercases its characters and range
-/// ends and tests `towupper` of the text against it (`[a-z]` matches `ſ`
-/// and `ı`, `[A-z]` does not match `_`). Only the characters `towupper`
-/// changes can move in or out.
-fn ci_preimage(set: &ClassUnicode) -> ClassUnicode {
-    use super::towupper::TOWUPPER;
-    use std::sync::OnceLock;
-    static CHANGED: OnceLock<ClassUnicode> = OnceLock::new();
-    let changed = CHANGED.get_or_init(|| ClassUnicode::new(TOWUPPER.iter().filter_map(|&(a, _)| char::from_u32(a)).map(|c| ClassUnicodeRange::new(c, c))));
-    let contains = |c: char| range_of(set, c).is_some();
-    let mut m = set.clone();
-    m.difference(changed);
-    let add = ClassUnicode::new(
-        TOWUPPER
-            .iter()
-            .filter_map(|&(a, b)| Some((char::from_u32(a)?, char::from_u32(b)?)))
-            .filter(|&(_, b)| contains(b))
-            .map(|(a, _)| ClassUnicodeRange::new(a, a)),
-    );
-    m.union(&add);
-    m
+    set.case_fold_simple();
 }
 
 /// The set of a Rust class such as `[a-c\p{Nd}]` (a single character too).
@@ -128,28 +79,14 @@ fn negated(neg: bool, class: &str) -> String {
     if neg { format!("[^{}", &class[1..]) } else { class.to_string() }
 }
 
-/// A class under REG_ICASE: `class` as written, `upper` with its characters
-/// uppercased. The class as written when it already matches the same.
-fn ci_class(class: &str, upper: &str, neg: bool) -> Option<String> {
-    let mut m = ci_preimage(&class_of(upper)?);
-    if class_of(class)? == m {
-        return Some(negated(neg, class));
-    }
-    if neg {
-        m.negate();
-    }
-    Some(class_text(&m))
-}
-
-/// A literal character; under REG_ICASE the class of the characters it
-/// matches; with `words`, a word-difference character as its substitute.
+/// A literal character, under `ci` the class of what it matches; with
+/// `words`, a word-difference character as its substitute.
 fn literal(c: char, ci: bool, words: bool, out: &mut String) {
-    let mut set = if ci { ci_chars(c) } else { vec![c] };
-    if words {
-        for x in set.iter_mut() {
-            *x = word_sub(*x).unwrap_or(*x);
-        }
+    let mut set = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+    if ci {
+        fold(&mut set);
     }
+    let set: Vec<char> = set.iter().flat_map(|r| r.start()..=r.end()).map(|x| if words { word_sub(x).unwrap_or(x) } else { x }).collect();
     if set.len() > 1 {
         out.push('[');
         for x in set {
@@ -233,12 +170,12 @@ fn put_class(out: &mut String, class: &str, words: bool) -> Option<()> {
 }
 
 /// Translate the bracket expression that starts at `chars[*i]` and move
-/// `*i` past it: whether it is negated, and the Rust class without the `^`.
-/// Backslashes inside are literal. `upper`: characters and range ends
-/// uppercased with `towupper`, as glibc reads the pattern under REG_ICASE.
-fn bracket(chars: &[char], i: &mut usize, ci: bool, upper: bool) -> Option<(bool, String)> {
-    let up = |c: char| if upper { glibc_upper(c) } else { c };
+/// `*i` past it. Backslashes inside are literal. POSIX classes are not
+/// folded under `ci`: they hold both cases, and folding them is slow.
+fn bracket(chars: &[char], i: &mut usize, ci: bool) -> Option<String> {
+    let mut classes = String::new();
     let mut out = String::from("[");
+    let mut start = 1;
     *i += 1;
     let neg = chars.get(*i) == Some(&'^');
     if neg {
@@ -258,7 +195,7 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool, upper: bool) -> Option<(bool
         if d == '[' && matches!(chars.get(*i + 1), Some(':' | '.' | '=')) {
             // `[:alpha:]`, `[.x.]` or `[=x=]`: up to the closing ":]".
             let close = chars[*i + 1];
-            let start = *i;
+            let from = *i + 2;
             *i += 2;
             while *i + 1 < chars.len() && !(chars[*i] == close && chars[*i + 1] == ']') {
                 *i += 1;
@@ -266,28 +203,36 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool, upper: bool) -> Option<(bool
             if *i + 1 >= chars.len() {
                 return None;
             }
-            let inner = &chars[start + 2..*i];
+            let inner = &chars[from..*i];
             if close == ':' {
                 let name: String = inner.iter().collect();
-                out.push_str(posix_class(&name, ci)?);
+                classes.push_str(posix_class(&name, ci)?);
+                start = out.len();
             } else {
                 // C.UTF-8 has single ASCII characters only: `[.-.]`, `[=a=]`.
                 let [ch] = inner else { return None };
                 if !ch.is_ascii() {
                     return None;
                 }
-                out.push_str(&regex::escape(up(*ch).encode_utf8(&mut [0u8; 4])));
+                out.push_str(&regex::escape(ch.encode_utf8(&mut [0u8; 4])));
             }
             *i += 2;
             continue;
         }
-        if matches!(d, '\\' | '[' | '&' | '~' | '-') && !(d == '-' && (chars.get(*i + 1) != Some(&']') && out.ends_with(|ch: char| ch != '[' && ch != '^'))) {
+        if matches!(d, '\\' | '[' | '&' | '~' | '-') && !(d == '-' && (chars.get(*i + 1) != Some(&']') && out.len() > start && out.ends_with(|ch: char| ch != '[' && ch != '^'))) {
             out.push('\\');
         }
-        out.push(up(d));
+        out.push(d);
         *i += 1;
     }
-    Some((neg, out))
+    if out == "[]" {
+        out.clear();
+    } else if ci {
+        let mut set = class_of(&out)?;
+        fold(&mut set);
+        out = class_text(&set);
+    }
+    Some(negated(neg, &if classes.is_empty() { out } else { format!("[{classes}{out}]") }))
 }
 
 /// Translate a glibc POSIX extended regular expression into Rust syntax;
@@ -299,11 +244,10 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool, upper: bool) -> Option<(bool
 /// text start/end; any other escaped character is literal (so `\d` is the
 /// letter d). Inside a bracket expression a backslash is an ordinary
 /// character. Perl extensions such as `(?i)` are not ERE and are rejected.
-/// Under REG_ICASE every letter and class becomes the explicit set of the
-/// characters glibc matches (`ci_chars`, `ci_preimage`): the Unicode case
-/// folding of the regex crate differs for 24 characters. With word
-/// boundaries the word-difference characters stand at their substitutes
-/// (`word_diff`); `Ere::is_match` replaces them in the text too.
+/// Under `ci` every letter and class becomes the explicit set of what it
+/// matches (`fold`). With word boundaries the word-difference characters
+/// stand at their substitutes (`word_diff`); `Ere::is_match` replaces them
+/// in the text too.
 pub fn translate_ere(re: &str, ci: bool) -> Option<String> {
     translate(re, ci).map(|t| t.0)
 }
@@ -319,15 +263,14 @@ fn translate_with(re: &str, ci: bool, words: bool) -> Option<(String, bool)> {
     let mut out = String::with_capacity(re.len() + 8);
     let mut i = 0;
     let mut bounds = false;
-    let class = |class: String, neg: bool| if ci { ci_class(&class, &class, neg) } else { Some(negated(neg, &class)) };
     while i < chars.len() {
         let c = chars[i];
         match c {
             '\\' => {
                 let &n = chars.get(i + 1)?;
                 match n {
-                    'w' | 'W' => put_class(&mut out, &class(format!("[_{}]", posix_class("alnum", ci)?), n == 'W')?, words)?,
-                    's' | 'S' => put_class(&mut out, &class(format!("[{}]", posix_class("space", ci)?), n == 'S')?, words)?,
+                    'w' | 'W' => put_class(&mut out, &negated(n == 'W', &format!("[_{}]", posix_class("alnum", ci)?)), words)?,
+                    's' | 'S' => put_class(&mut out, &negated(n == 'S', &format!("[{}]", posix_class("space", ci)?)), words)?,
                     'b' | 'B' | '<' | '>' => {
                         bounds = true;
                         out.push_str(match n {
@@ -344,17 +287,7 @@ fn translate_with(re: &str, ci: bool, words: bool) -> Option<(String, bool)> {
                 }
                 i += 2;
             }
-            '[' => {
-                let start = i;
-                let (neg, written) = bracket(&chars, &mut i, ci, false)?;
-                let class = if ci {
-                    let (_, upper) = bracket(&chars, &mut { start }, ci, true)?;
-                    ci_class(&written, &upper, neg)?
-                } else {
-                    negated(neg, &written)
-                };
-                put_class(&mut out, &class, words)?;
-            }
+            '[' => put_class(&mut out, &bracket(&chars, &mut i, ci)?, words)?,
             '(' if chars.get(i + 1) == Some(&'?') => return None,
             // An interval: glibc reads `{,n}` as `{0,n}` and `{,}` as `{0,}`, and
             // refuses white space inside. Other braces go to the regex crate,
@@ -381,8 +314,7 @@ fn translate_with(re: &str, ci: bool, words: bool) -> Option<(String, bool)> {
                     }
                 }
             }
-            // Operators and other characters without case pairs as they are.
-            _ if (ci && ci_chars(c) != [c]) || (words && word_sub(c).is_some()) => {
+            _ if (ci && c.is_alphabetic()) || (words && word_sub(c).is_some()) => {
                 literal(c, ci, words, &mut out);
                 i += 1;
             }
@@ -479,34 +411,13 @@ pub fn anchored_prefixes(re: &str) -> Option<Vec<Vec<u8>>> {
 const MAX_LITERALS: usize = 16;
 
 /// Whether a literal set tells enough for a prefilter: at most 16
-/// spellings, each at least 3 bytes. The dotless `ı`, which `,i` matches for
-/// `i` as glibc does, counts as `i`: `mini` under `,i` has 36 spellings and
-/// counts 16, as before that rule. Longer sets, such as most words of 5
-/// letters and more under `,i`, do not give a prefilter.
+/// spellings, each at least 3 bytes. Under `,i` the dotless `ı` counts as
+/// `i` and the Kelvin sign as `k`: `mini` has 36 spellings and counts 16.
+/// Longer sets, such as most words of 5 letters and more under `,i`, do not
+/// give a prefilter.
 fn literals_fit(v: &[Vec<u8>]) -> bool {
-    if v.iter().any(|l| l.len() < 3) {
-        return false;
-    }
-    let mut counted: Vec<Vec<u8>> = v
-        .iter()
-        .map(|l| {
-            let mut out = Vec::with_capacity(l.len());
-            let mut i = 0;
-            while i < l.len() {
-                if l[i..].starts_with("ı".as_bytes()) {
-                    out.push(b'i');
-                    i += 2;
-                } else {
-                    out.push(l[i]);
-                    i += 1;
-                }
-            }
-            out
-        })
-        .collect();
-    counted.sort();
-    counted.dedup();
-    counted.len() <= MAX_LITERALS
+    let counted: std::collections::BTreeSet<String> = v.iter().map(|l| String::from_utf8_lossy(l).replace('ı', "i").replace('\u{212a}', "k")).collect();
+    v.iter().all(|l| l.len() >= 3) && counted.len() <= MAX_LITERALS
 }
 
 /// Byte strings one of which every value matched by `re` (a translated
@@ -681,34 +592,69 @@ mod tests {
         assert!(compile_regex("([^[:alnum:]]x){1000}", false).is_err());
     }
 
-    /// REG_ICASE as glibc `regexec` in C.UTF-8 answers it: `towupper` of the
-    /// text against the uppercased pattern, also in bracket expressions.
     #[test]
-    fn case_insensitive_as_glibc() {
-        // The Turkish dotless i: towupper gives I.
-        assert!(mi("^diyarbakir$", "Diyarbakır") && mi("^DIYARBAKIR$", "Diyarbakır"));
-        assert!(mi("^ı$", "I") && mi("^ı$", "i") && mi("^I$", "ı"));
-        // The dotted capital İ stays itself, so it matches only itself.
-        assert!(!mi("^i$", "İ") && mi("^İ$", "İ"));
-        // Signs and capitals that only Unicode case folding pairs.
-        assert!(!mi("^k$", "\u{212a}") && !mi("^\u{212a}$", "K") && mi("^k$", "K"));
-        assert!(!mi("^ω$", "\u{2126}") && !mi("^å$", "\u{212b}") && !mi("^θ$", "\u{3f4}"));
-        assert!(!mi("^ß$", "ẞ") && !mi("^ẞ$", "ß") && mi("^ß$", "ß"));
-        // Pairs both have.
+    fn case_insensitive_pairs() {
+        assert!(mi("^diyarbakir$", "Diyarbakır") && mi("^DIYARBAKIR$", "Diyarbakır") && mi("^kadıköy$", "KADIKÖY"));
+        assert!(mi("^ı$", "I") && mi("^ı$", "i") && mi("^I$", "ı") && mi("^\\i$", "ı"));
+        assert!(!mi("^i$", "İ") && mi("^İ$", "İ") && !mi("^İ$", "i"));
+        assert!(!m("^i$", "ı") && !m("^[i]$", "ı"));
+        assert!(mi("^k$", "\u{212a}") && mi("^\u{212a}$", "K") && mi("^k$", "K"));
+        assert!(mi("^ω$", "\u{2126}") && mi("^å$", "\u{212b}") && mi("^θ$", "\u{3f4}"));
+        assert!(mi("^ß$", "ẞ") && mi("^ẞ$", "ß") && mi("^ß$", "ß") && !mi("^ß$", "ss"));
         assert!(mi("^σ$", "ς") && mi("^ς$", "Σ") && mi("^µ$", "Μ") && mi("^ǅ$", "ǆ") && mi("^s$", "ſ"));
         assert!(mi("^école$", "ÉCOLE") && mi("^москва$", "МОСКВА") && mi("^ϑ$", "θ"));
-        // Bracket expressions: characters and range ends uppercased.
-        assert!(mi("^[a-z]$", "ſ") && mi("^[a-z]$", "ı") && mi("^[A-Z]$", "a") && !mi("^[a-z]$", "\u{212a}"));
-        assert!(mi("^[A-z]$", "q") && !mi("^[A-z]$", "_") && !mi("^[A-z]$", "["));
-        assert!(!mi("^[^A-Z]$", "ı") && mi("^[^A-Z]$", "\u{212a}") && !mi("^[^a]$", "A"));
-        assert!(mi("^[ik]$", "ı") && mi("^[IK]$", "k") && !mi("^[ß]$", "ẞ") && mi("^[é]$", "É"));
+        assert!(mi("^[a-z]$", "ſ") && mi("^[a-z]$", "ı") && mi("^[A-Z]$", "a") && mi("^[a-z]$", "\u{212a}"));
+        assert!(mi("^[A-z]$", "q") && mi("^[A-z]$", "_") && mi("^[а-ё]$", "Ж"));
+        assert!(!mi("^[^A-Z]$", "ı") && !mi("^[^A-Z]$", "\u{212a}") && !mi("^[^a]$", "A") && !mi("^[^ı]$", "I"));
+        assert!(mi("^[ik]$", "ı") && mi("^[IK]$", "k") && mi("^[ß]$", "ẞ") && mi("^[é]$", "É") && mi("^[]I-]$", "ı") && mi("^[[=i=]]$", "ı"));
+        assert!(!mi("^[a-h]$", "ı") && !mi("^[à-ÿ]$", "ı") && mi("^[à-ÿ]$", "É"));
         assert!(mi("^[0-9a-f]+$", "A1f") && !mi("^[0-9a-f]$", "g"));
         assert!(mi("^\\w+$", "Diyarbakır_1") && !mi("^\\W$", "_") && mi("^\\W$", " "));
         assert!(mi("^[[:lower:]_]$", "_") && !mi("^[^[:upper:]]$", "ı"));
+        assert!(mi("\\b[^a]\\b", "b") && !mi("^[^a]\\b", "A") && mi("\\b\u{212a}[i]\\b", "kı"));
         // Operators keep their meaning; escaped letters are literal letters.
         assert!(mi("^(ab|cd)+$", "ABcD") && mi("^a{2}$", "aA") && mi("^\\d$", "D"));
-        // The tag index reads the case variants as prefixes.
-        assert_eq!(pre("^ki", true), Some(vec!["KI".into(), "Ki".into(), "Kı".into(), "kI".into(), "ki".into(), "kı".into()]));
+        for bad in ["*a", "a{2", "[z-a]", "(?s)a", "[[:foo:]]"] {
+            assert!(compile_regex(bad, true).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn posix_classes_hold_both_cases() {
+        for name in ["alnum", "alpha", "upper", "lower", "digit", "xdigit", "space", "blank", "cntrl", "print", "graph", "punct"] {
+            let set = class_of(posix_class(name, true).unwrap()).unwrap();
+            let mut folded = set.clone();
+            fold(&mut folded);
+            assert_eq!(set, folded, "{name}");
+        }
+        assert!(mi("^[[:digit:]a]+$", "1A") && !mi("^[^[:digit:]a]$", "A") && mi("^[a[:digit:]-]+$", "A-1") && !m("^[a[:digit:]-z]$", "b"));
+    }
+
+    #[test]
+    fn case_insensitive_prefixes_hold_every_match() {
+        let spellings: Vec<String> = ["K", "k", "\u{212a}"].iter().flat_map(|k| ["I", "i", "ı"].map(|i| format!("{k}{i}"))).collect();
+        let mut want = spellings.clone();
+        want.sort();
+        assert_eq!(pre("^ki", true), Some(want));
+        let mut pairs = 0;
+        for c in (0x80..=0x10FFFFu32).filter_map(char::from_u32) {
+            let mut set = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+            set.case_fold_simple();
+            let same: Vec<char> = set.ranges().iter().flat_map(|r| r.start()..=r.end()).collect();
+            if same.len() == 1 && c != 'ı' {
+                continue;
+            }
+            let re = compile_regex(&format!("^{c}{c}"), true).unwrap();
+            let (prefixes, literals) = (anchored_prefixes(re.as_str()).unwrap(), required_literals(re.as_str()));
+            for x in same {
+                for v in [format!("{c}{x}"), format!("{x}{c}")] {
+                    assert!(re.is_match(&v) && prefixes.iter().any(|p| v.as_bytes().starts_with(p)), "{c} {v}");
+                    assert!(literals.as_ref().is_none_or(|l| l.iter().any(|l| v.as_bytes().starts_with(l))), "{c} {v}");
+                    pairs += 1;
+                }
+            }
+        }
+        assert!(pairs > 5000, "{pairs}");
     }
 
     /// Word boundaries as glibc `regexec` answers them: word characters are
@@ -802,7 +748,8 @@ mod tests {
         for s in ["Minigolf", "MINI pitch", "mını", "Kalamini"] {
             assert!(mini.iter().any(|x| s.contains(x.as_str())), "{s}");
         }
-        // Longer words under ,i: none (128 spellings before the rule, 192 now).
+        assert_eq!(lits("Park", true).map(|v| v.len()), Some(24));
+        // Longer words under ,i: none.
         assert_eq!(lits("Peletier", true), None);
         // The extractor cuts long alternatives itself: as before, 8 prefixes.
         assert_eq!(lits("^(улица Ленина|Ленина|Ленина улица)$", true).map(|v| v.len()), Some(8));
