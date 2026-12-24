@@ -60,6 +60,17 @@ reproduces.
   empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
   which were also ignored, are parse errors. In the XML query language
   `<has-kv k="name" v=""/>` still finds every element with a name.
+- Case-insensitive filters (`,i`) follow the case rules of Unicode instead of
+  those of glibc. A few rare letters find their other case now: `ß` finds
+  `ẞ`, so `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å`
+  and `ω` find the Kelvin, Ångström and ohm signs. `i` and `I` no longer find
+  the Turkish `ı`, and `ı` no longer finds `I`, its capital in Turkish: Unicode
+  treats `ı` as a letter of its own, like `ü` and `u`. `[name~"diyarbakir",i]`
+  does not find "Diyarbakır", and `[name~"çarşı",i]` does not find "ÇARŞI".
+  Write `[name~"çarş[ıI]",i]` to find both. A range in brackets matches as
+  written, plus the other case of its letters. `[а-ё]` is no longer an error,
+  `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
+  `[à-ÿ]` no longer matches `ß`, `č` or `œ`.
 - Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11
   and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
   Overpass API. This changes calculations and comparisons with tag values
@@ -91,6 +102,10 @@ reproduces.
   `surface` tag. It is now always a `modify` action whose `<old>` part has the
   id and metadata of the earlier version. Before, this depended on the
   position of the element on the map. Overpass API has the same bug.
+- A `^` in brackets that is not the first character is an ordinary character,
+  as on Overpass API. Before, `[name~"^[^^a]",i]` found only names that start
+  with `a` or `A`, and `[a^-z]` read the range from `^` to `z` as three
+  characters.
 
 ## 0.4.0 (2026-12-23)
 
