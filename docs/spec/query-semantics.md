@@ -156,8 +156,8 @@ Result = all elements of the requested types that satisfy **every** clause (logi
 | QL | kind | element passes iff |
 |---|---|---|
 | `[k]` | key | it has key `k` (any value, also `""`) |
-| `[k=v]` (v ≠ `""`) | key-value | it has tag `k` with value exactly `v` (byte equality) |
-| `[k=""]`, `[k!=""]` | — | **clause silently dropped by the parser** (`map_ql_parser.cc:1104`); if it was the only clause → rule 2 of §3 |
+| `[k=v]` | key-value | it has tag `k` with value exactly `v` (byte equality) |
+| `[k=""]`, `[k!=""]` | as `[k=v]`, `[k!=v]` | it has `k` with an empty value; every other element. In C++ the **clause is silently dropped by the parser** (`map_ql_parser.cc:1104`); if it was the only clause → rule 2 of §3 |
 | `[k!=v]` | not key-value | it does **not** have tag `k=v` (elements without `k` pass) |
 | `[k~re]` | key + value regex | it has `k` and `re` matches its value |
 | `[k~""]` | key | identical to `[k]` (empty `regv` is ignored, `query.cc:1357`) |
@@ -369,7 +369,7 @@ Used when combined with other clauses, a `.from`, or TYPE `nwr`. Semantics = sta
 
 ## 12. Collected quirk checklist (for oracle comparisons)
 - Q-T1 same-key multi-value collapse with ≥ 1 048 576 globally matching first `[k=v]` (§4.2).
-- `[k=""]`/`[k!=""]` dropped; `[k~""]` = `[k]`.
+- `[k=""]`/`[k!=""]` dropped in C++, compared with the empty value in overpass-rust; `[k~""]` = `[k]`.
 - Global bbox ignored by standalone statements (§3).
 - Node bbox test uses rounded integers, way/relation tests unrounded doubles (§5).
 - "Filters too weak" is a non-fatal message followed by a full scan (§4.3).
@@ -492,7 +492,7 @@ Assume a database where way 1 has nodes 10, 11, 12; relation 5 has members node 
 | `rel(5); complete { rel(br); }; out;` | rels 5, 7 | fixpoint of parents |
 | `[bbox:0,0,1,1]; node(10); out;` (node 10 outside) | node 10 | standalone id query ignores global bbox |
 | `[bbox:0,0,1,1]; node(10)[name]; out;` | nothing | query statement applies it |
-| `node[name=""]; out;` | parse error `An empty query is not allowed` | clause dropped |
+| `node[name=""]; out;` | parse error `An empty query is not allowed` | clause dropped; overpass-rust: nodes with an empty name |
 | `node(around:0,LAT,LON)` with node at exactly LAT/LON | that node | 1e-7° coincidence rule |
 
 ---

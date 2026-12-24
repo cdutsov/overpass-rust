@@ -921,9 +921,7 @@ impl Parser {
         }
         loop {
             if self.is_p("[") {
-                if let Some(f) = self.tag_filter()? {
-                    tags.push(f);
-                }
+                tags.push(self.tag_filter()?);
             } else if self.is_p("(") {
                 parens.push(self.paren_filter(types)?);
             } else if self.is_p(".") {
@@ -936,7 +934,7 @@ impl Parser {
         Ok(tags)
     }
 
-    fn tag_filter(&mut self) -> Result<Option<Filter>> {
+    fn tag_filter(&mut self) -> Result<Filter> {
         let line = self.line();
         self.expect_p("[")?;
         let key_regex = self.eat_p("~");
@@ -949,9 +947,9 @@ impl Parser {
             }
             if regex {
                 self.check_regex(line, &k)?;
-                return Ok(Some(Filter::NotKeyRegex(k)));
+                return Ok(Filter::NotKeyRegex(k));
             }
-            return Ok(Some(Filter::NotKey(k)));
+            return Ok(Filter::NotKey(k));
         }
         let key = self.text("Key")?;
         let mut neg = false;
@@ -963,30 +961,24 @@ impl Parser {
             if key_regex {
                 return self.err("A regular expression for a key can only be combined with a regular expression as value criterion");
             }
-            Some(Filter::HasKey(key))
+            Filter::HasKey(key)
         } else if self.is_p("=") || self.is_p("!=") {
             if key_regex {
                 return self.err("A regular expression for a key can only be combined with a regular expression as value criterion");
             }
             let ne = self.is_p("!=");
             self.next();
-            if self.eat_p("]") {
-                return Ok(None);
-            }
             let mut values = vec![self.text("Value")?];
             while self.eat_p("|") {
                 values.push(self.text("Value")?);
             }
             self.expect_p("]")?;
-            values.retain(|v| !v.is_empty());
             values.sort_unstable();
             values.dedup();
-            if values.is_empty() {
-                None
-            } else if ne {
-                Some(Filter::Ne(key, values))
+            if ne {
+                Filter::Ne(key, values)
             } else {
-                Some(Filter::Eq(key, values))
+                Filter::Eq(key, values)
             }
         } else if self.eat_p("~") {
             let re = self.text("Value")?;
@@ -1010,17 +1002,17 @@ impl Parser {
                 }
                 self.check_regex(line, &key)?;
                 self.check_regex(line, &re)?;
-                Some(Filter::KeyRegex { key, value: re, ci })
+                Filter::KeyRegex { key, value: re, ci }
             } else if re.is_empty() {
-                Some(Filter::HasKey(key))
+                Filter::HasKey(key)
             } else {
                 self.check_regex(line, &re)?;
-                Some(Filter::Regex { key, re, ci, neg })
+                Filter::Regex { key, re, ci, neg }
             }
         } else {
             return self.err(format!("'!', '~', '=', '!=', or ']'  expected - '{}' found.", self.found()));
         };
-        if let Some(Filter::HasKey(k) | Filter::Eq(k, _) | Filter::Ne(k, _) | Filter::Regex { key: k, .. }) = &f {
+        if let Filter::HasKey(k) | Filter::Eq(k, _) | Filter::Ne(k, _) | Filter::Regex { key: k, .. } = &f {
             if k.is_empty() {
                 return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
             }
@@ -1928,16 +1920,18 @@ mod tests {
             ("[k=a|b|a]", eq(&["a", "b"])),
             ("[k=\"a b\"|c|'d|e'|1.5|-2|-.5]", eq(&["-.5", "-2", "1.5", "a b", "c", "d|e"])),
             ("[k=\"a|b\"]", eq(&["a|b"])),
-            ("[k=\"\"|a]", eq(&["a"])),
+            ("[k=\"\"|a]", eq(&["", "a"])),
+            ("[k=\"\"]", eq(&[""])),
+            ("[k=\"\"|'']", eq(&[""])),
             ("[k ! = a|b]", eq(&["a", "b"])),
         ] {
             assert_eq!(filter_of(&format!("node{f};out;")), want, "{f}");
         }
         assert_eq!(filter_of("node[k!=b|a|b];out;"), Filter::Ne("k".into(), vec!["a".into(), "b".into()]));
-        for f in ["[k=\"\"|\"\"]", "[k!=\"\"|'']"] {
-            assert_eq!(filter_of(&format!("node{f}[x];out;")), Filter::HasKey("x".into()), "{f}");
-        }
+        assert_eq!(filter_of("node[k!=\"\"];out;"), Filter::Ne("k".into(), vec!["".into()]));
         for (f, e) in [
+            ("[k=]", "Value expected - ']' found."),
+            ("[k!=]", "Value expected - ']' found."),
             ("[k=a|]", "Value expected - ']' found."),
             ("[k=|a]", "Value expected - '|' found."),
             ("[k=a| |b]", "Value expected - '|' found."),
@@ -1956,6 +1950,7 @@ mod tests {
         }
         let xml = parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
         assert!(matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"])));
+        assert_eq!(filter_of("<query type=\"node\"><has-kv k=\"k\" v=\"\"/></query><print/>"), Filter::HasKey("k".into()));
     }
 
     #[test]
@@ -2165,11 +2160,6 @@ mod tests {
     fn quirks() {
         assert!(parse("node;").is_err());
         assert!(parse("[bbox:1,2,3,4];node;").is_ok());
-        let s = parse("node[a=\"\"][b];").unwrap();
-        match &s.stmts[0].kind {
-            StmtKind::Query { filters, .. } => assert_eq!(filters.len(), 1),
-            _ => panic!(),
-        }
         assert_eq!(parse("[timeout:010];node(1);").unwrap().settings.timeout, 8);
         assert_eq!(parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize, 2 << 20);
         // An empty XML script is valid, as in C++ (an empty result).

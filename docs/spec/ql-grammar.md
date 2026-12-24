@@ -300,7 +300,9 @@ Then optional `into`, then `expect ";"`.
 
 Quirks (all **[verified]**; port SHOULD reproduce since they silently change results):
 - `[K=]`, `[K=""]`, `[K!=""]` are **dropped** without error (test 124). If that leaves `TYPE;` it becomes an empty
-  query error.
+  query error. **Not in overpass-rust:** it compares with the empty value. `[K=""]` matches elements that have `K`
+  with an empty value, `[K!=""]` all others, also those without `K`. `[K=]` and `[K!=]` →
+  `Value expected - ']' found.` The XML query language keeps the behaviour of C++: `<has-kv k="K" v=""/>` ≡ `[K]`.
 - `[K!]` ≡ `[K]` (negation without operator is ignored at query build time; `query.cc:100-139`).
 - `[K ! = V]` ≡ `[K=V]` (step 5 resets negation); `[K!=V]` must use the single token `!=`.
 - `[K~""]` and `[K!~""]` ≡ `[K]` (empty regex means "no regex").
@@ -316,8 +318,7 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
 (`']' expected - '|' found.`), so no query that it accepts changes.
 - Each `V` is a TEXT: `[place="isolated dwelling"|hamlet]`, `[layer=-1|-2]`. A `|` inside quotes belongs to the
   value: `[K="a|b"]` is the one value `a|b`.
-- Empty values are left out: `[K=a|""]` ≡ `[K=a]`, and `[K=""|""]` is dropped, as `[K=""]` is. A value given twice
-  counts once.
+- The empty value counts as any other: `[K=a|""]` matches `K=a` and an empty `K`. A value given twice counts once.
 - `[K=a|]` → `Value expected - ']' found.`; `[K=|a]` → `Value expected - '|' found.`; `[K=a||b]` →
   `']' expected - '||' found.` (one token, §2.3); `[K=a|b,i]` → `']' expected - ',' found.`
 - The XML query language does not have lists: `v="a|b"` is one value.
@@ -623,13 +624,14 @@ double-quoted with only `"`/`\` escaped; numbers reformatted (`50.0`→`50`); de
 
 MUST reproduce (silently change results or acceptance): §2.3 tokenization rules incl. `-.`/`:::` pitfalls; XML
 detection by leading `<`; mandatory `;` after settings and after every non-block statement; stray `;` is an error;
-dropped empty-value filters; `[K!]`≡`[K]`; `[K ! = V]`≡`[K=V]`; `[K~""]`≡`[K]`; left-associative ternary;
+`[K!]`≡`[K]`; `[K ! = V]`≡`[K=V]`; `[K~""]`≡`[K]`; left-associative ternary;
 first-role-only for `(r:…)`; `(<.S)` ignores `S`; octal `[timeout:010]`; header flag "anything but `false`";
 filter dispatch by leftmost token (quoted first bbox value fails).
 
-SHOULD fix but flag (treat as errors in the port, document divergence): `(poly)`/`(newer)` without `:` silently
-yielding nothing; non-numeric bbox/around coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names;
-decoder-B `\u` bug; unpaired surrogates; `[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
+SHOULD fix but flag (treat as errors in the port, document divergence): dropped empty-value filters (compared with
+the empty value in the port); `(poly)`/`(newer)` without `:` silently yielding nothing; non-numeric bbox/around
+coordinates `atof`→0; `.a.u(x)` set named `.`; `node.1` raw set names; decoder-B `\u` bug; unpaired surrogates;
+`[from:]`/`[augmented:]`/`[output:]` aliases; `custom`/`popup` formats.
 
 Added: lists of values in tag filters, `[K=V|V…]` and `[K!=V|V…]`, and `[!~KR]` (§6.3).
 

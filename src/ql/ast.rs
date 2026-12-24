@@ -137,7 +137,7 @@ pub enum Filter {
     HasKey(String),
     /// `[!k]`
     NotKey(String),
-    /// `[k=a|b]`: sorted, without duplicates and empty values
+    /// `[k=a|b]`: sorted, without duplicates
     Eq(String, Vec<String>),
     /// `[k!=a|b]`
     Ne(String, Vec<String>),

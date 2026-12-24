@@ -179,6 +179,8 @@ Areas change together with the data, while Overpass API builds them in a separat
 is removed when its relation is deleted or its tags no longer make it an area. Overpass API keeps
 such areas forever.
 
+`[name=""]` finds elements with an empty name; Overpass API ignores this filter.
+
 ### Extensions to Overpass QL
 
 Overpass API returns a parse error for the following two extensions.
