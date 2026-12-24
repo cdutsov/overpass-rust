@@ -24,7 +24,11 @@ Conventions: `S` = the set a statement reads (`_` unless `.name` given), `R` = t
 | way | `u32` (`type_way.h:37`) | ids > 2^32−1 cannot exist; `way(5000000000)` matches nothing (`id_query.cc:112` drops ids > `u32::MAX`) |
 | relation | `u32` (`type_relation.h:56`) | same |
 
-Relation members: `(ref: u64, type ∈ {NODE=1, WAY=2, RELATION=3}, role_id)` (`type_relation.h:36-43`). Way member refs are truncated to 32 bit when looked up (`ref32()`). Roles are an interned string table; role comparison is exact byte equality on the role string (`collect_members.cc:781`). A role string that never occurs in the database does not have an id: every role-restricted recursion on it returns ∅ (but see §12 quirk Q-R2).
+Rust: ids of ways and relations have 64 bits in the database and in queries, and those of 2^32 and above are found
+(`tests/wide_ids.rs`). The number of an id query is read as a double, so an id above 2^53 is rounded, for nodes too.
+Area ids stay in 32 bits (`areas.md`).
+
+Relation members: `(ref: u64, type ∈ {NODE=1, WAY=2, RELATION=3}, role_id)` (`type_relation.h:36-43`). Way member refs are truncated to 32 bit when looked up (`ref32()`); Rust looks them up as they are. Roles are an interned string table; role comparison is exact byte equality on the role string (`collect_members.cc:781`). A role string that never occurs in the database does not have an id: every role-restricted recursion on it returns ∅ (but see §12 quirk Q-R2).
 
 Members/nodes that are referenced but do not exist are silently skipped by every recursion and by every spatial test (no error, no placeholder).
 
