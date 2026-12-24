@@ -181,12 +181,14 @@ fn base_timestamp(value: Option<&str>, report: &ImportReport) -> Option<String> 
 /// Import files, set the data timestamp and build all areas, unless the
 /// database had current ones: `import_file_with` then built those that changed.
 pub fn import_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+    let start = std::time::Instant::now();
     for f in files {
         import_file_with(db, f, opts, report)?;
     }
     set_base_timestamp(db, timestamp, report)?;
+    crate::say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
     let tmp = opts.tmp.clone().unwrap_or_else(|| update::areas::default_tmp(db));
-    update::areas::make_areas_if_outdated_with(db, &tmp, opts.memory).context("the data is imported, but its areas are not built; `overpass update` without files builds them")
+    update::areas::make_areas_if_outdated_with(db, &tmp, opts.memory).context("the data is imported, but its areas are not built; `overpass update` without files builds them, with temporary files in the database directory")
 }
 
 /// Read an `.osm`, `.osc` or `.osm.pbf` file (`-` for OSM XML on stdin) and
@@ -283,7 +285,8 @@ pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut
     })?;
     let mut txn = txn.expect("open transaction");
     apply_batch(&mut txn, &mut batch, report)?;
-    update::areas::update(&mut txn, &report.touched_relations)?;
+    // Taken, so that the next file does not build these areas again.
+    update::areas::update(&mut txn, &std::mem::take(&mut report.touched_relations))?;
     if steps {
         txn.delete_info(crate::store::IMPORT_RUNNING)?;
     }

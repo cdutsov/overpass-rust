@@ -164,11 +164,9 @@ fn main() -> Result<()> {
             let db = Db::open(&cli.db)?;
             db.check_complete(&cli.db)?;
             let _lock = db.lock_updates()?;
-            let start = Instant::now();
             let mut report = ImportReport::default();
             let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
             import_files(&db, &files, timestamp.as_deref(), &opts, &mut report)?;
-            say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
             // Chunks rewritten by later batches leave free pages behind.
             let (used, size) = db.usage()?;
             if size - used > (used / 8).max(16 << 20) && !db.used_by_others()? {

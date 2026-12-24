@@ -212,7 +212,11 @@ new diffs and applies them. `update` applies diff files you already have.
 change them together with the data. When a new version builds areas differently, the next `replicate`,
 `update` or `import` builds all of them again. For the planet this takes about 30 minutes, and much longer
 on a machine with little memory. If your database does not receive diffs, run `update` without files after
-an upgrade. `overpass <command> --help` lists the options of each command.
+an upgrade.
+
+If an import stops while it builds the areas, the data is complete. The next `replicate`, or `update`
+without files, builds the areas, with temporary files in the database directory. If you used `--tmp`, delete
+the files that the import left there. `overpass <command> --help` lists the options of each command.
 
 Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull
