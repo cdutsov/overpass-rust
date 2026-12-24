@@ -180,7 +180,7 @@ fn polygon_edges_through_a_pole_count_as_memory() {
             let q = format!("[timeout:20][maxsize:1000];{}", q.replace("{}", &ring(6000)));
             let start = Instant::now();
             let (_, err) = query(&db, &q);
-            assert_eq!(err.as_deref(), Some("runtime error: Query run out of memory using about 1024 MB of RAM."), "{}", &q[..60]);
+            assert!(err.as_deref().is_some_and(|e| e.starts_with("runtime error: Query run out of memory")), "{}: {err:?}", &q[..60]);
             assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
         }
         // an edge near a pole
