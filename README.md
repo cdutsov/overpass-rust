@@ -162,9 +162,10 @@ available. Small batches run on the query thread.
 
 ## Compatibility
 
-overpass-rust follows the specifications in `docs/spec/`, extracted from the Overpass API source
-code. It reproduces implementation details that affect the answers, including number formatting,
-area geometry and the behaviour of `strtod` (the C function that reads numbers).
+overpass-rust keeps the query language and the output formats of Overpass API 0.7.62. Queries and
+clients written for it get the same elements, number formatting and error messages, apart from the
+differences named below. `docs/spec/` describes the behaviour of Overpass API, extracted from its
+source code. Details of that code that queries and clients do not depend on can differ.
 
 Of 1,103 test queries over 13 datasets, 899 give byte-identical output and 142 return nothing in
 either program, including 80 rejected by both with the same error. 12 depend on timing (Overpass
