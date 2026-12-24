@@ -98,10 +98,12 @@ reproduces.
   Edges shorter than that keep their two ends. Rings start at their
   westernmost point, and outer rings come before holes. Outer rings run
   counterclockwise and holes clockwise. Overpass API gives some small rings
-  the other direction, and a ring around the south pole as well. When the
-  points do not surround an area, `hull()` returns the line between its ends,
-  and an element with `poly()` is printed without a geometry. Overpass API
-  prints an empty polygon or a flat ring.
+  the other direction, and a ring around the south pole as well. Across the
+  180th meridian, holes keep their direction even when another ring lies far
+  away. Going out and back along an edge keeps the same pole inside.
+  When the points do not surround an area, `hull()` returns the line between
+  its ends, and an element with `poly()` is printed without a geometry.
+  Overpass API prints an empty polygon or a flat ring.
 - In a difference (`[diff:]`, `[adiff:]`, `compare`), elements made by
   `convert` or `make` that are equal except for their id cancel each other out
   in the order of their set. Which of them are left over can differ from

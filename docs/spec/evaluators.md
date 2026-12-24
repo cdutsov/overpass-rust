@@ -587,9 +587,12 @@ The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with
   surrounds, as in C++. An edge that is there twice disappears.
 - Rings do not pass a point twice. Outer rings run counterclockwise and come first, holes run
   clockwise. A ring starts at its westernmost point.
-- A ring across the 180th meridian stays one ring, as in C++. A ring around a pole has the pole
-  inside. The rings are then cut at the 180th meridian and follow it to the pole. In C++ a ring
-  around the south pole has everything north of it inside.
+- The server puts all rings side by side in longitude, starting after the widest gap between them.
+  A ring across the 180th meridian then stays one ring, as in C++. When the rings together cover
+  every longitude, the server cuts their edges at the 180th meridian and joins the ends on each side
+  in latitude order. A line with an odd number of turns around a pole closes at the pole that gives
+  the smaller area in the plane of longitude and latitude. Retraced edges cancel in this calculation.
+  In C++ a ring around the south pole has everything north of it inside.
 - When nothing is left, because the lines do not surround an area, `poly()` is Null and `hull()` a
   linestring from the westernmost to the easternmost point. In C++ the polygon is empty (centre
   (100,200)) or a flat ring.

@@ -188,7 +188,10 @@ match `i` or `I`, as it does on Overpass API.
 Expressions, `[timeout:]` and `[maxsize:]` read `010` as 10; Overpass API reads it as the octal
 number 8.
 
-`poly()` and `hull()` add fewer points on long edges.
+`poly()` and `hull()` add fewer points on long edges. Outer rings run counterclockwise and
+holes clockwise. A ring around the south pole has the pole inside. When three or more points lie
+on one line, `hull()` gives the line between its ends. If the lines enclose nothing, `poly()`
+leaves the element without a geometry.
 
 A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
 reads it as 0.
