@@ -47,12 +47,7 @@ HTTP 200
 },
 {
   "type": "p",
-  "id": 2,
-  "geometry": {
-    "type": "Polygon",
-    "coordinates": [
-    ]
-  }
+  "id": 2
 }
 
   ]

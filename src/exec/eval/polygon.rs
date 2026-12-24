@@ -3,6 +3,7 @@
 use crate::exec::fetch::{thread_expired, thread_hold};
 use crate::geo::cartesian;
 use crate::output::LatLon;
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 /// Longitude and latitude on the grid of the output, 1e-7 degrees.
@@ -156,12 +157,20 @@ fn directed(edges: Vec<Edge>) -> BTreeMap<P, Vec<P>> {
     edges.sort_unstable();
     // an edge that is there twice does not separate anything
     let edges: Vec<Edge> = edges.chunk_by(|a, b| a == b).filter(|c| c.len() % 2 == 1).map(|c| c[0]).collect();
+    let mut by_middle = edges.clone();
+    by_middle.sort_unstable_by_key(|(a, b)| a.0 + b.0);
+    // the edges that reach the longitude of the middle, and those east of it
+    let (mut open, mut later): (Vec<Edge>, _) = (Vec::new(), edges.into_iter().peekable());
     let mut next: BTreeMap<P, Vec<P>> = BTreeMap::new();
-    for &(a, b) in &edges {
+    for (a, b) in by_middle {
         // counts for the place south of the edge, or west of one that runs north
         let middle = (a.0 + b.0, a.1 + b.1);
         let twice = |p: P| (2 * p.0, 2 * p.1);
-        let below = edges.iter().take_while(|(c, _)| 2 * c.0 < middle.0).filter(|&&(c, d)| middle.0 <= 2 * d.0 && side(twice(c), twice(d), middle) > 0).count();
+        while let Some(e) = later.next_if(|(c, _)| 2 * c.0 < middle.0) {
+            open.push(e);
+        }
+        open.retain(|(_, d)| middle.0 <= 2 * d.0);
+        let below = open.iter().filter(|&&(c, d)| side(twice(c), twice(d), middle) > 0).count();
         let (from, to) = if (below % 2 == 0) == (a.0 < b.0) { (a, b) } else { (b, a) };
         next.entry(from).or_default().push(to);
         if thread_expired() {
@@ -171,11 +180,13 @@ fn directed(edges: Vec<Edge>) -> BTreeMap<P, Vec<P>> {
     next
 }
 
-/// The rings that directed edges form. None passes a point twice.
+/// The rings that directed edges form, from their westernmost point. None
+/// passes a point twice.
 fn rings(mut next: BTreeMap<P, Vec<P>>) -> Vec<Vec<P>> {
     let mut out = Vec::new();
     while let Some((&start, _)) = next.first_key_value() {
         let mut path = vec![start];
+        let mut place: FxHashMap<P, usize> = [(start, 0)].into_iter().collect();
         while let Some(&at) = path.last() {
             let Some(ends) = next.get_mut(&at) else { break };
             // of several edges the first one clockwise from the last edge: it
@@ -188,16 +199,23 @@ fn rings(mut next: BTreeMap<P, Vec<P>>) -> Vec<Vec<P>> {
             if ends.is_empty() {
                 next.remove(&at);
             }
-            let Some(i) = path.iter().position(|p| *p == to) else {
+            let Some(&i) = place.get(&to) else {
+                place.insert(to, path.len());
                 path.push(to);
                 continue;
             };
             let mut ring = path.split_off(i);
-            ring.push(to);
-            out.push(ring);
+            for p in &ring {
+                place.remove(p);
+            }
             if i > 0 {
+                place.insert(to, i);
                 path.push(to);
             }
+            let west = (0..ring.len()).min_by_key(|&k| ring[k]).unwrap_or(0);
+            ring.rotate_left(west);
+            ring.push(ring[0]);
+            out.push(ring);
         }
         if thread_expired() {
             return Vec::new();
@@ -285,6 +303,7 @@ mod tests {
             points.sort_unstable();
             points.dedup();
             assert!(r.len() > 3 && r[0] == r[r.len() - 1] && points.len() == r.len() - 1, "{r:?}");
+            assert_eq!(r[0], points[0], "{r:?}");
         }
     }
 
@@ -384,6 +403,16 @@ mod tests {
             assert_eq!((west, east), if line[2].1 < 0.0 { (-180.0, 0.0) } else { (0.0, line[1].1.max(line[2].1)) }, "{line:?}");
         }
         assert_eq!(poly(&[&[(90.0, 0.0), (89.95, 0.0), (89.95, 1.0)]]), [[(89.95, 0.0), (89.95, 1.0), (90.0, 1.0), (90.0, 0.0), (89.95, 0.0)]]);
+    }
+
+    #[test]
+    fn time_does_not_grow_with_the_square() {
+        let mut line: Vec<LatLon> = (0..100).map(|i| (if i % 2 == 0 { -60.0 } else { 60.0 }, -150.0 + 3.0 * i as f64)).collect();
+        line.extend([(-70.0, 150.0), (-70.0, -150.0)]);
+        let start = std::time::Instant::now();
+        let got = poly(&[&line]);
+        assert!(got.len() == 1 && got[0].len() > 100_000);
+        assert!(start.elapsed().as_secs_f64() < 3.0, "{:?}", start.elapsed());
     }
 
     #[test]

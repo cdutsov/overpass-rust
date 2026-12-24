@@ -590,6 +590,9 @@ The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with
 - A ring across the 180th meridian stays one ring, as in C++. A ring around a pole has the pole
   inside. The rings are then cut at the 180th meridian and follow it to the pole. In C++ a ring
   around the south pole has everything north of it inside.
+- When nothing is left, because the lines do not surround an area, `poly()` is Null and `hull()` a
+  linestring from the westernmost to the easternmost point. In C++ the polygon is empty (centre
+  (100,200)) or a flat ring.
 
 ### 10.5 `trace` (`core/geometry.cc:2147-2285`)
 
