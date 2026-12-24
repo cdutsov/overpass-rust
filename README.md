@@ -182,7 +182,7 @@ such areas forever.
 `[name=""]` finds elements with an empty name; Overpass API ignores this filter.
 
 Case-insensitive filters (`,i`) follow the case rules of Unicode: `ß` also finds `ẞ`, and the Turkish `ı` does not
-match `i` or `I`, as it does on Overpass API.
+match `i` or `I`, as it does on Overpass API. With `ia` it matches both.
 
 Expressions, `[timeout:]` and `[maxsize:]` read `010` as 10; Overpass API reads it as the octal
 number 8.
@@ -199,7 +199,7 @@ puts the missing nodes of others at latitude -91.
 
 ### Extensions to Overpass QL
 
-Overpass API returns a parse error for the following two extensions.
+Overpass API returns a parse error for the following three extensions.
 
 A tag filter can take several values separated by `|`. `node[place=city|town|village]` finds
 nodes with one of the three values. `way[highway][highway!=footway|steps]` finds highways with
@@ -210,6 +210,10 @@ punctuation go in quotes, one pair for each value (`[name="Bad Ragaz"|Sargans]`)
 `[!~"regex"]` finds elements without a key that matches the regular expression. For example,
 `node[amenity=recycling][!~"^recycling:"]` finds recycling facilities without a key starting with
 `recycling:`.
+
+The flag `a` after a regular expression ignores accents, and `ia` ignores accents and case.
+`[name~"zurich",ia]` finds "Zürich" and `[name~"^lodz$",ia]` finds "Łódź". `ø` counts as `o`, `ı` as
+`i`, `ß` as `ss` and `æ` as `ae`, as in the table Latin-ASCII of Unicode. `ue` does not find `ü`.
 
 ## Build and run
 

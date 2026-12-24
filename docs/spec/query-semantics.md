@@ -167,6 +167,7 @@ Result = all elements of the requested types that satisfy **every** clause (logi
 | `[~kre!~vre]` | — | static error `In the element "has-kv" regular expressions on keys cannot be combined with negation.` |
 | `[~kre=v]`, `[~kre]` | — | parse error `A regular expression for a key can only be combined with a regular expression as value criterion` |
 | `…,i]` after a `~`/`!~` value | case-insensitive | `REG_ICASE` for the value regex and, in `[~kre~vre,i]`, also the key regex |
+| `…,a]`, `…,ia]` after a `~`/`!~` value | without accents, overpass-rust only | the plain forms of pattern and value are compared (`ql-grammar.md`), in `[~kre~vre,a]` also those of the key |
 | key `""` (`[""]`, `[~""~"x"]`) | — | static error `For the attribute "k" of the element "has-kv" the only allowed values are non-empty strings.` |
 
 Several filters on the same element are ANDed; several `[~kre~vre]` filters may be satisfied by different tags. `[a=b][a=c]` → ∅ (but see Q-T1). Keys and values are compared as raw bytes.

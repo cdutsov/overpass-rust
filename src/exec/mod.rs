@@ -3,6 +3,7 @@
 //! Semantics follow docs/spec/query-semantics.md: sets live in a stack of
 //! frames, block statements push frames and leak their sets back out.
 
+pub mod accents;
 pub mod area;
 pub mod areageom;
 pub mod attic;

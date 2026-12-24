@@ -131,6 +131,15 @@ pub enum RecurseFilter {
     Br,
 }
 
+/// The flags of a regular expression: `[k~v,i]`, `[k~v,a]`, `[k~v,ia]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Flags {
+    /// `i`: ignore case
+    pub ci: bool,
+    /// `a`: ignore accents
+    pub accents: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
     /// `[k]`
@@ -141,10 +150,10 @@ pub enum Filter {
     Eq(String, Vec<String>),
     /// `[k!=a|b]`
     Ne(String, Vec<String>),
-    /// `[k~v]`, `[k~v,i]`
-    Regex { key: String, re: String, ci: bool, neg: bool },
+    /// `[k~v]`
+    Regex { key: String, re: String, flags: Flags, neg: bool },
     /// `[~k~v]`
-    KeyRegex { key: String, value: String, ci: bool },
+    KeyRegex { key: String, value: String, flags: Flags },
     /// `[!~k]`: no key matches
     NotKeyRegex(String),
     BBox(BBox),

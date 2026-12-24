@@ -8,6 +8,14 @@ reproduces.
 
 ### New
 
+- The flag `a` after a regular expression ignores accents. `[name~"zurich",ia]`
+  finds "Zürich", `[name~"^Lodz$",a]` finds "Łódź". It can stand alone or
+  together with `i`, and in a filter on keys (`[~"^name"~"zurich",ia]`) it
+  applies to both patterns. Accents in the pattern are ignored too, so
+  "zürich" finds "Zurich". Letters that are more than a letter with a mark
+  follow the Unicode table Latin-ASCII: `ø` is `o`, `ł` is `l`, `ı` is `i`,
+  `ß` is `ss` and `æ` is `ae`. `ue` does not find `ü`. Overpass API answers
+  with a parse error.
 - `import` now builds the areas at the end, and the command `make-areas` is
   gone. Remove it from your scripts and scheduled jobs. An import takes longer
   by the time of this build: about 30 minutes for the planet, and much longer
@@ -67,8 +75,8 @@ reproduces.
   the Turkish `ı`, and `ı` no longer finds `I`, its capital in Turkish: Unicode
   treats `ı` as a letter of its own, like `ü` and `u`. `[name~"diyarbakir",i]`
   does not find "Diyarbakır", and `[name~"çarşı",i]` does not find "ÇARŞI".
-  Write `[name~"çarş[ıI]",i]` to find both. A range in brackets matches as
-  written, plus the other case of its letters. `[а-ё]` is no longer an error,
+  With `ia` in place of `i` both do. A range in brackets matches as written,
+  plus the other case of its letters. `[а-ё]` is no longer an error,
   `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
   `[à-ÿ]` no longer matches `ß`, `č` or `œ`.
 - Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11

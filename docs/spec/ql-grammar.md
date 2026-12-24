@@ -307,7 +307,8 @@ Quirks (all **[verified]**; port SHOULD reproduce since they silently change res
 - `[K ! = V]` ≡ `[K=V]` (step 5 resets negation); `[K!=V]` must use the single token `!=`.
 - `[K~""]` and `[K!~""]` ≡ `[K]` (empty regex means "no regex").
 - `,i` is only accepted after `~` (`[K=V,i]` → `']' expected - ',' found.`); the flag must be lowercase `i`
-  (`'i' expected - 'I' found.` and the skip-ahead runs to the next `i` token).
+  (`'i' expected - 'I' found.` and the skip-ahead runs to the next `i` token). overpass-rust also takes the flag
+  `a` below and says `'i' or 'a' expected - 'I' found.`
 - `[~KR!~R]` → static error `In the element "has-kv" regular expressions on keys cannot be combined with negation.`
 - Invalid regex → static error `Invalid regular expression: "<re>"`. Empty key → static error
   `For the attribute "k" of the element "has-kv" the only allowed values are non-empty strings.`
@@ -328,6 +329,16 @@ without tags included). Overpass API 0.7.62 rejects it with a parse error.
 - `KR` follows the rules of the key regex of `[~KR~R]`: an empty or invalid one is a static error.
 - `[!~KR,i]` → `']' expected - ',' found.`
 - The XML query language does not have this filter.
+
+**Accents, in overpass-rust only.** The flag `a` ignores accents: `[K~R,a]`, `[K!~R,a]`, `[~KR~R,a]`. With `i` it
+is written `ia` or `ai`. Overpass API 0.7.62 rejects it (`'i' expected - 'a' found.`).
+- The pattern and the value are compared in plain form. A letter is decomposed (Unicode NFD) and loses its marks
+  U+0300 to U+036F, then the rules for letters of the CLDR transform Latin-ASCII apply (`src/exec/accents.rs`).
+  Marks of other blocks stay, so Hindi, Thai and Japanese text does not change.
+- `ß` is `ss`, `æ` is `ae`, `þ` is `th`: `.` matches one letter of the plain form, and `^.{6}$` does not match
+  `Straße`. `[ß]` is `(ss)`, and `[^ß]` matches any letter.
+- `,a` alone keeps the case: `[name~"zurich",a]` does not find `Zürich`.
+- The XML query language does not have this flag.
 
 ### 6.4 Parenthesised filters — dispatch (`Factory::create_criterion`, statements/statement.cc:315-340)
 The tree is built with the full operator table (§8.2: `,`<`:`<`.`). The criterion is chosen by the **leftmost
