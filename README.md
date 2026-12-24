@@ -187,6 +187,9 @@ number 8.
 A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
 reads it as 0.
 
+A query runs out of memory when it holds more than twice its `[maxsize:]` plus 1 GiB; Overpass API
+compares its own count of the results with `[maxsize:]`.
+
 `out` sorts by id in both programs. `out qt`, `foreach` and `convert` go through the elements by their
 place on the map, and ways, relations and areas come in a different order than in Overpass API.
 
