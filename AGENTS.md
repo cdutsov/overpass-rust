@@ -50,11 +50,12 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 
 ## Compatibility
 
-- Clients expect the answers of Overpass API 0.7.62: the same elements, number formatting, error messages and
-  order by id. The order by place (`out qt`, `foreach`, `convert`) is our own. Read the matching file in
-  `docs/spec/` before changing query behaviour or output, and update it when it is wrong or incomplete.
+- Queries and clients written for Overpass API 0.7.62 must keep working, with the same elements, number
+  formatting, error messages and order by id. The order by place (`out qt`, `foreach`, `convert`) is our own.
+  Read the matching file in `docs/spec/` before changing query behaviour or output, and update it when it is
+  wrong or incomplete.
 - Code that looks odd may reproduce a detail of Overpass API. Check the spec and the comments before you
-  simplify it.
+  simplify it. A detail that queries and clients do not depend on can go.
 - Some differences are on purpose, for example current geometry for ways whose nodes changed (`README.md`,
   "Compatibility"). Name any new difference in the pull request.
 - Keep the OpenStreetMap copyright and ODbL notice in the answers.
