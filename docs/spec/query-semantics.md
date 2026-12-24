@@ -461,7 +461,7 @@ Messages (prefixed `runtime error: ` by the output layer):
 
 `<stmt>` is the statement name (`query`, `recurse`, `union`, `foreach`, `complete`, `item`, `bbox-query`, `around`, `polygon-query`, `id-query`, `print`, …). The dispatcher may also refuse to start a query under load (server spec).
 
-The Rust server does not count this way. A query fails with `Query run out of memory using about <limit/2^20> MB of RAM.` (the message of C++ when an allocation fails) when an estimate of the memory it holds passes `maxsize` plus 10%. C++ gives a query an address space of `2·maxsize + 1 GiB` on top of its own count. The estimate is the stored sets with their tags, node lists and members, plus what the running statement decoded or keeps in lists. A set stored under several names counts once.
+The Rust server does not count this way. A query fails with `Query run out of memory using about <limit/2^20> MB of RAM.` (the message of C++ when an allocation fails) when an estimate of the memory it holds passes the limit. Without `[maxsize:]` the limit is 2 GiB, the address space C++ gives a query by default (`2·maxsize + 1 GiB`). The dispatcher still reserves 512 MiB. An explicit `[maxsize:]` sets the limit to that value plus 10%. In both cases the server can cap the limit at `--max-maxsize` plus 10%. The estimate is the stored sets with their tags, node lists and members, plus what the running statement decoded or keeps in lists. A set stored under several names counts once.
 
 ---
 

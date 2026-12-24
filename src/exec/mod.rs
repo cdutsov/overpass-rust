@@ -581,11 +581,8 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     }
     let started = Instant::now();
     let mut fetch = Fetch::new(snap);
-    let mut settings = script.settings.clone();
-    if let Some(m) = opts.max_maxsize {
-        settings.maxsize = settings.maxsize.min(m);
-    }
-    let mem = std::sync::Arc::new(fetch::MemBudget::new(memory_limit(settings.maxsize)));
+    let settings = script.settings;
+    let mem = std::sync::Arc::new(fetch::MemBudget::new(memory_limit(settings.maxsize, opts.max_maxsize)));
     fetch.limits = fetch::Limits { deadline: Some(started + Duration::from_secs(timeout as u64)), cancel: opts.cancel.clone(), mem: Some(mem) };
     fetch::set_thread_limits(fetch.limits.clone());
     p.set_limits(&fetch.limits);
@@ -643,13 +640,16 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     }
 }
 
-/// The bytes a query can hold: `maxsize` and 10%, as the count is an estimate.
-fn memory_limit(maxsize: u64) -> u64 {
+/// Keep the old 2 GiB limit for queries without `[maxsize:]`. An explicit
+/// value and the server cap get 10% extra, as the count is an estimate.
+fn memory_limit(maxsize: Option<u64>, cap: Option<u64>) -> u64 {
     #[cfg(test)]
     if let Some(n) = MEMORY_LIMIT.get() {
         return n;
     }
-    maxsize.saturating_add(maxsize / 10)
+    let with_margin = |n: u64| n.saturating_add(n / 10);
+    let limit = maxsize.map_or(2 << 30, with_margin);
+    cap.map_or(limit, |m| limit.min(with_margin(m)))
 }
 
 impl<'s, W: Write> Engine<'s, W> {
@@ -758,7 +758,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn memory_limit(&self) -> u64 {
-        memory_limit(self.settings.maxsize)
+        self.f.limits.mem.as_ref().map_or(u64::MAX, |m| m.max)
     }
 
     fn out_of_memory_message(&self) -> String {
@@ -1068,6 +1068,19 @@ impl<'s, W: Write> Engine<'s, W> {
 pub(crate) mod tests {
     use super::{Load, count_cpus, par_map, par_run, spread, threads};
     use std::time::Duration;
+
+    #[test]
+    fn default_memory_limit() {
+        let limit = |q, cap| super::memory_limit(crate::ql::parse(q).unwrap().settings.maxsize, cap);
+        let plain = "node(1);out;";
+        assert_eq!(limit(plain, None), 2 << 30);
+        assert_eq!(limit(plain, Some(4 << 30)), 2 << 30);
+        assert_eq!(limit(plain, Some(100 << 20)), 110 << 20);
+        let size = 512u64 << 20;
+        assert_eq!(limit("[maxsize:512Mi];node(1);out;", None), size + size / 10);
+        assert_eq!(limit(r#"<osm-script element-limit="536870912"/>"#, None), size + size / 10);
+        assert_eq!(limit("[maxsize:3Gi];node(1);out;", Some(100 << 20)), 110 << 20);
+    }
 
     /// The tests that time sections beside a long one run one at a time,
     /// and not beside the tests of other modules with long sections of

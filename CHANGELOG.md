@@ -78,13 +78,12 @@ reproduces.
 - `[timeout:]` and `[maxsize:]` read leading zeros as decimal too:
   `[timeout:010]` is 10 seconds. Before, it was 8, and `[timeout:08]` was an
   error.
-- `[maxsize:]` limits the memory a query uses, with a margin of 10%. Before, a
-  query could use twice its `[maxsize:]` plus 1 GiB, and a second limit counted
-  8 bytes for a node and 128 for a way, as Overpass API does. Results that a
-  query keeps now count with the memory they take, and once when several names
-  share them. Large queries can need a higher `[maxsize:]` than before: the
-  default of 512 MiB allowed 2 GiB. The message is always "Query run out of
-  memory using about N MB of RAM."
+- Queries without `[maxsize:]` keep the 2 GiB memory limit. An explicit
+  `[maxsize:]` allows 10% extra. Before, a query could use twice its
+  `[maxsize:]` plus 1 GiB, and a second limit counted 8 bytes for a node
+  and 128 for a way, as Overpass API does. Stored results now count with
+  their tags, node lists and members. A set under several names counts once.
+  The message is always "Query run out of memory using about N MB of RAM."
 - A word in place of a coordinate or a radius is a parse error:
   `node(around:50,LAT,LON)` answers "Number expected - 'LAT' found." Since
   0.3.2 a word was read as 0, as on Overpass API, so this query searched at
