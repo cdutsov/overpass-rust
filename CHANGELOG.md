@@ -93,6 +93,10 @@ reproduces.
   `surface` tag. It is now always a `modify` action whose `<old>` part has the
   id and metadata of the earlier version. Before, this depended on the
   position of the element on the map. Overpass API has the same bug.
+- A `^` in brackets that is not the first character is an ordinary character,
+  as on Overpass API. Before, `[name~"^[^^a]",i]` found only names that start
+  with `a` or `A`, and `[a^-z]` read the range from `^` to `z` as three
+  characters.
 
 ## 0.4.0 (2026-12-23)
 

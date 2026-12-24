@@ -209,7 +209,7 @@ fn bracket(chars: &[char], i: &mut usize, ci: bool) -> Option<String> {
             *i += 2;
             continue;
         }
-        if matches!(d, '\\' | '[' | '&' | '~' | '-') && !(d == '-' && (chars.get(*i + 1) != Some(&']') && out.len() > start && out.ends_with(|ch: char| ch != '[' && ch != '^'))) {
+        if matches!(d, '\\' | '[' | '&' | '~' | '^' | '-') && !(d == '-' && chars.get(*i + 1) != Some(&']') && out.len() > start && !out.ends_with('[')) {
             out.push('\\');
         }
         out.push(d);
@@ -607,6 +607,31 @@ mod tests {
         for bad in ["*a", "a{2", "[z-a]", "(?s)a", "[[:foo:]]"] {
             assert!(compile_regex(bad, true).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn caret_in_brackets() {
+        // As grep -E, without and with -i; grep -i refuses the ranges ^-z and ^-b.
+        for (re, plain, folded) in [
+            ("[[:digit:]^a]", "05^a", "05A^a"),
+            ("[^[:digit:]^a]", "-ABZ_bz", "-BZ_bz"),
+            ("[[:alpha:]^]", "ABZ^abz", "ABZ^abz"),
+            ("[^^[:digit:]]", "-ABZ_abz", "-ABZ_abz"),
+            ("[^^a]", "05-ABZ_bz", "05-BZ_bz"),
+            ("[^^]", "05-ABZ_abz", "05-ABZ_abz"),
+            ("[a^-]", "-^a", "-A^a"),
+            ("[Z^-_]", "Z^_", "Z^_z"),
+            ("[a^-z]", "^_abz", "ABZ^_abz"),
+            ("[^^-b]", "05-ABZz", "05-Zz"),
+            ("[[:digit:]^-b]", "05^_ab", "05AB^_ab"),
+        ] {
+            for (ci, expected) in [(false, plain), (true, folded)] {
+                let r = compile_regex(&format!("^{re}$"), ci).unwrap();
+                let found: String = "05-ABZ^_abz".chars().filter(|c| r.is_match(&c.to_string())).collect();
+                assert_eq!(found, expected, "{re} {ci}");
+            }
+        }
+        assert!(compile_regex("[a^-A]", false).is_err() && compile_regex("[a^-A]", true).is_err());
     }
 
     #[test]
