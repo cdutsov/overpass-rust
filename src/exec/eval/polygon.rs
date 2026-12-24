@@ -57,8 +57,8 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
         .collect()
 }
 
-/// The closed ring of a line on the grid. Longitudes go on past 180 degrees;
-/// a ring around a pole ends with an edge of a full turn at the pole.
+/// Keep longitudes continuous across the date line. The last point can
+/// differ from the first by whole turns around a pole.
 fn ring(line: &[LatLon]) -> Vec<P> {
     let grid = |p: LatLon| ((p.1 * DEGREE as f64).round() as i64, (p.0 * DEGREE as f64).round() as i64);
     let mut out = vec![grid(line[0])];
@@ -66,7 +66,7 @@ fn ring(line: &[LatLon]) -> Vec<P> {
         let b = line[(i + 1) % line.len()];
         let mut points = arc(a, b);
         points.push(b);
-        if !thread_hold(points.len() as u64 * POINT_BYTES) {
+        if thread_expired() || !thread_hold(points.len() as u64 * POINT_BYTES) {
             return Vec::new();
         }
         for (x, y) in points.into_iter().map(grid) {
@@ -74,27 +74,89 @@ fn ring(line: &[LatLon]) -> Vec<P> {
             out.push((x + turns.round() as i64 * TURN, y));
         }
     }
-    let (first, last) = (out[0], out[out.len() - 1]);
-    if first.0 != last.0 {
-        let pole = if out.iter().map(|p| p.1).sum::<i64>() < 0 { -90 * DEGREE } else { 90 * DEGREE };
-        out.extend([(last.0, pole), (first.0, pole), first]);
-    }
     out
 }
 
-/// The part of a closed ring west of a meridian (`sign` 1) or east (-1).
-fn half(ring: &[P], x: i64, sign: i64) -> Vec<P> {
-    let mut out = Vec::new();
-    for (a, b) in ring.windows(2).map(|w| (w[0], w[1])) {
-        if (x - a.0) * sign >= 0 {
-            out.push(a);
+/// Put all the rings in the same turn. Cut the globe where there is a gap
+/// between rings, so touching edges and holes stay with their outer ring.
+/// When the rings cover every longitude we have to cut through some of them.
+fn gap(lines: &[Vec<P>]) -> Option<i64> {
+    let mut spans = Vec::with_capacity(lines.len());
+    // The part east of 180 degrees also lies west of the first span.
+    let mut end = -TURN;
+    for line in lines {
+        let west = line.iter().map(|p| p.0).min()?;
+        let east = line.iter().map(|p| p.0).max()?;
+        if east - west >= TURN {
+            return None;
         }
-        if (a.0 < x) != (b.0 < x) && a.0 != x && b.0 != x {
-            out.push((x, a.1 + ((b.1 - a.1) as f64 * (x - a.0) as f64 / (b.0 - a.0) as f64).round() as i64));
+        let by = (west + TURN / 2).div_euclid(TURN) * TURN;
+        spans.push((west - by, east - by));
+        end = end.max(east - by - TURN);
+    }
+    spans.sort_unstable();
+    let mut widest = (0, 0);
+    for (west, east) in spans {
+        widest = widest.max((west - end, west));
+        end = end.max(east);
+    }
+    (widest.0 > 0).then_some(widest.1)
+}
+
+/// Cut each edge at the date line once, however often the line winds
+/// around the globe. At each side join the loose ends in latitude order.
+fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
+    let mut edges = Vec::new();
+    let mut ends = Vec::new();
+    let east = TURN / 2;
+    for line in lines {
+        let mut area = 0i128;
+        for w in line.windows(2) {
+            // Twice the area between the edge and the equator in the plane.
+            // Opposite traversals of an edge cancel, including at the date line.
+            area += (w[1].0 - w[0].0) as i128 * (w[0].1 + w[1].1) as i128;
+            let (mut a, mut b) = (w[0].min(w[1]), w[0].max(w[1]));
+            let by = (a.0 + east).div_euclid(TURN) * TURN;
+            a.0 -= by;
+            b.0 -= by;
+            // The pairs of ends below give the edges on the meridian.
+            if b.0 == -east {
+                continue;
+            }
+            if b.0 > east {
+                if !thread_hold(2 * POINT_BYTES) {
+                    return Vec::new();
+                }
+                let y = a.1 + ((b.1 - a.1) as f64 * (east - a.0) as f64 / (b.0 - a.0) as f64).round() as i64;
+                edges.extend([(a, (east, y)), ((-east, y), (b.0 - TURN, b.1))]);
+                ends.extend([(east, y), (-east, y)]);
+            } else {
+                edges.push((a, b));
+                if a.0 == -east {
+                    ends.push(a);
+                }
+                if b.0 == east {
+                    ends.push(b);
+                }
+            }
+        }
+        let turns = (line[line.len() - 1].0 - line[0].0) / TURN;
+        if turns % 2 != 0 {
+            // Close on the side with the smaller area. Reversing the ring
+            // changes the signs of both the area and the turn count.
+            let pole = if area * i128::from(turns.signum()) < 0 { -90 * DEGREE } else { 90 * DEGREE };
+            edges.push(((-east, pole), (east, pole)));
+            ends.extend([(-east, pole), (east, pole)]);
+        }
+        if thread_expired() {
+            return Vec::new();
         }
     }
-    out.extend(out.first().copied());
-    out
+    ends.sort_unstable();
+    let (pairs, rest) = ends.as_chunks::<2>();
+    debug_assert!(rest.is_empty());
+    edges.extend(pairs.iter().map(|&[a, b]| (a, b)));
+    edges
 }
 
 /// Where two edges cross, touch or overlap.
@@ -227,42 +289,32 @@ fn rings(mut next: BTreeMap<P, Vec<P>>) -> Vec<Vec<P>> {
 /// A polygon of closed rings from lines: the points with an odd number of
 /// lines around them. The rings do not cross each other or themselves. Outer
 /// rings come first and run counterclockwise as in GeoJSON, holes clockwise.
-/// They can lie across the 180th meridian, unless one goes around a pole.
+/// They can lie across the 180th meridian when there is a gap elsewhere.
 pub fn polygon(lines: &[Vec<LatLon>]) -> Vec<Vec<LatLon>> {
-    let mut all: Vec<Vec<P>> = lines.iter().filter(|l| l.len() > 1).map(|l| ring(l)).filter(|r| !r.is_empty()).collect();
-    let span = |r: &[P]| {
-        let x = || r.iter().map(|p| p.0);
-        let (west, east) = (x().min().unwrap_or(0), x().max().unwrap_or(0));
-        (east - west, (west + east) / 2)
-    };
-    let turns = |x: i64| (x as f64 / TURN as f64).round() as i64 * TURN;
-    if all.iter().flat_map(|r| r.windows(2)).any(|w| (w[0].0 - w[1].0).abs() >= TURN) {
-        // a ring around a pole does not close in the plane: cut at 180 degrees
-        let mut parts = Vec::new();
-        for r in &all {
-            let (width, middle) = span(r);
-            for k in 0..=width / TURN + 1 {
-                let at = turns(middle - width / 2) + k * TURN;
-                let part = half(&half(r, at + TURN / 2, 1), at - TURN / 2, -1);
-                parts.push(part.into_iter().map(|p| (p.0 - at, p.1)).collect());
-            }
+    let mut all = Vec::new();
+    for line in lines.iter().filter(|l| l.len() > 1) {
+        let r = ring(line);
+        if r.is_empty() {
+            return Vec::new();
         }
-        all = parts;
-    } else {
-        // lines on both sides of the 180th meridian: next to the widest one
-        let middle = all.iter().map(|r| span(r)).max().map_or(0, |s| s.1);
-        for r in &mut all {
-            let by = turns(middle - span(r).1);
-            r.iter_mut().for_each(|p| p.0 += by);
-        }
+        all.push(r);
     }
-    let mut out = rings(directed(cut(all.iter().flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect())));
+    let edges = if let Some(west) = gap(&all) {
+        for r in &mut all {
+            let by = (r[0].0 - west).div_euclid(TURN) * TURN;
+            r.iter_mut().for_each(|p| p.0 -= by);
+        }
+        all.iter().flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect()
+    } else {
+        at_dateline(&all)
+    };
+    drop(all);
+    let mut out = rings(directed(cut(edges)));
     let area = |r: &[P]| r.windows(2).map(|w| side(r[0], w[0], w[1])).sum::<i128>();
     out.sort_by_key(|r| area(r) < 0);
     let degrees = |r: Vec<P>| {
-        let by = turns(span(&r).1);
-        let lon = |x: i64| if x.abs() > TURN / 2 { x - x.signum() * TURN } else { x };
-        r.into_iter().map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0 - by) as f64 / DEGREE as f64)).collect()
+        let lon = |x: i64| if x > TURN / 2 { x - TURN } else { x };
+        r.into_iter().map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0) as f64 / DEGREE as f64)).collect()
     };
     out.into_iter().map(degrees).collect()
 }
@@ -413,6 +465,50 @@ mod tests {
         let got = poly(&[&line]);
         assert!(got.len() == 1 && got[0].len() > 100_000);
         assert!(start.elapsed().as_secs_f64() < 3.0, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn rings_at_the_dateline_keep_their_neighbours() {
+        let rect = |west, east| [(0.0, west), (0.0, east), (0.06, east), (0.06, west)];
+        let across = rect(179.97, -179.97);
+        let beside = rect(179.94, 179.97);
+        let far = rect(-0.04, 0.04);
+        let hole = [(0.01, -179.999), (0.01, -179.99), (0.03, -179.99), (0.03, -179.999)];
+        let joined = poly(&[&across, &beside]);
+        let with_hole = poly(&[&across, &hole]);
+        assert_eq!((joined.len(), with_hole.len()), (1, 2));
+        assert!(area(&on_grid(&with_hole)[1]) < 0);
+        let got = poly(&[&across, &beside, &far]);
+        assert!(got.len() == 2 && got.contains(&joined[0]), "{got:?}");
+        let got = poly(&[&across, &hole, &far]);
+        assert!(got.len() == 3 && got[2] == with_hole[1], "{got:?}");
+    }
+
+    #[test]
+    fn retracing_an_edge_keeps_the_same_pole() {
+        for lat in [1.0, -1.0] {
+            let a = (lat, 0.0);
+            let line = [a, (lat, 120.0), (lat, -120.0)];
+            let want = poly(&[&line]);
+            let mut there_and_back = line.to_vec();
+            there_and_back.extend([a, (-89.0 * lat, 0.0), a]);
+            assert!(poly(&[&there_and_back]) == want);
+            there_and_back.reverse();
+            assert!(poly(&[&there_and_back]) == want);
+        }
+    }
+
+    #[test]
+    fn turns_around_a_pole_cancel_in_pairs() {
+        let (a, b, c) = ((89.99, 0.0), (89.99, 120.0), (89.99, -120.0));
+        let (d, e, f) = ((89.999, 0.0), (89.999, -120.0), (89.999, 120.0));
+        let once = poly(&[&[a, b, c, a, d, e, f, d]]);
+        let twice = poly(&[&[a, b, c, a, b, c, a, d, e, f, d, e, f, d]]);
+        let three = poly(&[&[a, b, c, a, b, c, a, b, c, a, d, e, f, d, e, f, d, e, f, d]]);
+        assert!(!once.is_empty());
+        assert!(three.iter().flatten().all(|p| p.1.abs() <= 180.0), "{three:?}");
+        assert!(twice.is_empty(), "{twice:?}");
+        assert_eq!(three, once);
     }
 
     #[test]
