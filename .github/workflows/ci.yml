@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Licence headers of the files translated from Overpass API
         run: |
-          for f in src/geo.rs src/exec/query.rs src/exec/areageom.rs src/exec/eval/rhr.rs; do
+          for f in src/geo.rs src/exec/query.rs src/exec/areageom.rs; do
             grep -q 'Roland Olbricht' "$f" || { echo "$f has lost its licence header (see NOTICE)"; exit 1; }
           done
       - name: Rust 1.99.1

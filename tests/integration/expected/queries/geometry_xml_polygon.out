@@ -7,77 +7,14 @@ HTTP 200
   <p id="1">
     <linestring>
       <vertex lat="47.1000000" lon="9.5000000"/>
-      <vertex lat="47.1035729" lon="9.5035650"/>
-      <vertex lat="47.1071457" lon="9.5071304"/>
-      <vertex lat="47.1107184" lon="9.5106963"/>
-      <vertex lat="47.1142910" lon="9.5142627"/>
-      <vertex lat="47.1178635" lon="9.5178296"/>
-      <vertex lat="47.1214359" lon="9.5213969"/>
-      <vertex lat="47.1250082" lon="9.5249647"/>
-      <vertex lat="47.1285803" lon="9.5285330"/>
-      <vertex lat="47.1321523" lon="9.5321018"/>
-      <vertex lat="47.1357243" lon="9.5356711"/>
-      <vertex lat="47.1392961" lon="9.5392408"/>
-      <vertex lat="47.1428678" lon="9.5428111"/>
-      <vertex lat="47.1464394" lon="9.5463818"/>
       <vertex lat="47.1500109" lon="9.5499530"/>
-      <vertex lat="47.1535823" lon="9.5535246"/>
-      <vertex lat="47.1571535" lon="9.5570968"/>
-      <vertex lat="47.1607247" lon="9.5606694"/>
-      <vertex lat="47.1642957" lon="9.5642425"/>
-      <vertex lat="47.1678666" lon="9.5678161"/>
-      <vertex lat="47.1714375" lon="9.5713902"/>
-      <vertex lat="47.1750082" lon="9.5749647"/>
-      <vertex lat="47.1785788" lon="9.5785397"/>
-      <vertex lat="47.1821492" lon="9.5821152"/>
-      <vertex lat="47.1857196" lon="9.5856912"/>
-      <vertex lat="47.1892899" lon="9.5892677"/>
-      <vertex lat="47.1928600" lon="9.5928447"/>
-      <vertex lat="47.1964301" lon="9.5964221"/>
       <vertex lat="47.2000000" lon="9.6000000"/>
-      <vertex lat="47.2000025" lon="9.5937500"/>
-      <vertex lat="47.2000048" lon="9.5875000"/>
-      <vertex lat="47.2000066" lon="9.5812500"/>
-      <vertex lat="47.2000082" lon="9.5750000"/>
-      <vertex lat="47.2000093" lon="9.5687500"/>
-      <vertex lat="47.2000102" lon="9.5625000"/>
-      <vertex lat="47.2000107" lon="9.5562500"/>
-      <vertex lat="47.2000109" lon="9.5500000"/>
-      <vertex lat="47.2000107" lon="9.5437500"/>
-      <vertex lat="47.2000102" lon="9.5375000"/>
-      <vertex lat="47.2000093" lon="9.5312500"/>
-      <vertex lat="47.2000082" lon="9.5250000"/>
-      <vertex lat="47.2000066" lon="9.5187500"/>
-      <vertex lat="47.2000048" lon="9.5125000"/>
-      <vertex lat="47.2000025" lon="9.5062500"/>
       <vertex lat="47.2000000" lon="9.5000000"/>
-      <vertex lat="47.1956522" lon="9.5000000"/>
-      <vertex lat="47.1913043" lon="9.5000000"/>
-      <vertex lat="47.1869565" lon="9.5000000"/>
-      <vertex lat="47.1826087" lon="9.5000000"/>
-      <vertex lat="47.1782609" lon="9.5000000"/>
-      <vertex lat="47.1739130" lon="9.5000000"/>
-      <vertex lat="47.1695652" lon="9.5000000"/>
-      <vertex lat="47.1652174" lon="9.5000000"/>
-      <vertex lat="47.1608696" lon="9.5000000"/>
-      <vertex lat="47.1565217" lon="9.5000000"/>
-      <vertex lat="47.1521739" lon="9.5000000"/>
-      <vertex lat="47.1478261" lon="9.5000000"/>
-      <vertex lat="47.1434783" lon="9.5000000"/>
-      <vertex lat="47.1391304" lon="9.5000000"/>
-      <vertex lat="47.1347826" lon="9.5000000"/>
-      <vertex lat="47.1304348" lon="9.5000000"/>
-      <vertex lat="47.1260870" lon="9.5000000"/>
-      <vertex lat="47.1217391" lon="9.5000000"/>
-      <vertex lat="47.1173913" lon="9.5000000"/>
-      <vertex lat="47.1130435" lon="9.5000000"/>
-      <vertex lat="47.1086957" lon="9.5000000"/>
-      <vertex lat="47.1043478" lon="9.5000000"/>
       <vertex lat="47.1000000" lon="9.5000000"/>
     </linestring>
   </p>
   <p id="1">
-    <bounds minlat="47.1000000" minlon="9.5000000" maxlat="47.2000109" maxlon="9.6000000"/>
+    <bounds minlat="47.1000000" minlon="9.5000000" maxlat="47.2000000" maxlon="9.6000000"/>
   </p>
 
 </osm>

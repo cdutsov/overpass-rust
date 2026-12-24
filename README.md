@@ -188,6 +188,8 @@ match `i` or `I`, as it does on Overpass API.
 Expressions, `[timeout:]` and `[maxsize:]` read `010` as 10; Overpass API reads it as the octal
 number 8.
 
+`poly()` and `hull()` add fewer points on long edges.
+
 A word in place of a coordinate, as in `node(around:50,LAT,LON)`, is a parse error; Overpass API
 reads it as 0.
 

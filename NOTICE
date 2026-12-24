@@ -19,7 +19,6 @@ The authors of Overpass API did not write or endorse this program.
 Modified from Overpass API 0.7.62 from 30 October 2026 on:
 
 - Translated from C++ to Rust, in whole or in part:
-    src/exec/eval/rhr.rs     core/geometry.cc, core/four_field_index.cc
     src/exec/areageom.rs     core/type_area.h, data/collect_members.cc,
                              statements/make_area.cc
     src/geo.rs               core/index_computations.h

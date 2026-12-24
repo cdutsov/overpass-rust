@@ -567,8 +567,7 @@ length(g): components → sum of length(component);
 
 ### 10.4 RHR polygon normalisation (`core/geometry.cc:635-1585`)
 
-Used by `poly()` and `hull()` (≥3 hull vertices). Observable behaviour (port the algorithm
-verbatim; it deserves its own sub-spec):
+Used by `poly()` and `hull()` (≥3 hull vertices). In C++:
 1. Every segment whose |Δlat| or |Δlon| ≥ 0.0065536° is densified along the great circle
    (`interpolate_segment`, recursive refinement near the vertex of maximal latitude; segments
    spanning ≥ 180° of longitude are routed via the pole). Inserted vertices appear in the output.
@@ -576,9 +575,21 @@ verbatim; it deserves its own sub-spec):
    point, the next segment in angular (`atan2(Δlon, Δlat)`) order; consecutive near-duplicate
    vertices (|Δ| < 1e-7) are merged; rings with ≤ 2 points are dropped; each ring is closed
    (last == first).
-3. Each ring is reversed if necessary so that the polygon interior lies on the right-hand side
-   (outer rings clockwise), decided by an inside test at the ring's second vertex.
+3. Each ring is reversed if necessary so that the polygon interior lies on its left (outer rings
+   counterclockwise, as in GeoJSON), decided by an inside test at the ring's second vertex. For
+   some rings the test is wrong, for example for some shorter than 0.0065536°.
 Ring output order follows the segment index order of the assembly loop.
+
+The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with its own algorithm:
+- Points are rounded to the output grid of 1e-7°. An edge longer than 0.1° gets a point every 0.1°
+  or less of its great circle.
+- Edges are cut where they cross, touch or overlap. The inside is what an odd number of lines
+  surrounds, as in C++. An edge that is there twice disappears.
+- Rings do not pass a point twice. Outer rings run counterclockwise and come first, holes run
+  clockwise. A ring starts at its westernmost point.
+- A ring across the 180th meridian stays one ring, as in C++. A ring around a pole has the pole
+  inside. The rings are then cut at the 180th meridian and follow it to the pole. In C++ a ring
+  around the south pole has everything north of it inside.
 
 ### 10.5 `trace` (`core/geometry.cc:2147-2285`)
 
