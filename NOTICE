@@ -27,6 +27,13 @@ Modified from Overpass API 0.7.62 from 30 October 2026 on:
 - docs/spec/ describes behaviour extracted from the C++ sources, and the rest
   of the program follows those specs.
 
+Unicode data
+------------
+
+The table of letters in src/exec/accents.rs comes from the transform
+Latin-ASCII of the Unicode CLDR, release 49. Copyright © 1991-2026 Unicode,
+Inc., under the Unicode License v3: https://www.unicode.org/license.txt
+
 Test data
 ---------
 

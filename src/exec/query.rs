@@ -1650,7 +1650,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 TagFilter::Ne(k, vs) => TagFilter::Eq(k.clone(), vs.clone()),
                 TagFilter::NotKey(k) => TagFilter::HasKey(k.clone()),
                 TagFilter::Regex { key, re, neg: true, prefixes, literals } => TagFilter::Regex { key: key.clone(), re: re.clone(), neg: false, prefixes: prefixes.clone(), literals: literals.clone() },
-                TagFilter::NotKeyRegex(key) => TagFilter::KeyRegex { key: key.clone(), value: super::filter::compile_regex(".*", false)?, value_prefixes: None },
+                TagFilter::NotKeyRegex(key) => TagFilter::KeyRegex { key: key.clone(), value: super::filter::compile_regex(".*", Flags::default())?, value_prefixes: None },
                 _ => continue,
             };
             if self.f.tag_exists(kind, &probe)? {
@@ -4048,7 +4048,7 @@ mod tests {
         let f = Fetch::new(&snap);
         let rects = BBox { south: 48.849, west: 2.349, north: 48.851, east: 2.351 }.rects();
         let ranges = ranges_for(Kind::Node, &rects);
-        let re = |s: &str| TagFilter::from_ast(&Filter::Regex { key: "name".into(), re: s.into(), ci: false, neg: false }).unwrap().unwrap();
+        let re = |s: &str| TagFilter::from_ast(&Filter::Regex { key: "name".into(), re: s.into(), flags: Flags::default(), neg: false }).unwrap().unwrap();
         for (t, r) in [(re("^Alpha"), Some(&ranges[..])), (re("^Alpha"), None), (re("^(Beta|Gamma)"), Some(&ranges[..])), (TagFilter::HasKey("place".into()), None)] {
             let all = f.tag_candidates(Kind::Node, &t, r).unwrap();
             assert!(!all.is_empty());
@@ -4112,7 +4112,7 @@ mod tests {
         let f = Fetch::new(&snap);
         let rects = BBox { south: 10.3, west: 10.2, north: 11.05, east: 11.4 }.rects();
         let ranges = ranges_for(Kind::Node, &rects);
-        let re = |s: &str, ci: bool| TagFilter::from_ast(&Filter::Regex { key: "note".into(), re: s.into(), ci, neg: false }).unwrap().unwrap();
+        let re = |s: &str, ci: bool| TagFilter::from_ast(&Filter::Regex { key: "note".into(), re: s.into(), flags: Flags { ci, accents: false }, neg: false }).unwrap().unwrap();
         let filters = [re("number 1", false), re("NUMBER 1[0-9]*7$", true), re("^far away from the grid, number 1(2|5)", false), re("^(far|near)", false), re("x", false), TagFilter::HasKey("note".into())];
         for t in &filters {
             for r in [None, Some(&ranges[..])] {

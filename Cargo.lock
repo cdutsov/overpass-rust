@@ -837,6 +837,7 @@ dependencies = [
  "form_urlencoded",
  "futures-core",
  "heed",
+ "icu_normalizer",
  "lz4_flex",
  "memmap2 0.9.12",
  "mimalloc",
