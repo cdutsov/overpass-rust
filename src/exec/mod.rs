@@ -643,13 +643,13 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     }
 }
 
-/// The bytes a query can hold: twice `maxsize` and 1 GiB.
+/// The bytes a query can hold: `maxsize` and 10%, as the count is an estimate.
 fn memory_limit(maxsize: u64) -> u64 {
     #[cfg(test)]
     if let Some(n) = MEMORY_LIMIT.get() {
         return n;
     }
-    maxsize.saturating_mul(2).saturating_add(1 << 30)
+    maxsize.saturating_add(maxsize / 10)
 }
 
 impl<'s, W: Write> Engine<'s, W> {
