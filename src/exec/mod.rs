@@ -1036,22 +1036,22 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn singletons(&self, src: &Set) -> Vec<Set> {
         let mut out = Vec::with_capacity(src.len());
         let mut nodes: Vec<&crate::model::Node> = src.nodes.iter().collect();
-        nodes.sort_by_key(|n| (n.expires != crate::model::NOW, crate::geo::tile_of(n.pos), n.id));
+        set::sort_by_place(&mut nodes);
         for n in nodes {
             out.push(Set { nodes: vec![n.clone()], ..Default::default() });
         }
         let mut ways: Vec<&crate::model::Way> = src.ways.iter().collect();
-        ways.sort_by_key(|w| (w.expires != crate::model::NOW, crate::geo::cpp_index_order(w.idx), w.id));
+        set::sort_by_place(&mut ways);
         for w in ways {
             out.push(Set { ways: vec![w.clone()], ..Default::default() });
         }
         let mut rels: Vec<&crate::model::Relation> = src.rels.iter().collect();
-        rels.sort_by_key(|r| (r.expires != crate::model::NOW, crate::geo::cpp_index_order(r.idx), r.id));
+        set::sort_by_place(&mut rels);
         for r in rels {
             out.push(Set { rels: vec![r.clone()], ..Default::default() });
         }
         let mut areas: Vec<&crate::model::Area> = src.areas.iter().collect();
-        areas.sort_by_key(|a| (crate::geo::cpp_index_order(a.idx), a.id));
+        set::sort_by_place(&mut areas);
         for a in areas {
             out.push(Set { areas: vec![a.clone()], ..Default::default() });
         }

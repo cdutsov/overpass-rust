@@ -673,7 +673,7 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             if let Some(g) = self.complete_geom(w)? {
                 rects.extend(ring_rects(&g));
-                input.push((w.idx, w.id, g));
+                input.push((w.id, g));
             }
         }
         Ok((Tilewise::build(&input), rects))

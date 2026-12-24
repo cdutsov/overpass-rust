@@ -46,13 +46,13 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 | `src/geo.rs`, `src/model.rs` | coordinates and cells, element types |
 | `docs/spec/` | behaviour of Overpass API 0.7.62, extracted from its source |
 | `tests/` | integration tests: updates and replication, limits, slow clients, PBF answers, box edges, random diffs |
-| `examples/` | tools: `dbdump` (compare two databases), `loadgen` (HTTP load), `pbf2osm` (PBF to OSM XML) |
+| `examples/` | tools: `dbdump` (compare two databases), `loadgen` (HTTP load), `pbf2osm` (PBF to OSM XML), `migrate` (convert a database of version 0.4, to delete later) |
 
 ## Compatibility
 
-- Clients expect the answers of Overpass API 0.7.62: the same elements, order, number formatting and error
-  messages. Read the matching file in `docs/spec/` before changing query behaviour or output, and update it when
-  it is wrong or incomplete.
+- Clients expect the answers of Overpass API 0.7.62: the same elements, number formatting, error messages and
+  order by id. The order by place (`out qt`, `foreach`, `convert`) is our own. Read the matching file in
+  `docs/spec/` before changing query behaviour or output, and update it when it is wrong or incomplete.
 - Code that looks odd may reproduce a detail of Overpass API. Check the spec and the comments before you
   simplify it.
 - Some differences are on purpose, for example current geometry for ways whose nodes changed (`README.md`,

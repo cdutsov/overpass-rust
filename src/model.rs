@@ -235,8 +235,6 @@ pub struct Way {
     pub tags: Tags,
     /// Bounding rectangle of the member nodes found in the database.
     pub bbox: Rect,
-    /// C++-compatible storage index; only used for iteration order.
-    pub idx: u32,
     /// Some referenced node does not exist: spatial filters never match.
     pub missing: bool,
     /// When this state ended; `NOW` for current data.
@@ -264,8 +262,6 @@ pub struct Relation {
     pub tags: Tags,
     /// Bounding rectangle of node and way members found in the database.
     pub bbox: Rect,
-    /// C++-compatible storage index; only used for iteration order.
-    pub idx: u32,
     /// Has an existing node member or a complete way member, i.e. can
     /// match spatial filters.
     pub spatial: bool,
@@ -287,8 +283,6 @@ pub struct Area {
     pub tags: Tags,
     /// Block tiles (2^20 units square) that hold blocks of this area.
     pub used: Vec<u32>,
-    /// C++-compatible storage index (`calc_index(used)`).
-    pub idx: u32,
     pub bbox: Rect,
 }
 

@@ -225,7 +225,7 @@ pub(crate) fn stored_member_spans(txn: &WriteTxn, node_ids: &[Id], way_ids: &[Id
     let current = super::node_positions(txn, node_ids)?;
     let mut nspans = load_spans::<Node, Pt>(txn, node_ids, |n| n.pos, &current, |v, _| v, |_, _| false)?;
     let current: HashMap<Id, WayShape> = way_bboxes(txn, way_ids)?.into_iter().map(|(id, geometry)| (id, WayShape { geometry, shape: 0 })).collect();
-    let mut wspans = load_spans::<Way, WayShape>(txn, way_ids, |w| WayShape { geometry: (w.bbox, w.idx, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |_, _| false)?;
+    let mut wspans = load_spans::<Way, WayShape>(txn, way_ids, |w| WayShape { geometry: (w.bbox, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |_, _| false)?;
     nspans.retain(|_, s| !s.spans.is_empty());
     wspans.retain(|_, s| !s.spans.is_empty());
     Ok((nspans, wspans))
@@ -298,7 +298,7 @@ fn split_times(mut v: Vec<(Stamp, bool)>) -> (Vec<Stamp>, Vec<Stamp>) {
 /// its box stays, when one of its nodes moved or its node list changed.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct WayShape {
-    pub(crate) geometry: (Rect, u32, bool),
+    pub(crate) geometry: (Rect, bool),
     /// Number of shape changes so far.
     pub(crate) shape: u32,
 }
@@ -407,7 +407,7 @@ pub(crate) fn way_states(st: &[Stretch<Way>], dels: &[(usize, Stamp, Meta)], mut
         let same_next = st.get(i + 1).is_some_and(|n| n.start == s.end && n.elem.nodes == s.elem.nodes);
         for (from, to) in parts(s.start, s.end, &times) {
             let mut w = s.elem.clone();
-            (w.bbox, w.idx, w.missing) = way_geometry(&w, |n| spans.get(&n).and_then(|sp| sp.at(from)));
+            (w.bbox, w.missing) = way_geometry(&w, |n| spans.get(&n).and_then(|sp| sp.at(from)));
             last_cell = Some(w.cell());
             if to != NOW && from < to {
                 let shape_ended = to != s.end || !same_next;
@@ -537,7 +537,7 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
     let current = super::node_positions(txn, &node_ids)?;
     let nspans = load_spans::<Node, Pt>(txn, &node_ids, |n| n.pos, &current, |v, _| v, |id, last| !nodes.contains_key(&id) && nsince.get(&id).is_some_and(|s| last <= *s))?;
     let current: HashMap<Id, WayShape> = way_bboxes(txn, &way_ids)?.into_iter().map(|(id, geometry)| (id, WayShape { geometry, shape: 0 })).collect();
-    let wspans = load_spans::<Way, WayShape>(txn, &way_ids, |w| WayShape { geometry: (w.bbox, w.idx, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s))?;
+    let wspans = load_spans::<Way, WayShape>(txn, &way_ids, |w| WayShape { geometry: (w.bbox, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s))?;
     let mut ed: ChunkEditor<AtticRec<Relation>> = ChunkEditor::new(Table::Attic(Kind::Relation));
     let (mut placed, mut logged) = (Vec::new(), Vec::new());
     let mut held = 0;
@@ -597,7 +597,7 @@ pub(crate) fn rel_states(st: &[Stretch<Relation>], dels: &[(usize, Stamp, Meta)]
         logged.extend(l);
         for (from, to) in parts(s.start, s.end, &times) {
             let mut r = s.elem.clone();
-            (r.bbox, r.idx, r.spatial) = relation_geometry(&r, |n| nspans.get(&n).and_then(|sp| sp.at(from)), |w| wspans.get(&w).and_then(|sp| sp.at(from)).map(|s| s.geometry));
+            (r.bbox, r.spatial) = relation_geometry(&r, |n| nspans.get(&n).and_then(|sp| sp.at(from)), |w| wspans.get(&w).and_then(|sp| sp.at(from)).map(|s| s.geometry));
             last_cell = Some(r.cell());
             if to != NOW && from < to {
                 out.push((r.cell(), AtticState { from, expires: to, meta: s.meta, elem: Some(r), shape_ended: false }));

@@ -11,7 +11,7 @@ pub mod rhr;
 
 use super::Engine;
 use super::query::{Plan, QElem};
-use super::set::{Derived, Set};
+use super::set::{Derived, Set, sort_by_place};
 use crate::geo::cartesian;
 use crate::model::*;
 use crate::output::{DGeom, LatLon};
@@ -116,20 +116,20 @@ pub struct Cx<'a> {
     pub key: Option<&'a str>,
 }
 
-/// Elements of a set in the C++ iteration order (kind, storage index, id).
+/// The elements of a set by kind, then in the order of `sort_by_place`.
 pub fn ordered(s: &Set) -> Vec<El<'_>> {
     let mut out = Vec::with_capacity(s.len());
     let mut nodes: Vec<&Node> = s.nodes.iter().collect();
-    nodes.sort_by_key(|n| (n.expires != NOW, crate::geo::tile_of(n.pos), n.id));
+    sort_by_place(&mut nodes);
     out.extend(nodes.into_iter().map(El::N));
     let mut ways: Vec<&Way> = s.ways.iter().collect();
-    ways.sort_by_key(|w| (w.expires != NOW, crate::geo::cpp_index_order(w.idx), w.id));
+    sort_by_place(&mut ways);
     out.extend(ways.into_iter().map(El::W));
     let mut rels: Vec<&Relation> = s.rels.iter().collect();
-    rels.sort_by_key(|r| (r.expires != NOW, crate::geo::cpp_index_order(r.idx), r.id));
+    sort_by_place(&mut rels);
     out.extend(rels.into_iter().map(El::R));
     let mut areas: Vec<&Area> = s.areas.iter().collect();
-    areas.sort_by_key(|a| (crate::geo::cpp_index_order(a.idx), a.id));
+    sort_by_place(&mut areas);
     out.extend(areas.into_iter().map(El::A));
     out.extend(s.derived.iter().map(El::D));
     out
@@ -465,11 +465,8 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 let pts: Vec<Option<LatLon>> = w.nodes.iter().map(|n| pos.get(n).map(|p| (p.lat(), p.lon()))).collect();
                 if pts.iter().all(|p| p.is_some()) {
                     DGeom::LineString(pts.into_iter().flatten().collect())
-                } else if crate::exec::print::cpp_keeps_partial_way(w.idx) {
-                    DGeom::PartialWay(pts)
                 } else {
-                    // As in C++ and in `out geom`: no geometry at all.
-                    DGeom::LineString(Vec::new())
+                    DGeom::PartialWay(pts)
                 }
             }
             El::R(r) => {
@@ -494,11 +491,7 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                     .map(|m| match m.mtype {
                         ElemType::Node => vec![npos.get(&m.id).map(|p| (p.lat(), p.lon()))],
                         ElemType::Way => match ways.get(&m.id) {
-                            Some(w) => {
-                                let v: Vec<Option<LatLon>> = w.nodes.iter().map(|n| wpos.get(n).map(|p| (p.lat(), p.lon()))).collect();
-                                // A member way without geometry in C++ (see `cpp_keeps_partial_way`) is left out.
-                                if v.iter().any(|p| p.is_none()) && !crate::exec::print::cpp_keeps_partial_way(w.idx) { vec![] } else { v }
-                            }
+                            Some(w) => w.nodes.iter().map(|n| wpos.get(n).map(|p| (p.lat(), p.lon()))).collect(),
                             None => vec![],
                         },
                         _ => vec![],
@@ -1396,8 +1389,8 @@ impl<'s, W: Write> Engine<'s, W> {
         {
             let ev = Evaluator::new(self);
             // In the order of the set (by id): the groups are sorted by id
-            // in the end, so the C++ iteration order (a sort of all
-            // elements by tile) changes nothing here.
+            // in the end, so `ordered` (a sort of all elements)
+            // changes nothing here.
             let els: Vec<El> = src.nodes.iter().map(El::N).chain(src.ways.iter().map(El::W)).chain(src.rels.iter().map(El::R)).chain(src.areas.iter().map(El::A)).chain(src.derived.iter().map(El::D)).collect();
             ev.prefetch(&els, [key])?;
             use super::fetch::MemSize;

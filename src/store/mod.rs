@@ -38,13 +38,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::path::Path;
 
-/// Version of the storage format, kept in `info` under `format`.
-const FORMAT: &str = "2";
+/// Version of the storage format, kept in `info` under `format`. Pull request #11 uses 5 and 6.
+const FORMAT: &str = "7";
 
-/// The same format with attic data: a program that only knows format 2 would
-/// update such a database without keeping history, so it has to refuse it.
-/// (Format 3 was an earlier coding of attic records, never released.)
-const FORMAT_ATTIC: &str = "4";
+/// The same format with attic data, which `enable_attic` turns on.
+const FORMAT_ATTIC: &str = "8";
 
 /// Reader slots of the lock file. Whichever process opens the database first
 /// sets them, so writers ask for as many as a server may need.
@@ -641,7 +639,7 @@ impl Db {
 fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
     match found {
         Some(f) if f == FORMAT.as_bytes() || f == FORMAT_ATTIC.as_bytes() => Ok(()),
-        Some(f) => bail!("database at {} has storage format {}, this version needs {FORMAT}; import the data again", path.display(), String::from_utf8_lossy(f)),
+        Some(f) => bail!("database at {} has storage format {}, this version needs {FORMAT}; import the data again or convert it with examples/migrate.rs", path.display(), String::from_utf8_lossy(f)),
         None => bail!("database at {} has an older storage format; import the data again", path.display()),
     }
 }

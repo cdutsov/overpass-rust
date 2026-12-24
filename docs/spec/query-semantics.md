@@ -55,7 +55,7 @@ ll_lower(ilat, ilon) = interleave16(ilat & 0xffff, (ilon as u32) & 0xffff)
 (`index_computations.h:59-87, 1237`). Bit 31 is always 0 for nodes (ilat < 2^31). The XOR flips the sign bit of `ilon`, so ascending index order is monotone in signed longitude within a latitude band. A tile is 65536 × 1e-7° = 0.0065536° square.
 A 16×16-tile *block* is `ll_upper & 0xffffff00` (0.1048576° square); `poly` works per block.
 
-### 1.4 Way/relation index (`Uint31_Index`) — needed only to reproduce iteration order
+### 1.4 Way/relation index (`Uint31_Index`) — not used by overpass-rust
 
 `way index = calc_index([ll_upper of each existing node in nd order])` (`osm-backend/way_updater.cc:94`);
 `relation index = calc_index(sorted-unique [ll_upper of existing member nodes] ++ [index of existing member ways])` (relation members ignored, `relation_updater.cc:551`).
@@ -73,7 +73,7 @@ A 16×16-tile *block* is `ll_upper & 0xffffff00` (0.1048576° square); `poly` wo
 | otherwise | `0x80000080` |
 
 `sw_corner` = interleaved lat_min|lon_min (already in `ll_upper` bit layout). Ordering of `Uint31_Index` is **not** plain `u32`: compare `(idx & 0x7fffffff, idx)` lexicographically (`basic_types.h:139`), so compound indexes sort right after the simple tile with the same low 31 bits.
-The Rust storage uses a different cell scheme; this only matters for `foreach` order and `out qt`.
+overpass-rust stores elements by its own cells and sorts by them where C++ sorts by this index: `foreach`, `convert`, aggregates and `out qt`.
 
 ### 1.5 Way geometry used by spatial filters
 

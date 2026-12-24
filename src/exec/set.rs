@@ -1,5 +1,6 @@
 //! Element sets: the values of Overpass QL set variables.
 
+use crate::geo::Cell;
 use crate::model::*;
 use crate::output::DGeom;
 
@@ -42,10 +43,8 @@ pub trait HasId {
     fn key(&self) -> (Id, Stamp) {
         (self.id(), NOW)
     }
-    /// The C++ storage index.
-    fn storage_index(&self) -> u32 {
-        0
-    }
+    /// The cell of its place on the map.
+    fn cell(&self) -> Cell;
 }
 
 impl HasId for Node {
@@ -55,8 +54,8 @@ impl HasId for Node {
     fn key(&self) -> (Id, Stamp) {
         (self.id, self.expires)
     }
-    fn storage_index(&self) -> u32 {
-        crate::geo::tile_of(self.pos)
+    fn cell(&self) -> Cell {
+        self.cell()
     }
 }
 impl HasId for Way {
@@ -66,8 +65,8 @@ impl HasId for Way {
     fn key(&self) -> (Id, Stamp) {
         (self.id, self.expires)
     }
-    fn storage_index(&self) -> u32 {
-        self.idx
+    fn cell(&self) -> Cell {
+        self.cell()
     }
 }
 impl HasId for Relation {
@@ -77,14 +76,26 @@ impl HasId for Relation {
     fn key(&self) -> (Id, Stamp) {
         (self.id, self.expires)
     }
-    fn storage_index(&self) -> u32 {
-        self.idx
+    fn cell(&self) -> Cell {
+        self.cell()
     }
 }
 impl HasId for Area {
     fn id(&self) -> Id {
         self.id
     }
+    fn cell(&self) -> Cell {
+        self.cell()
+    }
+}
+
+/// The order of `out qt`, `foreach` and `convert`: current elements before
+/// past ones, then by place on the map.
+pub fn sort_by_place<T: HasId>(v: &mut [&T]) {
+    v.sort_unstable_by_key(|e| {
+        let cell = e.cell();
+        (e.key().1 != NOW, cell.code, cell.level, e.key())
+    });
 }
 
 pub fn sort_dedup<T: HasId>(v: &mut Vec<T>) {
@@ -149,17 +160,17 @@ pub fn union_derived_into(mut acc: Vec<Derived>, add: &[Derived]) -> Vec<Derived
 
 pub fn merge<T: HasId + Clone>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = merge_keys(a, b);
-    one_attic_state_per_index(&mut out, b);
+    one_attic_state_per_cell(&mut out, b);
     out
 }
 
-/// C++ unions compare elements of an index by id only: of two attic states of
-/// an element in the same storage index, only that of `later` stays.
-fn one_attic_state_per_index<T: HasId + Clone>(v: &mut Vec<T>, later: &[T]) {
+/// As in C++, of two attic states of an element in the same cell only that of
+/// `later` stays.
+fn one_attic_state_per_cell<T: HasId + Clone>(v: &mut Vec<T>, later: &[T]) {
     let attic = |e: &T| e.key().1 != NOW;
     let mut i = 0;
     while i + 1 < v.len() {
-        let same = v[i].id() == v[i + 1].id() && attic(&v[i]) && attic(&v[i + 1]) && v[i].storage_index() == v[i + 1].storage_index();
+        let same = v[i].id() == v[i + 1].id() && attic(&v[i]) && attic(&v[i + 1]) && v[i].cell() == v[i + 1].cell();
         if same {
             let keep_first = later.binary_search_by_key(&v[i].key(), |e| e.key()).is_ok();
             v.remove(if keep_first { i + 1 } else { i });
@@ -371,7 +382,7 @@ impl Set {
                 let mut out: Vec<_> = srcs.iter().flat_map(|part| part.as_slice().iter().cloned()).collect();
                 out.sort_by_key(|e| e.key());
                 out.dedup_by_key(|e| e.key());
-                one_attic_state_per_index(&mut out, later);
+                one_attic_state_per_cell(&mut out, later);
                 return out;
             }
             match srcs.len() {
@@ -437,8 +448,8 @@ impl Set {
     /// bucket 64 bytes plus 8 (node), 128 (way, area) or 192 (relation)
     /// per element; derived elements are not counted.
     pub fn counted_size(&self) -> u64 {
-        fn buckets<T>(v: &[T], key: impl Fn(&T) -> crate::geo::Cell) -> u64 {
-            let mut cells: Vec<crate::geo::Cell> = v.iter().map(key).collect();
+        fn buckets<T>(v: &[T], key: impl Fn(&T) -> Cell) -> u64 {
+            let mut cells: Vec<Cell> = v.iter().map(key).collect();
             cells.sort_unstable();
             cells.dedup();
             cells.len() as u64

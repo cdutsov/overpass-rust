@@ -222,8 +222,8 @@ fn finish(p: &mut Pending, delete: bool, history: bool) -> Result<Option<Change>
     }
     let elem = match kind {
         1 => Elem::Node(Node { id: p.id, pos: Pt::from_ll(p.lat, p.lon), tags, expires: crate::model::NOW }),
-        2 => Elem::Way(Way { id: p.id, nodes: std::mem::take(&mut p.nodes), tags, bbox: Rect::EMPTY, idx: 0, missing: false, expires: crate::model::NOW }),
-        _ => Elem::Relation(Relation { id: p.id, members: std::mem::take(&mut p.members), tags, bbox: Rect::EMPTY, idx: 0, spatial: false, expires: crate::model::NOW }),
+        2 => Elem::Way(Way { id: p.id, nodes: std::mem::take(&mut p.nodes), tags, bbox: Rect::EMPTY, missing: false, expires: crate::model::NOW }),
+        _ => Elem::Relation(Relation { id: p.id, members: std::mem::take(&mut p.members), tags, bbox: Rect::EMPTY, spatial: false, expires: crate::model::NOW }),
     };
     Ok(Some(Change { elem, delete, meta: p.meta.take(), user: p.user.take() }))
 }
