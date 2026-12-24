@@ -85,7 +85,8 @@ pub fn make_areas(db: &Db) -> Result<AreaReport> {
     make_areas_with(db, &default_tmp(db), MEMORY)
 }
 
-/// The same for all commands: a build overwrites the files of one that was stopped.
+/// The same for all commands: a build overwrites the files of one that was
+/// stopped. Those in the `--tmp` of a stopped import stay.
 pub(crate) fn default_tmp(db: &Db) -> std::path::PathBuf {
     db.path().join("areas-tmp")
 }
@@ -687,14 +688,19 @@ mod tests {
         lose_first("0");
         import(4, "boundary", 3);
         assert!(areas(&db) == all, "outdated areas");
-        // a program that does not build areas moved the time of the data, and
-        // the import moves it back
         lose_first(VERSION);
         let mut t = db.write().unwrap();
         t.set_info("osm_base", "2026-12-04T00:00:00Z").unwrap();
         t.commit().unwrap();
         import(5, "boundary", 3);
         assert!(areas(&db) == all, "outdated areas with the time of the import");
+        let mut report = Default::default();
+        for (rel, version) in [(21, 2), (22, 6)] {
+            lose_first(VERSION);
+            std::fs::write(&f, format!(r#"<osmChange version="0.6"><modify>{}</modify></osmChange>"#, square(rel, version, "boundary"))).unwrap();
+            crate::import::import_file(&db, &f, &mut report).unwrap();
+        }
+        assert!(areas(&db) == all[1..], "the second file builds the area of the first again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -706,7 +712,6 @@ mod tests {
         let two = areas(&start);
         let osc = dir.join("change.osc");
         let db = Db::open(&dir.join("new")).unwrap();
-        // only the build of the areas uses the temporary directory here
         let tmp = dir.join("a-file");
         std::fs::write(&tmp, "").unwrap();
         let opts = crate::import::ImportOptions { tmp: Some(tmp.clone()), ..Default::default() };
