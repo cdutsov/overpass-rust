@@ -329,7 +329,8 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         // Room for the query's maxsize, as the C++ dispatcher reserves it.
         let _space = match (&st2.space, head_only) {
             (Some((sem, total)), false) => {
-                let maxsize = st2.cfg.max_maxsize.map_or(script.settings.maxsize, |m| script.settings.maxsize.min(m));
+                let requested = script.settings.maxsize.unwrap_or(512 << 20);
+                let maxsize = st2.cfg.max_maxsize.map_or(requested, |m| requested.min(m));
                 let units = maxsize.div_ceil(SPACE_UNIT).clamp(1, *total as u64) as u32;
                 match rt.block_on(tokio::time::timeout_at(queue_deadline, sem.clone().acquire_many_owned(units))) {
                     Ok(Ok(p)) => Some(p),

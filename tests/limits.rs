@@ -99,14 +99,14 @@ fn nested_member_loops_stop_at_the_timeout() {
 #[test]
 fn evaluator_lists_count_as_memory() {
     use overpass::exec::fetch::MemBudget;
-    let b = MemBudget::new(1000, 5000);
-    b.reset(100, 100);
-    assert!(b.add(0, 4000).is_ok());
-    assert!(b.add(0, 1000).is_err());
+    let b = MemBudget::new(5000);
+    b.reset(100);
+    assert!(b.add(4000).is_ok());
+    assert!(b.add(1000).is_err());
     b.release(5000);
-    assert!(b.add(0, 4900).is_ok());
+    assert!(b.add(4900).is_ok());
     b.release(1 << 40);
-    assert!(b.add(0, 5000).is_ok());
+    assert!(b.add(5000).is_ok());
 }
 
 /// A union held every part until its end, and its merge copied all of
@@ -149,23 +149,23 @@ fn union_of_many_parts() {
 #[test]
 fn memory_scope_gives_back() {
     use overpass::exec::fetch::{Limits, MemBudget};
-    let mem = std::sync::Arc::new(MemBudget::new(1000, 5000));
+    let mem = std::sync::Arc::new(MemBudget::new(5000));
     let limits = Limits { deadline: None, cancel: None, mem: Some(mem.clone()) };
-    mem.add(0, 1000).unwrap();
+    mem.add(1000).unwrap();
     for _ in 0..10 {
         let _scope = limits.mem_scope();
-        mem.add(0, 3000).unwrap();
+        mem.add(3000).unwrap();
     }
-    assert!(mem.add(0, 4000).is_ok());
+    assert!(mem.add(4000).is_ok());
     {
         let _scope = limits.mem_scope();
-        assert!(mem.add(0, 1).is_err());
+        assert!(mem.add(1).is_err());
     }
     // a scope never raises the estimate
     let scope = limits.mem_scope();
-    mem.reset(0, 0);
+    mem.reset(0);
     drop(scope);
-    assert!(mem.add(0, 5000).is_ok());
+    assert!(mem.add(5000).is_ok());
 }
 
 /// An edge of a polygon through a pole is interpolated with 7 x 10^6 points

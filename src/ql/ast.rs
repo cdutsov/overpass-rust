@@ -34,7 +34,8 @@ pub enum CsvField {
 pub struct Settings {
     pub out: OutFormat,
     pub timeout: u32,
-    pub maxsize: u64,
+    /// Only an explicit `[maxsize:]` sets the memory limit to this value plus 10%.
+    pub maxsize: Option<u64>,
     pub bbox: Option<BBox>,
     /// `[date:]`, or the second date of `[diff:]`; `NOW` by default.
     pub date: Stamp,
@@ -46,7 +47,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: OutFormat::Xml, timeout: 180, maxsize: 512 * 1024 * 1024, bbox: None, date: NOW, diff_from: None, augmented: false }
+        Settings { out: OutFormat::Xml, timeout: 180, maxsize: None, bbox: None, date: NOW, diff_from: None, augmented: false }
     }
 }
 

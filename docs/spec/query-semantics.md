@@ -459,7 +459,9 @@ Messages (prefixed `runtime error: ` by the output layer):
 - oversize (HTTP, `dispatch/web_query.cc:177`): `Query ran out of memory in "<stmt>" at line <n>. It would need at least <size/2^20> MB of RAM to continue.`
 - oversize (CLI `osm3s_query`, `osm3s_query.cc:324`): `Query run out of memory in "<stmt>" at line <n> using about <size/2^20> MB of RAM.`
 
-`<stmt>` is the statement name (`query`, `recurse`, `union`, `foreach`, `complete`, `item`, `bbox-query`, `around`, `polygon-query`, `id-query`, `print`, …). Exact parity of *when* an oversize/timeout triggers is not achievable; the Rust engine should apply the same accounting at statement boundaries so that clearly-too-large queries fail with an equivalent message. The dispatcher may also refuse to start a query under load (server spec).
+`<stmt>` is the statement name (`query`, `recurse`, `union`, `foreach`, `complete`, `item`, `bbox-query`, `around`, `polygon-query`, `id-query`, `print`, …). The dispatcher may also refuse to start a query under load (server spec).
+
+The Rust server does not count this way. A query fails with `Query run out of memory using about <limit/2^20> MB of RAM.` (the message of C++ when an allocation fails) when an estimate of the memory it holds passes the limit. Without `[maxsize:]` the limit is 2 GiB, the address space C++ gives a query by default (`2·maxsize + 1 GiB`). The dispatcher still reserves 512 MiB. An explicit `[maxsize:]` sets the limit to that value plus 10%. In both cases the server can cap the limit at `--max-maxsize` plus 10%. The estimate is the stored sets with their tags, node lists and members, plus what the running statement decoded or keeps in lists. A set stored under several names counts once.
 
 ---
 
