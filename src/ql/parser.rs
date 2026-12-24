@@ -167,21 +167,6 @@ fn eval_name(e: &Expr) -> String {
     s.to_string()
 }
 
-use crate::exec::eval::num::atof;
-
-/// How C++ reads a quoted value that is not a number (see `cpp_number`).
-#[derive(Clone, Copy)]
-enum Quoted {
-    Atof,
-    Zero,
-}
-
-/// An empty result, for clauses whose values C++ reads as NaN: a box, a
-/// circle or a point at NaN matches nothing there.
-fn matches_nothing() -> Filter {
-    Filter::Ids(Vec::new())
-}
-
 fn parse_number(s: &str) -> Option<f64> {
     let t = s.trim();
     if t.is_empty() {
@@ -314,40 +299,12 @@ impl Parser {
             _ => self.err(format!("{what} expected - '{}' found.", self.found())),
         }
     }
+    /// C++ reads a word in place of a coordinate as 0 and searches there; here it is an error.
     fn number(&mut self, what: &str) -> Result<f64> {
         let line = self.line();
         let neg = self.eat_p("-");
         let t = self.text(what)?;
         let v = parse_number(&t).ok_or_else(|| anyhow!("line {line}: parse error: {what} expected - '{t}' found."))?;
-        Ok(if neg { -v } else { v })
-    }
-    /// A coordinate or radius as C++ reads it: `atof` of the token text, so a
-    /// word that is not a number ("LAT", "None", "abc") reads as 0 and "NaN" as
-    /// NaN. A quoted number reads as that number. For a quoted value that is not
-    /// a number, `quoted` says what C++ does: in an around radius and in is_in
-    /// it reads the leading number ("1e2x" is 100); in bbox and around
-    /// coordinates it keeps the quotes and reads 0.
-    fn cpp_number(&mut self, what: &str, quoted: Quoted) -> Result<f64> {
-        let neg = self.eat_p("-");
-        let v = match self.peek().clone() {
-            Tok::Num(n) => {
-                self.next();
-                parse_number(&n).unwrap_or_else(|| atof(&n))
-            }
-            Tok::Word(w) => {
-                self.next();
-                atof(&w)
-            }
-            Tok::Str(s) => {
-                self.next();
-                match (parse_number(&s), quoted) {
-                    (Some(v), _) => v,
-                    (None, Quoted::Atof) => atof(&s),
-                    (None, Quoted::Zero) => 0.0,
-                }
-            }
-            _ => return self.err(format!("{what} expected - '{}' found.", self.found())),
-        };
         Ok(if neg { -v } else { v })
     }
     /// `.name` set reference
@@ -452,14 +409,13 @@ impl Parser {
                 }
             }
             "bbox" => {
-                let mut vals = vec![self.text("Value")?];
+                let mut nums = vec![self.number("Number")?];
                 while self.eat_p(",") {
-                    vals.push(self.number_text()?);
+                    nums.push(self.number("Number")?);
                 }
-                if vals.len() != 4 {
+                if nums.len() != 4 {
                     return self.static_err(line, "A bounding box needs four comma-separated values.");
                 }
-                let nums: Vec<f64> = vals.iter().map(|v| parse_number(v).unwrap_or(0.0)).collect();
                 let b = BBox { south: nums[0], west: nums[1], north: nums[2], east: nums[3] };
                 if !(-90.0..=90.0).contains(&b.south) || !(-90.0..=90.0).contains(&b.north) {
                     return self.static_err(line, "Latitudes in bounding boxes must be between -90.0 and 90.0.");
@@ -498,15 +454,6 @@ impl Parser {
         self.text("Value")
     }
 
-    /// TEXT possibly preceded by a separate minus token.
-    fn number_text(&mut self) -> Result<String> {
-        if self.eat_p("-") {
-            Ok(format!("-{}", self.text("Value")?))
-        } else {
-            self.text("Value")
-        }
-    }
-
     fn csv_spec(&mut self) -> Result<CsvSpec> {
         let mut spec = CsvSpec { fields: Vec::new(), header: true, separator: "\t".into() };
         self.expect_p("(")?;
@@ -535,7 +482,6 @@ impl Parser {
     }
 
     fn bbox_static(&self, line: usize, elem: &str, b: BBox) -> Result<BBox> {
-        // Compared as C++ does, so NaN passes (and finds nothing).
         for (name, v) in [("s", b.south), ("n", b.north)] {
             if v < -90.0 || v > 90.0 {
                 return self.static_err(line, format!("For the attribute \"{name}\" of the element \"{elem}\" the only allowed values are floats between -90.0 and 90.0."));
@@ -721,13 +667,12 @@ impl Parser {
                     }
                     "is_in" => {
                         let coord = if self.eat_p("(") {
-                            let lat = self.cpp_number("Value", Quoted::Atof)?;
+                            let lat = self.number("Number")?;
                             if !self.eat_p(",") {
                                 return self.static_err(line, "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.");
                             }
-                            let lon = self.cpp_number("Value", Quoted::Atof)?;
+                            let lon = self.number("Number")?;
                             self.expect_p(")")?;
-                            // Compared as C++ does, so NaN passes (and finds nothing).
                             if lat < -90.0 || lat > 90.0 {
                                 return self.static_err(line, "For the attribute \"lat\" of the element \"coord-query\" the only allowed values are floats between -90.0 and 90.0.");
                             }
@@ -896,13 +841,13 @@ impl Parser {
                 Tok::P("(") => {
                     let line = self.line();
                     self.next();
-                    let south = self.cpp_number("Value", Quoted::Zero)?;
+                    let south = self.number("Number")?;
                     self.expect_p(",")?;
-                    let west = self.cpp_number("Value", Quoted::Zero)?;
+                    let west = self.number("Number")?;
                     self.expect_p(",")?;
-                    let north = self.cpp_number("Value", Quoted::Zero)?;
+                    let north = self.number("Number")?;
                     self.expect_p(",")?;
-                    let east = self.cpp_number("Value", Quoted::Zero)?;
+                    let east = self.number("Number")?;
                     self.expect_p(")")?;
                     o.geom_bbox = Some(self.bbox_static(line, "print", BBox { south, west, north, east })?);
                 }
@@ -1038,7 +983,7 @@ impl Parser {
         self.expect_p("(")?;
         let f = match self.peek().clone() {
             Tok::Num(_) | Tok::P("-") => {
-                let first = self.cpp_number("Number", Quoted::Zero)?;
+                let first = self.number("Number")?;
                 self.after_clause_number()?;
                 if self.eat_p(")") {
                     if first <= 0.0 || first.fract() != 0.0 {
@@ -1048,7 +993,7 @@ impl Parser {
                 }
                 let mut vals = vec![first];
                 while self.eat_p(",") {
-                    vals.push(self.cpp_number("Number", Quoted::Zero)?);
+                    vals.push(self.number("Number")?);
                     self.after_clause_number()?;
                 }
                 if !self.is_p(")") {
@@ -1057,12 +1002,7 @@ impl Parser {
                 if vals.len() != 4 {
                     return self.err("bbox requires four arguments");
                 }
-                let b = self.bbox_static(line, "bbox-query", BBox { south: vals[0], west: vals[1], north: vals[2], east: vals[3] })?;
-                if vals.iter().any(|v| v.is_nan()) {
-                    matches_nothing()
-                } else {
-                    Filter::BBox(b)
-                }
+                Filter::BBox(self.bbox_static(line, "bbox-query", BBox { south: vals[0], west: vals[1], north: vals[2], east: vals[3] })?)
             }
             Tok::P(op @ ("<" | "<<" | ">" | ">>")) => {
                 self.next();
@@ -1098,21 +1038,18 @@ impl Parser {
                         if !self.eat_p(":") {
                             return self.err("around requires the radius as first argument");
                         }
-                        // C++ refuses only an empty radius; other text reads as atof.
-                        let empty_radius = matches!(self.peek(), Tok::Str(s) if s.is_empty());
-                        let radius = self.cpp_number("Value", Quoted::Atof)?;
+                        let radius = self.number("Number")?;
                         let mut coords = Vec::new();
                         while self.eat_p(",") {
-                            coords.push(self.cpp_number("Value", Quoted::Zero)?);
+                            coords.push(self.number("Number")?);
                         }
                         if coords.len() % 2 != 0 {
                             return self.err("around requires an odd number of arguments");
                         }
-                        if radius < 0.0 || empty_radius {
+                        if radius < 0.0 {
                             return self.static_err(line, "For the attribute \"radius\" of the element \"around\" the only allowed values are nonnegative floats.");
                         }
                         let points: Vec<(f64, f64)> = coords.chunks(2).map(|c| (c[0], c[1])).collect();
-                        // Compared as C++ does, so NaN passes (and finds nothing).
                         for (lat, lon) in &points {
                             if *lat < -90.0 || *lat > 90.0 {
                                 return self.static_err(line, "For the attribute \"lat\" of the element \"around\" the only allowed values are floats between -90.0 and 90.0.");
@@ -1121,12 +1058,7 @@ impl Parser {
                                 return self.static_err(line, "For the attribute \"lon\" of the element \"around\" the only allowed values are floats between -180.0 and 180.0.");
                             }
                         }
-                        // C++ finds nothing for a NaN or infinite radius or a NaN coordinate.
-                        if radius.is_nan() || radius.is_infinite() || points.iter().any(|(a, b)| a.is_nan() || b.is_nan()) {
-                            matches_nothing()
-                        } else {
-                            Filter::Around { input, radius, points }
-                        }
+                        Filter::Around { input, radius, points }
                     }
                     "poly" => {
                         self.expect_p(":")?;
@@ -1976,35 +1908,31 @@ mod tests {
         }
     }
 
-    // Values C++ reads with atof (word -> 0) instead of refusing the query, as
-    // in the template queries of clients that left a placeholder unfilled.
     #[test]
-    fn coordinates_read_as_cpp_reads_them() {
-        assert_eq!(around_of("node(around:RADIUS, LAT, LON);out;"), (0.0, vec![(0.0, 0.0)]));
-        assert_eq!(around_of("way(around:40,None,None);out;"), (40.0, vec![(0.0, 0.0)]));
-        assert_eq!(around_of("node(around:abc);out;"), (0.0, vec![]));
-        assert_eq!(around_of("node(around:100,47.37,-abc);out;").1, vec![(47.37, 0.0)]);
-        // radius: quotes removed, leading number; coordinates: quoted junk is 0
-        assert_eq!(around_of("node(around:\"1e2x\",47.37,8.54);out;").0, 100.0);
-        assert_eq!(around_of("node(around:100,47.37,\"8.54abc\");out;").1, vec![(47.37, 0.0)]);
-        // a quoted number keeps its value (C++ reads 0 here: it keeps the quotes)
-        assert_eq!(around_of("node(around:100,47.37,\"8.54\");out;").1, vec![(47.37, 8.54)]);
-        // NaN or an infinite radius finds nothing; infinite coordinates are refused
-        for q in ["node(around:100,NaN,NaN);out;", "node(around:NaN);out;", "node(around:inf,47.37,8.54);out;", "node(47.3,NaN,47.31,8.51);out;"] {
-            assert_eq!(filter_of(q), Filter::Ids(vec![]), "{q}");
+    fn only_numbers_are_coordinates() {
+        assert_eq!(around_of("node(around:\"100\",47.37,\" 8.54\");out;"), (100.0, vec![(47.37, 8.54)]));
+        assert_eq!(filter_of("node(47.3,\"8.5\",'47.31',8.51);out;"), Filter::BBox(BBox { south: 47.3, west: 8.5, north: 47.31, east: 8.51 }));
+        assert_eq!(parse("[bbox:\"47.3\",-8.5,47.31,8.51];node;out;").unwrap().settings.bbox, Some(BBox { south: 47.3, west: -8.5, north: 47.31, east: 8.51 }));
+        for (q, found) in [
+            ("node(around:50,\nLAT,LON);out;", "LAT"),
+            ("node(around:50,\n47.37,-LON);out;", "LON"),
+            ("node(around:\nRADIUS,47.37,8.54);out;", "RADIUS"),
+            ("node(around:\nnull);out;", "null"),
+            ("node(around:\ninf,47.37,8.54);out;", "inf"),
+            ("node(around:\n1e400,47.37,8.54);out;", "1e400"),
+            ("node(around:\n\"50m\",47.37,8.54);out;", "50m"),
+            ("node(around:\n\"\",47.37,8.54);out;", ""),
+            ("node(around:50,47.37,\n\"8.54abc\");out;", "8.54abc"),
+            ("node(47.3,\nNaN,47.31,8.51);out;", "NaN"),
+            ("node(47.3,8.5,47.31,\n\"undefined\");out;", "undefined"),
+            ("is_in(\nNone,8.54);out;", "None"),
+            ("is_in(47.37,\n\"nan\");out;", "nan"),
+            ("node(1);out geom(47.3,8.5,\nN,8.51);", "N"),
+            ("[bbox:47.3,\nW,47.31,8.51];node;out;", "W"),
+        ] {
+            assert_eq!(parse(q).unwrap_err().to_string(), format!("line 2: parse error: Number expected - '{found}' found."), "{q}");
         }
-        assert!(parse("node(around:100,Infinity,8);out;").unwrap_err().to_string().contains("\"lat\" of the element \"around\""));
-        assert!(parse("node(around:\"\",47.37,8.54);out;").unwrap_err().to_string().contains("\"radius\" of the element \"around\""));
-        match filter_of("node(47.3,8.5,47.31,abc);out;") {
-            Filter::BBox(b) => assert_eq!((b.south, b.west, b.north, b.east), (47.3, 8.5, 47.31, 0.0)),
-            f => panic!("{f:?}"),
-        }
-        match &parse("is_in(NaN,LON);out;").unwrap().stmts[0].kind {
-            StmtKind::IsIn { coord: Some((la, lo)), .. } => assert!(la.is_nan() && *lo == 0.0),
-            k => panic!("{k:?}"),
-        }
-        // malformed numbers stay errors, as on C++
-        for q in ["node(around:100x,47.37,8.54);out;", "node(around:100,47.37abc,8.54);out;", "node(id:abc);out;", "node(uid:abc);out;"] {
+        for q in ["node(around:50m,47.37,8.54);out;", "node(LAT,LON,47.31,8.51);out;", "node(poly:\"47 8 47 LON 48 9\");out;", "node(id:abc);out;", "node(uid:abc);out;"] {
             assert!(parse(q).is_err(), "{q}");
         }
     }
