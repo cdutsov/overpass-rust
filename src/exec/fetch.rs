@@ -4,6 +4,7 @@
 //! cheap pointer walks over the memory map) and decoded in parallel.
 
 use super::filter::TagFilter;
+use super::idset::{IdSet, IdSetBuilder};
 use rayon::prelude::*;
 use crate::geo::{Cell, CodeRange, Pt, Rect, arc_bulge, level_ranges, level_ranges_many, loose_ranges, merge_ranges, tile_ranges, MAX_LEVEL};
 use crate::model::*;
@@ -274,7 +275,7 @@ impl Limits {
     }
 
     /// Candidate pairs the memory budget has room for.
-    fn pairs_room(&self) -> usize {
+    pub fn pairs_room(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         match &self.mem {
             Some(m) => (m.max_bytes.load(Relaxed).saturating_sub(m.bytes.load(Relaxed)) / PAIR_BYTES) as usize,
@@ -947,11 +948,18 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
-    pub fn in_ranges_tagged<T: Stored>(&self, ranges: &[CodeRange], filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync)) -> Result<Vec<T>> {
+    /// `None` for `ranges`: every element of the kind.
+    pub fn in_ranges_tagged<T: Stored>(&self, ranges: Option<&[CodeRange]>, filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync)) -> Result<Vec<T>> {
         if self.in_attic::<T>()? {
-            return self.in_ranges(ranges, |e: &T| keep(e.tags()));
+            return match ranges {
+                Some(r) => self.in_ranges(r, |e: &T| keep(e.tags())),
+                None => self.all(|e: &T| keep(e.tags())),
+            };
         }
-        let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
+        let (chunks, pick) = match ranges {
+            Some(r) => (self.snap.chunks_in_ranges(T::KIND, r)?, Pick::Cells(r)),
+            None => (self.snap.all_chunks(T::KIND)?, Pick::All),
+        };
         let keys = required_keys(filters);
         // the key regex of a `[~"k"~"v"]` filter, asked once per key of a chunk
         let key_res: Vec<&crate::exec::filter::Ere> = filters.iter().filter_map(|f| match f { TagFilter::KeyRegex { key, .. } => Some(key), _ => None }).collect();
@@ -964,7 +972,7 @@ impl<'s> Fetch<'s> {
         let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
         let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests };
-        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
+        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, pick, test))?;
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
@@ -1082,7 +1090,10 @@ impl<'s> Fetch<'s> {
     /// restricts the cells. Entries with truncated keys or values are always
     /// included; callers verify candidates against the element.
     pub fn tag_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>) -> Result<Vec<(Cell, Id)>> {
-        if let Some(mut out) = self.tag_candidates_par(kind, f, ranges, |_| true, usize::MAX)? {
+        if let Some(mut out) = self.tag_candidates_par(kind, f, ranges, |cell, ids, out| {
+            out.extend(ids.iter().map(|id| (cell, *id)));
+            true
+        }, usize::MAX)? {
             self.limits.check()?;
             out.sort_unstable();
             out.dedup();
@@ -1189,42 +1200,112 @@ impl<'s> Fetch<'s> {
     /// Candidates from the tag index without ranges, kept when their cell
     /// lies in `within` (a filter, not a seek per range and value), or None
     /// once more than `max` are kept. On several threads where the key has
-    /// many values (`tag_candidates_par`).
+    /// many values (`tag_candidates_par`). Pairs that are given up do not
+    /// stay counted against the memory limit.
     pub fn tag_candidates_in(&self, kind: Kind, f: &TagFilter, within: Option<&[CodeRange]>, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
-        if let Some(mut out) = self.tag_candidates_par(kind, f, None, |cell| within.is_none_or(|r| cell_in_ranges(cell, r)), max)? {
-            if out.len() > max {
-                return Ok(None);
+        self.read_candidates(kind, f, within, max, |cell, ids, out| {
+            out.extend(ids.iter().map(|id| (cell, *id)));
+            true
+        })
+    }
+
+    /// `tag_candidates_in` with the pairs that `read` puts into its list;
+    /// None also when `read` returns false.
+    fn read_candidates(&self, kind: Kind, f: &TagFilter, within: Option<&[CodeRange]>, max: usize, read: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) -> bool + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let scope = self.limits.mem_scope();
+        let ended = AtomicBool::new(false);
+        let read = |cell, ids: &[Id], out: &mut Vec<(Cell, Id)>| {
+            let go_on = within.is_some_and(|r| !cell_in_ranges(cell, r)) || read(cell, ids, out);
+            if !go_on {
+                ended.store(true, Relaxed);
             }
-            self.limits.check()?;
-            out.sort_unstable();
-            out.dedup();
-            return Ok(Some(out));
-        }
-        let mut out = Vec::new();
-        let mut n = 0u32;
-        let mut over = false;
-        self.scan_candidates(kind, f, None, || true, |cell, ids| {
-            n = n.wrapping_add(1);
-            if n % 4096 == 0 {
-                self.limits.check()?;
+            go_on
+        };
+        let mut out = match self.tag_candidates_par(kind, f, None, read, max)? {
+            Some(out) => out,
+            None => {
+                let mut out = Vec::new();
+                let mut n = 0u32;
+                self.scan_candidates(kind, f, None, || true, |cell, ids| {
+                    n = n.wrapping_add(1);
+                    if n % 4096 == 0 {
+                        self.limits.check()?;
+                    }
+                    let before = out.len();
+                    let go_on = read(cell, ids, &mut out);
+                    self.limits.account_pairs(out.len() - before)?;
+                    Ok(if go_on && out.len() <= max { Scan::Next } else { Scan::Stop })
+                })?;
+                out
             }
-            if within.is_none_or(|r| cell_in_ranges(cell, r)) {
-                self.limits.account_pairs(ids.len())?;
-                out.extend(ids.iter().map(|id| (cell, *id)));
-                if out.len() > max {
-                    over = true;
-                    return Ok(Scan::Stop);
-                }
-            }
-            Ok(Scan::Next)
-        })?;
-        if over {
+        };
+        drop(scope);
+        self.limits.check()?;
+        if ended.load(Relaxed) || out.len() > max {
             return Ok(None);
         }
-        self.limits.check()?;
+        self.limits.account_pairs(out.len())?;
         out.sort_unstable();
         out.dedup();
         Ok(Some(out))
+    }
+
+    /// The pairs of the elements that the tag index lists for each of the
+    /// filters (at least two, all with long lists), and the filter whose
+    /// list they were read from. Only the elements with all the keys are
+    /// then decoded. The ids are compared in compact sets (`IdSet`), first
+    /// those of the shortest list: all are read up to a limit that grows
+    /// from `start` until one ends. A list with more than `STEPS` entries
+    /// per id of the set is left out: decoding the elements costs less.
+    /// In Germany, 604,295 ways have a building and a name, and the 1.6 x 10^7
+    /// roads leave 76 of them.
+    /// None when there are more than `max` pairs or a set takes more than
+    /// half of their memory (two sets and the pairs are held at a time).
+    pub fn tag_candidates_all<'p>(&self, kind: Kind, filters: &[&'p TagFilter], within: Option<&[CodeRange]>, start: usize, max: usize) -> Result<Option<(Vec<(Cell, Id)>, &'p TagFilter)>> {
+        const STEPS: usize = 100;
+        let max_bytes = (max as u64).saturating_mul(PAIR_BYTES) / 2;
+        let full = std::sync::atomic::AtomicBool::new(false);
+        // The ids of a list that are in `among`: None when the list has more
+        // than `entries` entries, or the set takes more than `max_bytes`.
+        let listed = |f: &TagFilter, entries: usize, among: Option<&IdSet>| -> Result<Option<IdSet>> {
+            let set = IdSetBuilder::new();
+            let left = std::sync::atomic::AtomicUsize::new(entries);
+            let all = self.read_candidates(kind, f, within, max, |_, ids, _| {
+                use std::sync::atomic::Ordering::Relaxed;
+                if set.bytes() > max_bytes {
+                    full.store(true, Relaxed);
+                }
+                if full.load(Relaxed) || left.try_update(Relaxed, Relaxed, |n| n.checked_sub(ids.len())).is_err() {
+                    return false;
+                }
+                ids.iter().filter(|id| among.is_none_or(|s| s.contains(**id))).for_each(|id| set.insert(*id));
+                true
+            })?;
+            Ok(all.map(|_| set.finish()))
+        };
+        let mut entries = start.max(1);
+        let (first, mut set) = 'shortest: loop {
+            for &f in filters {
+                if let Some(set) = listed(f, entries, None)? {
+                    break 'shortest (f, set);
+                }
+                if full.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(None);
+                }
+            }
+            entries = entries.saturating_mul(4);
+        };
+        for &f in filters.iter().filter(|f| !std::ptr::eq(**f, first)) {
+            if let Some(both) = listed(f, set.count().saturating_mul(STEPS), Some(&set))? {
+                set = both;
+            }
+        }
+        let pairs = self.read_candidates(kind, first, within, max, |cell, ids, out| {
+            out.extend(ids.iter().filter(|id| set.contains(**id)).map(|id| (cell, *id)));
+            true
+        })?;
+        Ok(pairs.map(|p| (p, first)))
     }
 
     /// `tag_candidates` on several threads (`Snapshot::scan_tags_par`) for
@@ -1237,7 +1318,7 @@ impl<'s> Fetch<'s> {
     /// the same snapshot; the caller scans on its own thread.
     /// The threads stop once more than `max` pairs are kept, and then
     /// return more than `max`.
-    fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, keep: impl Fn(Cell) -> bool + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, read: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) -> bool + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
         if self.time() != NOW {
             return Ok(None);
         }
@@ -1264,7 +1345,7 @@ impl<'s> Fetch<'s> {
         let accept = |val: &[u8]| re.is_none_or(|re| value_passes(re, pairs.as_ref(), val));
         // The threads stop past the pairs the memory budget has room for;
         // more than that is then an error.
-        let out = self.snap.scan_tags_par(kind, &k, prefixes, ranges, SCAN_THREADS, max.min(limits.pairs_room()), || limits.expired(), accept, keep)?;
+        let out = self.snap.scan_tags_par(kind, &k, prefixes, ranges, SCAN_THREADS, max.min(limits.pairs_room()), || limits.expired(), accept, read)?;
         if let Some(out) = &out {
             limits.account_pairs(out.len())?;
         }
@@ -2212,6 +2293,11 @@ mod tests {
             assert_eq!(f.tag_candidates(Kind::Node, &t, None).unwrap().len(), 5000);
             assert_eq!(f.tag_candidates_in(Kind::Node, &t, None, usize::MAX).unwrap().unwrap().len(), 5000);
             assert_eq!(PAR_SCANS.get() > 0, par);
+            // a list that is given up is not counted
+            let counted = || f.limits.mem.as_ref().unwrap().bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let before = counted();
+            assert_eq!(f.tag_candidates_in(Kind::Node, &t, None, 4000).unwrap(), None);
+            assert_eq!(counted(), before);
             // room for 1000 pairs
             for run in 0..2 {
                 f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 1000 * PAIR_BYTES)));

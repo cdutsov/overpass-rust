@@ -56,6 +56,11 @@ reproduces.
 
 ### Fixed
 
+- Queries with several `[key]` filters and without a value or a region, such
+  as `way[building][name][highway]`, need less memory, and the order of the
+  filters hardly matters. The server now finds the elements with all the keys
+  in the tag index. Before, it loaded the ids of all elements with the first
+  key, here every building, and could run out of memory.
 - `[adiff:]` no longer reports an element as created when it existed at the
   first date and only entered the result later, for example a road that got a
   `surface` tag. It is now always a `modify` action whose `<old>` part has the

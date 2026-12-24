@@ -1101,7 +1101,8 @@ impl<'e> Snapshot<'e> {
     }
 
     /// The (cell, id) pairs of the values of `key` (with one of `prefixes`)
-    /// that pass `accept`, in cells in `ranges` that pass `keep`, read on
+    /// that pass `accept`, in cells in `ranges`, as far as `read` puts them
+    /// into the list it gets (false from it ends the scan), read on
     /// `threads` threads: the pages of a key with many values are mostly
     /// read from disk, one at a time per thread. Each thread has its own
     /// read transaction on this snapshot (fewer threads when `SIBLING_CAP`
@@ -1112,7 +1113,7 @@ impl<'e> Snapshot<'e> {
     /// the same data. `stop` ends the scan early (out of time); so does a
     /// count of pairs over `max`, and then more than `max` are returned.
     #[allow(clippy::too_many_arguments)]
-    pub fn scan_tags_par(&self, kind: Kind, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, threads: usize, max: usize, stop: impl Fn() -> bool + Sync, accept: impl Fn(&[u8]) -> bool + Sync, keep: impl Fn(Cell) -> bool + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
+    pub fn scan_tags_par(&self, kind: Kind, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, threads: usize, max: usize, stop: impl Fn() -> bool + Sync, accept: impl Fn(&[u8]) -> bool + Sync, read: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) -> bool + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         // Extra transactions within the cap (all queries together).
@@ -1226,13 +1227,13 @@ impl<'e> Snapshot<'e> {
                     if tick() {
                         return Ok(Scan::Stop);
                     }
-                    if keep(cell) {
-                        out.extend(ids.iter().map(|id| (cell, *id)));
-                        if kept.fetch_add(ids.len(), SeqCst) + ids.len() > max {
-                            over.store(true, SeqCst);
-                            stopped.set(true);
-                            return Ok(Scan::Stop);
-                        }
+                    let before = out.len();
+                    let go_on = read(cell, ids, &mut out);
+                    let new = out.len() - before;
+                    if !go_on || new > 0 && kept.fetch_add(new, SeqCst) + new > max {
+                        over.store(true, SeqCst);
+                        stopped.set(true);
+                        return Ok(Scan::Stop);
                     }
                     Ok(Scan::Next)
                 });

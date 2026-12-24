@@ -11,6 +11,7 @@ pub mod eval;
 pub mod fetch;
 pub mod filter;
 pub mod geom;
+mod idset;
 pub mod print;
 pub mod query;
 pub mod recurse;

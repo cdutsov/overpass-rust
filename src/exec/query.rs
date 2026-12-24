@@ -792,11 +792,13 @@ impl<'s, W: Write> Engine<'s, W> {
                             self.check()?;
                             self.at_tagged::<T>(plan, pairs, &[t])?
                         }
-                        None => self.in_ranges_tagged::<T>(plan, r)?,
+                        None => self.in_ranges_tagged::<T>(plan, Some(r))?,
                     }
                 } else if let Some((pairs, t)) = self.index_candidates(kind, plan, None)? {
                     self.check()?;
                     self.at_tagged::<T>(plan, pairs, &[t])?
+                } else if plan.tags.iter().any(|t| t.is_positive()) {
+                    self.in_ranges_tagged::<T>(plan, None)?
                 } else {
                     let by_user = !plan.users.is_empty() || !plan.uids.is_empty() || !plan.touched_users.is_empty() || !plan.touched_uids.is_empty();
                     if kind != Kind::Relation && !by_user && !self.negated_tags_exist(kind, plan)? {
@@ -1451,43 +1453,50 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// Candidates from the tag index for a query without `key=value`
     /// filters on the planet, or in a large region (`within`), and the
-    /// filter they come from: on the planet an anchored regex, else the
-    /// first positive filter (in a region the first `[key]` filter or value
-    /// regex). A `[key]` filter lists every element with the key, each then
-    /// decoded from its chunk; a regex reads every index entry of its key
-    /// and decodes the elements with a matching value. So a first `[key]`
-    /// filter with more than `MANY` candidates gives way to a regex of the
-    /// query with at most `MANY` (`["name"~"."]` lists every name).
+    /// filter they come from. A `[key]` filter lists every element with the
+    /// key, a regex reads every index entry of its key, and each candidate is
+    /// then decoded from its chunk. The first list with at most `MANY`
+    /// entries is taken (on the planet that of an anchored regex first), else
+    /// the elements in all lists (`tag_candidates_all`):
+    /// `way[building][name][highway]` decodes the few ways with all three
+    /// keys, not every building.
     /// `node["place"]["name"~"Springfield"]`: 7.7 x 10^6 place
     /// nodes in 1.8 x 10^6 chunks (26 GB, 9 to 33 s), the node names 1.5 s;
     /// in the box of the US: 2.7 x 10^5 place nodes 0.6 s, the names 1.7 s.
+    /// None without such a filter, or when the lists take more than half of
+    /// the memory the query has left: the caller then reads the chunks.
     fn index_candidates<'p>(&self, kind: Kind, plan: &'p Plan, within: Option<&[CodeRange]>) -> Result<Option<(Vec<(Cell, Id)>, &'p TagFilter)>> {
         const MANY: usize = 500_000;
-        #[cfg(test)]
-        let many = tests::MANY.get().unwrap_or(MANY);
+        let room = self.f.limits.pairs_room() / 2;
         #[cfg(not(test))]
-        let many = MANY;
-        let planet = within.is_none();
-        let first = if planet {
-            plan.tags.iter().find(|t| anchored(t)).or_else(|| plan.tags.iter().find(|t| t.is_positive()))
-        } else {
-            plan.tags.iter().find(|t| matches!(t, TagFilter::HasKey(_) | TagFilter::Regex { neg: false, .. }))
-        };
-        let Some(first) = first else { return Ok(None) };
-        let regex = plan.tags.iter().find(|t| matches!(t, TagFilter::Regex { neg: false, .. }) || planet && matches!(t, TagFilter::KeyRegex { .. }));
-        let (pairs, t) = match (first, regex) {
-            (TagFilter::HasKey(_), Some(re)) => match self.f.tag_candidates_in(kind, first, within, many)? {
-                Some(pairs) => (pairs, first),
-                None => match self.f.tag_candidates_in(kind, re, within, many)? {
-                    Some(pairs) => (pairs, re),
-                    None => (self.f.tag_candidates_in(kind, first, within, usize::MAX)?.unwrap_or_default(), first),
-                },
-            },
-            _ => (self.f.tag_candidates_in(kind, first, within, usize::MAX)?.unwrap_or_default(), first),
-        };
+        let (many, room) = (MANY, room);
         #[cfg(test)]
-        tests::INDEX_FILTER.set(Some(format!("{t:?}")));
-        Ok(Some((pairs, t)))
+        let (many, room) = (tests::MANY.get().unwrap_or(MANY), tests::ROOM.get().unwrap_or(room));
+        let planet = within.is_none();
+        let mut lists: Vec<&TagFilter> = plan.tags.iter().filter(|t| matches!(t, TagFilter::HasKey(_) | TagFilter::Regex { neg: false, .. }) || planet && matches!(t, TagFilter::KeyRegex { .. })).collect();
+        // a key regex reads the entries of many keys: last
+        lists.sort_by_key(|t| (!(planet && anchored(t)), matches!(t, TagFilter::KeyRegex { .. })));
+        let mut found = None;
+        for &t in &lists {
+            self.check()?;
+            if let Some(pairs) = self.f.tag_candidates_in(kind, t, within, many)? {
+                found = Some((pairs, t));
+                break;
+            }
+        }
+        if found.is_none() {
+            if lists.iter().any(|t| !matches!(t, TagFilter::KeyRegex { .. })) {
+                lists.retain(|t| !matches!(t, TagFilter::KeyRegex { .. }));
+            }
+            found = match lists[..] {
+                [] => None,
+                [t] => self.f.tag_candidates_in(kind, t, within, room)?.map(|pairs| (pairs, t)),
+                _ => self.f.tag_candidates_all(kind, &lists, within, many.saturating_mul(4), room)?,
+            };
+        }
+        #[cfg(test)]
+        tests::INDEX_FILTER.set(found.as_ref().map(|(pairs, t)| format!("{t:?} {}", pairs.len())));
+        Ok(found)
     }
 
     /// The filter to read the tag index for, when there is a `key=value`
@@ -1620,13 +1629,13 @@ impl<'s, W: Write> Engine<'s, W> {
     /// not occur (`TagFilter::value_literals`, as for index candidates in
     /// `at_tagged`), is not read further. `nwr(area.a)[name][name~"x"]`
     /// builds the few elements with such a name, not every element of the
-    /// region.
-    fn in_ranges_tagged<T: QElem>(&self, plan: &Plan, ranges: &[CodeRange]) -> Result<Vec<T>> {
+    /// region. Without ranges: of all elements.
+    fn in_ranges_tagged<T: QElem>(&self, plan: &Plan, ranges: Option<&[CodeRange]>) -> Result<Vec<T>> {
         #[cfg(test)]
         let plain = tests::RANGES_PLAIN.get();
         #[cfg(not(test))]
         let plain = false;
-        if plan.tags.is_empty() || plain {
+        if let Some(ranges) = ranges && (plan.tags.is_empty() || plain) {
             // The cells of the ranges reach beyond the boxes of the
             // statement: the nodes outside a box are dropped chunk by
             // chunk, before they are collected and sorted (`node(bbox)`
@@ -2341,6 +2350,9 @@ mod tests {
         /// Candidates of a first `[key]` filter over which
         /// `index_candidates` reads a regex, in place of 500,000.
         pub(super) static MANY: Cell<Option<usize>> = const { Cell::new(None) };
+        /// The most candidates `index_candidates` reads, in place of half
+        /// of the query's memory.
+        pub(super) static ROOM: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
     /// A 30 x 30 grid of nodes 0.002 degrees apart in Paris (node 466 at
@@ -4036,9 +4048,11 @@ mod tests {
             ("node[\"name\"][\"place\"~\"town\"];", 100, "Regex", 20),
             ("node[\"name\"][\"place\"~\"town\"];", 400, "HasKey(\"name\")", 20),
             ("node[\"place\"~\"town\"][\"name\"];", 100, "Regex", 20),
-            // 200 names with "lpha": over the limit the key, under it the regex
-            ("node[\"name\"][\"place\"][\"name\"~\"lpha\"];", 100, "HasKey(\"name\")", 20),
-            ("node[\"name\"][\"place\"][\"name\"~\"lpha\"];", 250, "Regex", 20),
+            // 200 names with "lpha"
+            ("node[\"name\"][\"place\"][\"name\"~\"lpha\"];", 100, "HasKey(\"place\")", 20),
+            ("node[\"name\"][\"name\"~\"lpha\"];", 250, "Regex", 200),
+            // the limit grows until one list ends
+            ("node[\"name\"][\"place\"][\"name\"~\"lpha\"];", 2, "HasKey(\"place\")", 20),
             ("node[\"name\"][\"name\"~\"a\",i];", 100, "HasKey(\"name\")", 400),
             ("node[\"name\"][~\"^pla\"~\"village\"];", 100, "KeyRegex", 10),
             ("node[\"name\"][\"place\"!~\".\"];", 100, "HasKey(\"name\")", 370),
@@ -4061,6 +4075,58 @@ mod tests {
             assert_eq!(out, keyed, "{q}");
             assert_eq!(out.lines().count(), n, "{q}");
             assert_eq!(INDEXED.get(), q.contains("(9,9") || q.contains("(-80"), "{q}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Long candidate lists are compared in the index, in any order of the
+    /// filters, and only the elements in all of them are decoded. When the
+    /// lists do not fit into the memory, the chunks are read, on the planet
+    /// and in a region, with the same answers.
+    #[test]
+    fn long_candidate_lists_are_compared() {
+        use super::super::fetch::PAR_SCAN_VALUES;
+        let (db, dir) = tagged_grid("long-candidates");
+        let c = "[out:csv(::type,::id;false)];";
+        for region in ["", "(-80,-170,80,170)"] {
+            // the candidates and the answers
+            for (q, pairs, n) in [
+                ("node[name][place]", 30, 30),
+                ("node[place][name]", 30, 30),
+                ("node[name][!place]", 400, 370),
+                ("node[name~\"lpha\"][place~\"town\"]", 10, 10),
+                ("node[place~\"town\"][name~\"lpha\"]", 10, 10),
+                ("node[place~\"^town$\"][name~\"Beta\"]", 0, 0),
+                ("node[name][note]", 0, 0),
+                // a list that is too long to compare with 10 towns
+                ("node[place~\"^town$\"][note]", 10, 0),
+                ("way[name][highway]", 20, 20),
+                ("node[note]", 20_000, 20_000),
+            ] {
+                // the few ways of a region are read without these lists
+                if q.starts_with("way") && !region.is_empty() {
+                    continue;
+                }
+                let q = format!("{c}{q}{region};out ids;");
+                let mut answers = Vec::new();
+                for par in [None, Some(1)] {
+                    PAR_SCAN_VALUES.set(par);
+                    MANY.set(Some(3));
+                    INDEX_FILTER.set(None);
+                    answers.push(output(&db, &q));
+                    let t = INDEX_FILTER.take().unwrap_or_default();
+                    assert!(t.ends_with(&format!(" {pairs}")), "{q}: {t}");
+                    ROOM.set(Some(5));
+                    answers.push(output(&db, &q));
+                    MANY.set(None);
+                    ROOM.set(None);
+                    PAR_SCAN_VALUES.set(None);
+                    // the set of the names alone is too large
+                    assert!(INDEX_FILTER.take().is_none() || pairs == 0 && !q.contains("[note]"), "{q}");
+                }
+                assert_eq!(answers[0].lines().count(), n, "{q}");
+                assert!(answers.iter().all(|a| *a == answers[0]), "{q}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4792,6 +4858,17 @@ mod tests {
             assert_eq!(output(&db, &retro), "1\n2\n4\n6\n", "{retro}");
             let none = format!("[{csv}][date:\"{then}\"];node[name][place!=town|village]{region};out;");
             assert_eq!(output(&db, &none), "3\n5\n");
+            // the lists compared, also with their old entries
+            MANY.set(Some(0));
+            assert_eq!(output(&db, &none), "3\n5\n");
+            assert_eq!(output(&db, &format!("[{csv}][date:\"{then}\"];node[name][place~\"town\"]{region};out;")), "1\n4\n");
+            // without a candidate list
+            ROOM.set(Some(0));
+            INDEX_FILTER.set(None);
+            assert_eq!(output(&db, &none), "3\n5\n");
+            assert_eq!(INDEX_FILTER.take(), None);
+            MANY.set(None);
+            ROOM.set(None);
         }
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
