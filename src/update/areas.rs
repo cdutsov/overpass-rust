@@ -16,8 +16,8 @@ use rustc_hash::FxHashSet;
 use std::collections::{BTreeSet, HashMap};
 
 /// Version of the code that builds areas, stored with them. Raise it when a
-/// change gives other areas for the same data: the next `replicate` or
-/// `update` then builds all of them again.
+/// change gives other areas for the same data: the next `replicate`,
+/// `update` or `import` then builds all of them again.
 const VERSION: &str = "1";
 pub(crate) const VERSION_KEY: &str = "area_version";
 
@@ -29,7 +29,6 @@ pub struct AreaReport {
     /// border is being edited) and keep the area of the last build, as C++
     /// does. Counted in `created` too.
     pub kept: usize,
-    pub remarks: Vec<String>,
 }
 
 /// The relation selections of `rules/areas.osm3s`.
@@ -73,6 +72,9 @@ fn tiles_rect(used: &[u32]) -> Rect {
 /// long run does not pin old pages that concurrent updates have freed.
 const GROUP: usize = 2000;
 
+/// Memory for sorting in a full build that `replicate` or `update` starts, in bytes.
+const MEMORY: usize = 256 << 20;
+
 /// Compute all areas from the current data and replace the stored ones
 /// (areas whose relation is deleted or no longer qualifies disappear; a
 /// relation that qualifies but does not give an area keeps its stored one). The computation
@@ -80,11 +82,15 @@ const GROUP: usize = 2000;
 /// and are written in one short transaction at the end. The data must not
 /// change meanwhile (`Db::lock_updates`).
 pub fn make_areas(db: &Db) -> Result<AreaReport> {
-    let tmp = crate::bulk::default_tmp(db.path()).with_file_name("areas-tmp");
-    make_areas_with(db, &tmp, 256 << 20)
+    make_areas_with(db, &default_tmp(db), MEMORY)
 }
 
-pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<AreaReport> {
+/// The same for all commands: a build overwrites the files of one that was stopped.
+pub(crate) fn default_tmp(db: &Db) -> std::path::PathBuf {
+    db.path().join("areas-tmp")
+}
+
+fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<AreaReport> {
     let mut report = AreaReport::default();
     std::fs::create_dir_all(tmp)?;
     let mut data = Sorter::new(tmp, "area-data", memory * 4 / 10);
@@ -130,7 +136,7 @@ pub fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<
             // Deleted since the candidates were collected.
             let Some(rel) = by_id.remove(&id) else { continue };
             beat();
-            let built = built_or_logged(id, || build(rel, |ids| f.ways_untagged(ids), |ids| f.node_positions(ids), &mut report.remarks));
+            let built = built_or_logged(id, || build(rel, |ids| f.ways_untagged(ids), |ids| f.node_positions(ids)));
             let (area, blocks) = match built {
                 Some(built) => built,
                 None => match stored_area(&snap, &f, id)? {
@@ -190,6 +196,10 @@ fn current(info: impl Fn(&str) -> Result<Option<String>>) -> Result<bool> {
 
 /// Build all areas if the stored ones are not current.
 pub fn make_areas_if_outdated(db: &Db) -> Result<()> {
+    make_areas_if_outdated_with(db, &default_tmp(db), MEMORY)
+}
+
+pub fn make_areas_if_outdated_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<()> {
     let snap = db.snapshot()?;
     if current(|k| snap.info(k))? {
         return Ok(());
@@ -197,7 +207,7 @@ pub fn make_areas_if_outdated(db: &Db) -> Result<()> {
     drop(snap);
     crate::say!("building all areas; later updates build only those that change");
     let start = std::time::Instant::now();
-    let r = make_areas(db)?;
+    let r = make_areas_with(db, tmp, memory)?;
     crate::say!("built {} of {} candidate areas in {:.2?} ({} kept from the last build)", r.created, r.candidates, start.elapsed(), r.kept);
     Ok(())
 }
@@ -209,6 +219,9 @@ pub fn set_base(txn: &mut WriteTxn, time: &str) -> Result<()> {
     txn.set_info("osm_base", time)?;
     if current {
         txn.set_info("area_base", time)?;
+    } else {
+        // `time` may be that of the old areas
+        txn.delete_info(VERSION_KEY)?;
     }
     Ok(())
 }
@@ -233,7 +246,7 @@ pub fn update(txn: &mut WriteTxn, rels: &BTreeSet<Id>) -> Result<()> {
             beat();
             let id = rel.id;
             gone.remove(&area_id(id));
-            built.extend(built_or_logged(id, || build(rel, |ids| super::by_ids(txn, ids), |ids| super::node_positions(txn, ids), &mut Vec::new())));
+            built.extend(built_or_logged(id, || build(rel, |ids| super::by_ids(txn, ids), |ids| super::node_positions(txn, ids))));
         }
         super::write_areas(txn, &gone, built)?;
     }
@@ -271,7 +284,6 @@ fn build<S: std::hash::BuildHasher>(
     rel: Relation,
     ways: impl FnOnce(&[Id]) -> Result<Vec<Way>>,
     positions: impl FnOnce(&[Id]) -> Result<HashMap<Id, crate::geo::Pt, S>>,
-    remarks: &mut Vec<String>,
 ) -> Result<Option<(Area, Blocks)>> {
     let way_ids: Vec<Id> = rel.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
     let mut ways = ways(&way_ids)?;
@@ -287,11 +299,10 @@ fn build<S: std::hash::BuildHasher>(
             }
         }
     }
-    let id = area_id(rel.id);
-    if let Some(n) = odd.iter().next() {
-        remarks.push(format!("make-area: Node {n} is contained in an odd number of ways."));
+    if !odd.is_empty() {
         return Ok(None);
     }
+    let id = area_id(rel.id);
     let nids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
     let pos = positions(&nids)?;
     ways.sort_by_key(|w| (cpp_index_order(w.idx), w.id));
@@ -403,7 +414,6 @@ mod tests {
         change(&db, r#"<osmChange version="0.6"><modify><way id="12" version="2"><nd ref="3"/><nd ref="4"/><nd ref="5"/></way></modify></osmChange>"#);
         let second = make_areas(&db).unwrap();
         assert_eq!((second.created, second.kept), (1, 1));
-        assert!(second.remarks.iter().any(|r| r.contains("odd number of ways")), "{:?}", second.remarks);
         assert_eq!(stored(&db), full);
         assert_eq!(is_in(&db).trim(), "3600000021");
         // the relation is deleted: its area goes
@@ -433,22 +443,31 @@ mod tests {
         format!(r#"<relation id="{id}" version="{version}"><member type="way" ref="{}" role="outer"/><tag k="type" v="{kind}"/><tag k="name" v="Square"/></relation>"#, id - 10)
     }
 
-    /// Two squares, relations 21 and 22, side by side.
+    /// Two squares, relations 21 and 22, side by side, sorted as in a planet
+    /// file. `extra`: more attributes of each element.
+    fn squares_xml(extra: &str) -> String {
+        let mut xml = String::new();
+        for i in 0..2 {
+            for (k, lat, lon) in [(1, 47.0, 8.0), (2, 47.0, 8.1), (3, 47.1, 8.1), (4, 47.1, 8.0)] {
+                xml += &format!(r#"<node id="{}" version="1"{extra} lat="{lat}" lon="{}"/>"#, i * 4 + k, lon + i as f64);
+            }
+        }
+        for i in 0..2 {
+            let n = i * 4;
+            xml += &format!(r#"<way id="{}" version="1"{extra}><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/></way>"#, 11 + i, n + 1, n + 2, n + 3, n + 4, n + 1);
+        }
+        for i in 0..2 {
+            xml += &square(21 + i, 1, "boundary").replacen(r#"version="1""#, &format!(r#"version="1"{extra}"#), 1);
+        }
+        xml
+    }
+
     fn squares(name: &str) -> (Db, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("areas-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("db")).unwrap();
-        let mut xml = String::from("<create>");
-        for i in 0..2 {
-            let n = i * 4;
-            for (k, lat, lon) in [(1, 47.0, 8.0), (2, 47.0, 8.1), (3, 47.1, 8.1), (4, 47.1, 8.0)] {
-                xml += &format!(r#"<node id="{}" version="1" lat="{lat}" lon="{}"/>"#, n + k, lon + i as f64);
-            }
-            xml += &format!(r#"<way id="{}" version="1"><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/><nd ref="{}"/></way>"#, 11 + i, n + 1, n + 2, n + 3, n + 4, n + 1);
-            xml += &square(21 + i, 1, "boundary");
-        }
-        change_with_areas(&db, &(xml + "</create>"));
+        change_with_areas(&db, &format!("<create>{}</create>", squares_xml("")));
         assert_eq!(areas(&db).len(), 2);
         (db, dir)
     }
@@ -579,12 +598,133 @@ mod tests {
         t.commit().unwrap();
         import(&db, "more.osm", square(22, 3, "route"), "2026-12-03T00:00:00Z").unwrap();
         assert!(!is_current(&db), "areas that were old before the import");
-        // the bulk import does not build areas
+        // the bulk loader leaves the areas to `import_files`
         let empty = Db::open(&dir.join("empty")).unwrap();
         make_areas(&empty).unwrap();
         assert!(is_current(&empty));
         crate::import::import_file(&empty, &dir.join("more.osm"), &mut Default::default()).unwrap();
         assert!(!is_current(&empty));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn import_files(db: &Db, files: &[&std::path::Path], time: Option<&str>, opts: &crate::import::ImportOptions) -> Result<()> {
+        let files: Vec<_> = files.iter().map(|f| f.to_path_buf()).collect();
+        crate::import::import_files(db, &files, time, opts, &mut Default::default())
+    }
+
+    fn base(db: &Db, key: &str) -> Option<String> {
+        db.snapshot().unwrap().info(key).unwrap()
+    }
+
+    /// `import` leaves the areas of a full build, whichever loader reads the
+    /// files, and later updates do not build all of them again.
+    #[test]
+    fn import_builds_the_areas() {
+        let (start, dir) = squares("import-builds");
+        let two = areas(&start);
+        let time = r#" timestamp="2026-11-01T00:00:00Z""#;
+        let [osm, history, untimed] = [("a.osm", time), ("a.osh", time), ("untimed.osm", "")].map(|(name, extra)| {
+            let f = dir.join(name);
+            std::fs::write(&f, format!(r#"<osm version="0.6">{}</osm>"#, squares_xml(extra))).unwrap();
+            f
+        });
+        let diff = dir.join("b.osc");
+        std::fs::write(&diff, format!(r#"<osmChange version="0.6"><modify>{}</modify></osmChange>"#, square(22, 2, "route"))).unwrap();
+        let attic = crate::import::ImportOptions { attic: true, ..Default::default() };
+        let no_meta = crate::import::ImportOptions { meta: false, ..Default::default() };
+        let plain = crate::import::ImportOptions::default();
+        for (what, files, time, opts, left) in [
+            ("bulk", vec![&*osm], None, &plain, 2),
+            ("without meta data", vec![&*osm], None, &no_meta, 2),
+            ("from now on with history", vec![&*osm], None, &attic, 2),
+            ("history file", vec![&*history], Some("2026-12-01T00:00:00Z"), &plain, 2),
+            ("without timestamps", vec![&*untimed], None, &plain, 2),
+            ("changes only", vec![&*diff], None, &plain, 0),
+            ("two files", vec![&*osm, &*diff], Some("2026-12-01T00:00:00Z"), &plain, 1),
+        ] {
+            let path = dir.join("new");
+            let _ = std::fs::remove_dir_all(&path);
+            let db = Db::open(&path).unwrap();
+            // as after a build without data: the areas must not count as current
+            make_areas(&db).unwrap();
+            import_files(&db, &files, time, opts).unwrap();
+            assert!(areas(&db) == two[..left], "{what}: {} areas", areas(&db).len());
+            assert_eq!(base(&db, VERSION_KEY).as_deref(), Some(VERSION), "{what}");
+            assert_eq!(base(&db, "area_base").unwrap_or_default(), base(&db, "osm_base").unwrap_or_default(), "{what}");
+            let mut t = db.write().unwrap();
+            super::super::write_areas(&mut t, &[3_600_000_021].into(), Vec::new()).unwrap();
+            t.commit().unwrap();
+            crate::import::update_files(&db, &[], None, &mut Default::default()).unwrap();
+            assert_eq!(areas(&db).len(), left.saturating_sub(1), "{what}: the update builds all areas again");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `import` into a database with current areas builds those that changed;
+    /// with outdated ones it builds all.
+    #[test]
+    fn import_into_a_database_builds_what_it_needs() {
+        let (db, dir) = squares("import-needs");
+        let all = areas(&db);
+        let f = dir.join("more.osc");
+        let plain = Default::default();
+        let lose_first = |version: &str| {
+            let mut t = db.write().unwrap();
+            super::super::write_areas(&mut t, &[3_600_000_021].into(), Vec::new()).unwrap();
+            t.set_info(VERSION_KEY, version).unwrap();
+            t.commit().unwrap();
+        };
+        let import = |version: u32, kind: &str, day: u32| {
+            std::fs::write(&f, format!(r#"<osmChange version="0.6"><modify>{}</modify></osmChange>"#, square(22, version, kind))).unwrap();
+            import_files(&db, &[&f], Some(&format!("2026-12-{day:02}T00:00:00Z")), &plain).unwrap();
+            assert_eq!(base(&db, "area_base"), base(&db, "osm_base"));
+        };
+        lose_first(VERSION);
+        import(2, "route", 1);
+        assert!(areas(&db).is_empty(), "relation 21 did not change");
+        import(3, "boundary", 2);
+        assert!(areas(&db) == all[1..], "relation 22 changed");
+        lose_first("0");
+        import(4, "boundary", 3);
+        assert!(areas(&db) == all, "outdated areas");
+        // a program that does not build areas moved the time of the data, and
+        // the import moves it back
+        lose_first(VERSION);
+        let mut t = db.write().unwrap();
+        t.set_info("osm_base", "2026-12-04T00:00:00Z").unwrap();
+        t.commit().unwrap();
+        import(5, "boundary", 3);
+        assert!(areas(&db) == all, "outdated areas with the time of the import");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The data of an import stays when its areas cannot be built, and an
+    /// update without files builds them.
+    #[test]
+    fn failed_build_keeps_the_import() {
+        let (start, dir) = squares("import-fails");
+        let two = areas(&start);
+        let osc = dir.join("change.osc");
+        let db = Db::open(&dir.join("new")).unwrap();
+        // only the build of the areas uses the temporary directory here
+        let tmp = dir.join("a-file");
+        std::fs::write(&tmp, "").unwrap();
+        let opts = crate::import::ImportOptions { tmp: Some(tmp.clone()), ..Default::default() };
+        let e = import_files(&db, &[&osc], Some("2026-12-01T00:00:00Z"), &opts).unwrap_err();
+        assert!(format!("{e:#}").contains("the data is imported"), "{e:#}");
+        assert_eq!((areas(&db).len(), base(&db, "osm_base").as_deref()), (0, Some("2026-12-01T00:00:00Z")));
+        db.check_complete(db.path()).unwrap();
+        crate::import::update_files(&db, &[], None, &mut Default::default()).unwrap();
+        assert!(areas(&db) == two);
+        // --tmp is also the place for the temporary files of the areas
+        std::fs::remove_file(&tmp).unwrap();
+        let db = Db::open(&dir.join("other")).unwrap();
+        for name in ["areas-tmp", "import-tmp"] {
+            std::fs::write(db.path().join(name), "").unwrap();
+        }
+        import_files(&db, &[&osc], None, &opts).unwrap();
+        assert!(areas(&db) == two);
+        assert!(!tmp.exists(), "temporary files are left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

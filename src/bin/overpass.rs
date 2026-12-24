@@ -4,7 +4,7 @@ use anyhow::Result;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use clap::{Parser, Subcommand};
-use overpass::import::{ImportOptions, ImportReport, import_file_with, set_base_timestamp};
+use overpass::import::{ImportOptions, ImportReport, import_files};
 use overpass::exec::{RunError, RunOptions};
 use overpass::say;
 use overpass::store::Db;
@@ -29,6 +29,8 @@ enum Cmd {
     /// Load .osm.pbf, .osm or .osc files (.osm/.osc also as .gz or .bz2; `-` for
     /// OSM XML on stdin). Into an empty database, a sorted OSM file (nodes,
     /// ways, relations) is bulk loaded; this scales to the whole planet.
+    /// At the end, the areas are built from multipolygon and boundary
+    /// relations (rules of the C++ areas.osm3s).
     Import {
         files: Vec<PathBuf>,
         /// Data timestamp for output headers (default: replication timestamp
@@ -38,7 +40,7 @@ enum Cmd {
         /// Store meta data (version, timestamp, changeset, user): yes or no.
         #[arg(long, default_value = "yes", value_parser = ["yes", "no"])]
         meta: String,
-        /// Memory for sorting during a bulk import, in MiB.
+        /// Memory for sorting during a bulk import and for its areas, in MiB.
         #[arg(long, default_value_t = 1024, env = "OVERPASS_IMPORT_MEMORY")]
         memory: usize,
         /// Directory for temporary files (default: inside the database directory).
@@ -59,6 +61,8 @@ enum Cmd {
         since: Option<String>,
     },
     /// Apply OsmChange files in one transaction, with the areas they change.
+    /// Builds all areas first if they are missing or from a version that built
+    /// them differently, also without files.
     Update {
         files: Vec<PathBuf>,
         #[arg(long)]
@@ -66,7 +70,7 @@ enum Cmd {
     },
     /// Keep the database current with replication diffs (minutely, hourly or
     /// daily), e.g. https://planet.openstreetmap.org/replication/minute.
-    /// Areas are updated with the data; the first run builds all of them.
+    /// Areas are updated with the data. As `update`, it first builds all areas if needed.
     Replicate {
         /// Replication base URL (default: from the header of the imported .pbf).
         #[arg(long)]
@@ -87,16 +91,6 @@ enum Cmd {
         /// Seconds one download (a state file or a diff) may take.
         #[arg(long, default_value_t = 180)]
         timeout: u64,
-    },
-    /// Build areas from multipolygon/boundary relations (C++ areas.osm3s rules),
-    /// replacing the stored ones. `replicate` and `update` keep them current.
-    MakeAreas {
-        /// Memory for sorting, in MiB.
-        #[arg(long, default_value_t = 256)]
-        memory: usize,
-        /// Print only the summary, not the remarks about broken relations.
-        #[arg(long)]
-        quiet: bool,
     },
     /// Show the database state (timestamps, replication, size).
     Info,
@@ -173,10 +167,7 @@ fn main() -> Result<()> {
             let start = Instant::now();
             let mut report = ImportReport::default();
             let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
-            for f in &files {
-                import_file_with(&db, f, &opts, &mut report)?;
-            }
-            set_base_timestamp(&db, timestamp.as_deref(), &report)?;
+            import_files(&db, &files, timestamp.as_deref(), &opts, &mut report)?;
             say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
             // Chunks rewritten by later batches leave free pages behind.
             let (used, size) = db.usage()?;
@@ -236,18 +227,6 @@ fn main() -> Result<()> {
             if !problems.is_empty() && !repair {
                 std::process::exit(1);
             }
-        }
-        Cmd::MakeAreas { memory, quiet } => {
-            let db = Db::open(&cli.db)?;
-            db.check_complete(&cli.db)?;
-            let _lock = db.lock_updates()?;
-            let start = Instant::now();
-            let tmp = cli.db.join("areas-tmp");
-            let r = overpass::update::areas::make_areas_with(&db, &tmp, memory << 20)?;
-            for m in r.remarks.iter().filter(|_| !quiet) {
-                say!("runtime remark: {m}");
-            }
-            say!("built {} of {} candidate areas in {:.2?} ({} kept from the last build)", r.created, r.candidates, start.elapsed(), r.kept);
         }
         Cmd::Serve { listen, max_concurrent, max_timeout, max_maxsize, max_space, max_query_size, spool_max } => {
             let mut cfg = overpass::server::ServerConfig { max_timeout: Some(max_timeout), max_maxsize: Some(max_maxsize), max_space, max_query_len: max_query_size, spool_max, ..Default::default() };

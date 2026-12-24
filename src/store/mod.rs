@@ -289,7 +289,7 @@ fn map_size() -> usize {
 
 impl Db {
     /// Open a database for writing, creating it if needed (import, update,
-    /// make-areas).
+    /// replicate).
     pub fn open(path: &Path) -> Result<Db> {
         std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
         // SAFETY: the file is changed through LMDB only, which locks against
@@ -606,14 +606,14 @@ impl Db {
         Ok(holder?.is_some())
     }
 
-    /// Lock held by a command that changes the data or builds areas, until
-    /// the file is dropped. A full build of the areas reads the data for
+    /// Lock held by a command that changes the data, until the file is
+    /// dropped. A full build of the areas reads the data for
     /// minutes and would replace areas that an update built meanwhile.
     pub fn lock_updates(&self) -> Result<std::fs::File> {
         let f = std::fs::File::options().create(true).truncate(false).write(true).open(self.path().join("update.lock"))?;
         match f.try_lock() {
             Ok(()) => Ok(f),
-            Err(std::fs::TryLockError::WouldBlock) => bail!("another command changes {} or builds its areas (replicate keeps the areas current by itself)", self.path().display()),
+            Err(std::fs::TryLockError::WouldBlock) => bail!("another command changes {}", self.path().display()),
             Err(std::fs::TryLockError::Error(e)) => Err(e).context("locking update.lock"),
         }
     }

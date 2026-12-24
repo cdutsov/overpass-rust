@@ -778,7 +778,7 @@ impl<'d> Loader<'d> {
         std::fs::create_dir_all(&opts.tmp).with_context(|| format!("creating {}", opts.tmp.display()))?;
         let mut txn = db.write()?;
         txn.set_info(IMPORT_RUNNING, "1")?;
-        // This import does not build areas.
+        // Areas built while the database was empty are not those of this data.
         txn.delete_info(crate::update::areas::VERSION_KEY)?;
         if !opts.meta {
             txn.set_info("meta", "no")?;
