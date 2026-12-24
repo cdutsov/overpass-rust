@@ -60,6 +60,14 @@ reproduces.
   empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
   which were also ignored, are parse errors. In the XML query language
   `<has-kv k="name" v=""/>` still finds every element with a name.
+- Case-insensitive filters (`,i`) follow the case rules of Unicode instead of
+  those of glibc. No letter loses a match, and `i` still finds the Turkish
+  `ı`. A few rare letters find their other case now: `ß` finds `ẞ`, so
+  `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å` and `ω`
+  find the Kelvin, Ångström and ohm signs. A range in brackets matches as
+  written, plus the other case of its letters. `[а-ё]` is no longer an error,
+  `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
+  `[à-ÿ]` no longer matches `ß`, `č` or `œ`.
 - Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11
   and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
   Overpass API. This changes calculations and comparisons with tag values
