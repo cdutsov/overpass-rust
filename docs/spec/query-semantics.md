@@ -445,7 +445,7 @@ So the body sees `V` = everything accumulated so far and must leave the new elem
 Static errors (bad attribute values listed above) prevent execution of the whole script (parser/dispatcher spec). Runtime errors from selection statements: only "Filters too weak" (non-fatal, §4.3) and the resource errors below (fatal: execution stops; output already produced stays, footer still written — output spec §1).
 
 ### 16.2 Settings (`osm_script.cc:33-119`)
-`[timeout:T]` default `180` (seconds), `[maxsize:M]` (= `element-limit`) default `536870912` bytes. Both parsed by `strtoll(…, base 0)` (so `0x…` hex and leading-`0` octal work), optional suffix `ki`/`Mi`/`Gi` (×2^10/2^20/2^30) or `k`/`M`/`G` (×10^3/10^6/10^9), optionally preceded by one space; any other suffix or value ≤ 0 → static error `For the attribute "timeout" of the element "osm-script" the only allowed values are positive integers optionally with suffix "ki", "Mi", or "Gi".` (resp. `"element-limit"`).
+`[timeout:T]` default `180` (seconds), `[maxsize:M]` (= `element-limit`) default `536870912` bytes. Both parsed by `strtoll(…, base 0)` (so `0x…` hex and leading-`0` octal work; overpass-rust reads a leading `0` as decimal), optional suffix `ki`/`Mi`/`Gi` (×2^10/2^20/2^30) or `k`/`M`/`G` (×10^3/10^6/10^9), optionally preceded by one space; any other suffix or value ≤ 0 → static error `For the attribute "timeout" of the element "osm-script" the only allowed values are positive integers optionally with suffix "ki", "Mi", or "Gi".` (resp. `"element-limit"`).
 
 ### 16.3 Checks (`resource_manager.cc:632-697`)
 `health_check` runs at the end of almost every statement (not after `item`) and periodically inside long loops (tag-index scans, element reads, recursion collection). It fails when

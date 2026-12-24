@@ -176,6 +176,7 @@ fn parse_number(s: &str) -> Option<f64> {
 }
 
 /// `strtoll(base 0)` followed by an optional binary or decimal suffix.
+/// Unlike in C++, a leading zero does not mean octal.
 fn parse_size(s: &str) -> Option<u64> {
     let s = s.trim();
     let digits_end = s.find(|c: char| !(c.is_ascii_alphanumeric())).unwrap_or(s.len());
@@ -187,8 +188,6 @@ fn parse_size(s: &str) -> Option<u64> {
     let suffix = format!("{}{}", suffix, rest.trim());
     let v: u64 = if let Some(h) = num.strip_prefix("0x").or_else(|| num.strip_prefix("0X")) {
         u64::from_str_radix(h, 16).ok()?
-    } else if num.len() > 1 && num.starts_with('0') {
-        u64::from_str_radix(&num[1..], 8).ok()?
     } else {
         num.parse().ok()?
     };
@@ -2088,7 +2087,12 @@ mod tests {
     fn quirks() {
         assert!(parse("node;").is_err());
         assert!(parse("[bbox:1,2,3,4];node;").is_ok());
-        assert_eq!(parse("[timeout:010];node(1);").unwrap().settings.timeout, 8);
+        for (v, seconds) in [("010", 10), ("08", 8), (r#""0x10""#, 16), ("01k", 1000)] {
+            assert_eq!(parse(&format!("[timeout:{v}];node(1);")).unwrap().settings.timeout, seconds, "{v}");
+        }
+        assert!(parse("[timeout:00];node(1);").is_err());
+        assert_eq!(parse("[maxsize:010Mi];node(1);").unwrap().settings.maxsize, 10 << 20);
+        assert_eq!(parse(r#"<osm-script timeout="010"/>"#).unwrap().settings.timeout, 10);
         assert_eq!(parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize, 2 << 20);
         // An empty XML script is valid, as in C++ (an empty result).
         assert!(parse("<osm-script/>").unwrap().stmts.is_empty());

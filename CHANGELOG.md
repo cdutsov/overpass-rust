@@ -64,6 +64,9 @@ reproduces.
   and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
   Overpass API. This changes calculations and comparisons with tag values
   such as `ref=010`.
+- `[timeout:]` and `[maxsize:]` read leading zeros as decimal too:
+  `[timeout:010]` is 10 seconds. Before, it was 8, and `[timeout:08]` was an
+  error.
 - A word in place of a coordinate or a radius is a parse error:
   `node(around:50,LAT,LON)` answers "Number expected - 'LAT' found." Since
   0.3.2 a word was read as 0, as on Overpass API, so this query searched at
