@@ -581,7 +581,7 @@ Used by `poly()` and `hull()` (≥3 hull vertices). In C++:
 Ring output order follows the segment index order of the assembly loop.
 
 The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with its own algorithm:
-- Points are rounded to the output grid of 1e-7°. An edge longer than 0.1° gets a point every 0.1°
+- Points are rounded to the output grid of 1e-7°. An edge longer than 0.02° gets a point every 0.02°
   or less of its great circle. A crossing halfway between grid points rounds east or north,
   whichever way the lines run.
 - Edges are cut where they cross, touch or overlap. The inside is what an odd number of lines

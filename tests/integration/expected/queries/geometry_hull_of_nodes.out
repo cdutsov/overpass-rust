@@ -7,10 +7,21 @@ HTTP 200
   <h id="1">
     <linestring>
       <vertex lat="47.1678945" lon="9.5084709"/>
+      <vertex lat="47.1493818" lon="9.5091989"/>
+      <vertex lat="47.1308692" lon="9.5099265"/>
+      <vertex lat="47.1123565" lon="9.5106535"/>
+      <vertex lat="47.0938438" lon="9.5113800"/>
       <vertex lat="47.0753311" lon="9.5121060"/>
+      <vertex lat="47.0922105" lon="9.5188764"/>
       <vertex lat="47.1090896" lon="9.5256510"/>
+      <vertex lat="47.1262922" lon="9.5253068"/>
+      <vertex lat="47.1434947" lon="9.5249623"/>
       <vertex lat="47.1606973" lon="9.5246176"/>
+      <vertex lat="47.1778999" lon="9.5242727"/>
+      <vertex lat="47.1951024" lon="9.5239276"/>
       <vertex lat="47.2123050" lon="9.5235822"/>
+      <vertex lat="47.1975017" lon="9.5185423"/>
+      <vertex lat="47.1826982" lon="9.5135052"/>
       <vertex lat="47.1678945" lon="9.5084709"/>
     </linestring>
   </h>

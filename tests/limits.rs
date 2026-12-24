@@ -168,7 +168,7 @@ fn memory_scope_gives_back() {
     assert!(mem.add(5000).is_ok());
 }
 
-/// An edge of a polygon from a pole to the equator gets 900 points, and a
+/// An edge of a polygon from a pole to the equator gets 4,500 points, and a
 /// ring can have thousands of them. The points count against the memory
 /// limit of the query.
 #[test]
