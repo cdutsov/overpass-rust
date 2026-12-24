@@ -3781,6 +3781,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn stored_sets_count_as_memory() {
+        use crate::exec::MEMORY_LIMIT;
+        let (db, dir) = grid_db("memory", "");
+        let all = "node(48.8,2.3,48.9,2.4)";
+        let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
+        let run = |sets: f64, q: &str| {
+            MEMORY_LIMIT.set(Some((sets * set as f64) as u64));
+            let r = crate::exec::run(&db, &format!("[out:csv(::count;false)];{q}out count;"), Vec::new(), &crate::exec::RunOptions::default());
+            MEMORY_LIMIT.set(None);
+            match r {
+                Ok(p) => String::from_utf8(p.w).unwrap(),
+                Err((_, crate::exec::RunError::Runtime(e))) => e,
+                Err((_, e)) => panic!("{q}: {e}"),
+            }
+        };
+        let (full, over) = ("40900\n".to_string(), format!("runtime error: Query run out of memory using about {} MB of RAM.", (2.9 * set as f64) as u64 >> 20));
+        assert_eq!(run(1.1, &format!("{all};")), full);
+        assert!(run(0.9, &format!("{all};")).contains("Query run out of memory using about"));
+        assert_eq!(run(2.9, &format!("{all}->.a;{all}->.b;{all}->.c;")), over);
+        assert_eq!(run(3.1, &format!("{all}->.a;{all}->.b;{all}->.c;.a;")), full);
+        assert_eq!(run(2.1, &format!("{all}->.a;.a->.b;.a->.c;.a->.d;{all};")), full);
+        assert_eq!(run(2.1, &format!("{};", [all; 9].join(";"))), full);
+        assert_eq!(run(2.1, &format!("{all}->.a;node(id:1,2,3)->.c;foreach.c{{.a->.b;}}.a;")), full);
+        assert_eq!(run(1.5, &format!("(node(1);{all};);")), full);
+        for q in [format!("({all};{all};);"), format!("({});", format!("{all};").repeat(9)), format!("{all}->.a;(.a;node(1);.a;);"), format!("{all}->.a;(.a;node(1);.a;)->.a;.a;")] {
+            assert_eq!(run(3.2, &q), full, "{q}");
+        }
+        for q in [format!("{all};out count;"), format!("{all}->.a;(.a;>;);")] {
+            assert_eq!(crate::exec::run(&db, &format!("[maxsize:1000];{q}"), Vec::new(), &crate::exec::RunOptions::default()).map(|_| ()).map_err(|(_, e)| e.to_string()), Ok(()), "{q}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A member of a union that recurses down, and whose result only the
     /// union reads, does not read the elements the union holds already:
     /// the answers of reading them all. A member whose result is read

@@ -79,16 +79,10 @@ pub fn is_interrupted(e: &anyhow::Error) -> bool {
 }
 
 /// Error raised when the elements decoded by the running statement, added to
-/// the stored sets, exceed the query's memory limits. C++ checks its set
-/// sizes while a statement collects data (`Resource_Manager::health_check`)
-/// and runs under an address-space limit; without this check one statement
-/// could decode the whole database before the size check at its end.
+/// the stored sets, exceed the memory limit of the query. Without this check
+/// one statement could decode the whole database before the check at its end.
 #[derive(Debug)]
-pub struct OutOfMemory {
-    /// The C++ counted size (`maxsize`) was exceeded, not the memory estimate.
-    pub counted: bool,
-    pub counted_size: u64,
-}
+pub struct OutOfMemory;
 
 impl std::fmt::Display for OutOfMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -97,43 +91,38 @@ impl std::fmt::Display for OutOfMemory {
 }
 impl std::error::Error for OutOfMemory {}
 
-/// Memory accounting of one query, shared by the decoding threads. The
-/// engine sets the base (the stored sets) after every statement; decoding
-/// adds what it produces.
+/// Memory accounting of one query, shared by the decoding threads: an
+/// estimate of the heap bytes.
 #[derive(Default)]
 pub struct MemBudget {
-    pub counted: std::sync::atomic::AtomicU64,
+    /// The stored sets.
+    pub sets: std::sync::atomic::AtomicU64,
+    /// What the running statement decoded, and what is kept beside the sets.
     pub bytes: std::sync::atomic::AtomicU64,
-    pub max_counted: std::sync::atomic::AtomicU64,
-    pub max_bytes: std::sync::atomic::AtomicU64,
+    max: u64,
 }
 
 impl MemBudget {
-    pub fn new(max_counted: u64, max_bytes: u64) -> MemBudget {
-        let b = MemBudget::default();
-        b.max_counted.store(max_counted, std::sync::atomic::Ordering::Relaxed);
-        b.max_bytes.store(max_bytes, std::sync::atomic::Ordering::Relaxed);
-        b
+    pub fn new(max: u64) -> MemBudget {
+        MemBudget { max, ..Default::default() }
     }
 
-    /// Reset the base to the size of the stored sets.
-    pub fn reset(&self, counted: u64, bytes: u64) {
-        self.counted.store(counted, std::sync::atomic::Ordering::Relaxed);
+    /// Start a statement with these bytes beside the stored sets.
+    pub fn reset(&self, bytes: u64) {
         self.bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Account for newly decoded elements; fails when the memory estimate
-    /// passes its limit. The counted size (`maxsize`) is only tracked here:
-    /// decoded candidates may still fail later filters, and C++ counts the
-    /// filtered set, so the engine checks `maxsize` when the statement ends.
-    pub fn add(&self, counted: u64, bytes: u64) -> Result<()> {
+    /// Bytes until the limit.
+    pub fn room(&self) -> u64 {
         use std::sync::atomic::Ordering::Relaxed;
-        let c = self.counted.fetch_add(counted, Relaxed) + counted;
-        let b = self.bytes.fetch_add(bytes, Relaxed) + bytes;
-        if b > self.max_bytes.load(Relaxed) {
-            return Err(OutOfMemory { counted: false, counted_size: c }.into());
-        }
-        Ok(())
+        self.max.saturating_sub(self.sets.load(Relaxed)).saturating_sub(self.bytes.load(Relaxed))
+    }
+
+    /// Account for newly decoded elements; fails past the limit.
+    pub fn add(&self, bytes: u64) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = self.bytes.fetch_add(bytes, Relaxed) + bytes;
+        if now + self.sets.load(Relaxed) > self.max { Err(OutOfMemory.into()) } else { Ok(()) }
     }
 
     /// Take bytes off the memory estimate that `add` counted for data
@@ -147,10 +136,9 @@ impl MemBudget {
     }
 }
 
-/// Size of a decoded element for the memory limits: the C++ counted size
-/// (without the per-index-bucket share) and an estimate of the heap bytes.
+/// The bytes of a decoded element, for the memory limit.
 pub trait MemSize {
-    fn mem_size(&self) -> (u64, u64);
+    fn mem_size(&self) -> u64;
 }
 
 pub fn tags_bytes(t: &Tags) -> u64 {
@@ -158,14 +146,14 @@ pub fn tags_bytes(t: &Tags) -> u64 {
 }
 
 impl<T: MemSize> MemSize for (T, Meta) {
-    fn mem_size(&self) -> (u64, u64) {
+    fn mem_size(&self) -> u64 {
         self.0.mem_size()
     }
 }
 
 impl MemSize for Node {
-    fn mem_size(&self) -> (u64, u64) {
-        (8, std::mem::size_of::<Node>() as u64 + tags_bytes(&self.tags))
+    fn mem_size(&self) -> u64 {
+        std::mem::size_of::<Node>() as u64 + tags_bytes(&self.tags)
     }
 }
 
@@ -177,26 +165,26 @@ struct NodePos {
 }
 
 impl MemSize for NodePos {
-    fn mem_size(&self) -> (u64, u64) {
-        (8, std::mem::size_of::<Node>() as u64)
+    fn mem_size(&self) -> u64 {
+        std::mem::size_of::<Node>() as u64
     }
 }
 
 impl MemSize for Way {
-    fn mem_size(&self) -> (u64, u64) {
-        (128, std::mem::size_of::<Way>() as u64 + 8 * self.nodes.len() as u64 + tags_bytes(&self.tags))
+    fn mem_size(&self) -> u64 {
+        std::mem::size_of::<Way>() as u64 + 8 * self.nodes.len() as u64 + tags_bytes(&self.tags)
     }
 }
 
 impl MemSize for Area {
-    fn mem_size(&self) -> (u64, u64) {
-        (128, std::mem::size_of::<Area>() as u64 + 4 * self.used.len() as u64 + tags_bytes(&self.tags))
+    fn mem_size(&self) -> u64 {
+        std::mem::size_of::<Area>() as u64 + 4 * self.used.len() as u64 + tags_bytes(&self.tags)
     }
 }
 
 impl MemSize for Relation {
-    fn mem_size(&self) -> (u64, u64) {
-        (192, std::mem::size_of::<Relation>() as u64 + self.members.iter().map(|m| std::mem::size_of::<Member>() as u64 + m.role.len() as u64).sum::<u64>() + tags_bytes(&self.tags))
+    fn mem_size(&self) -> u64 {
+        std::mem::size_of::<Relation>() as u64 + self.members.iter().map(|m| std::mem::size_of::<Member>() as u64 + m.role.len() as u64).sum::<u64>() + tags_bytes(&self.tags)
     }
 }
 
@@ -221,13 +209,7 @@ impl Limits {
     /// Account for decoded elements against the memory budget.
     pub fn account<T: MemSize>(&self, elems: &[T]) -> Result<()> {
         let Some(m) = &self.mem else { return Ok(()) };
-        let (mut c, mut b) = (0u64, 0u64);
-        for e in elems {
-            let (ec, eb) = e.mem_size();
-            c += ec;
-            b += eb;
-        }
-        m.add(c, b)
+        m.add(elems.iter().map(MemSize::mem_size).sum())
     }
 }
 
@@ -268,18 +250,14 @@ impl Limits {
     /// key alone can list most elements of the planet.
     fn account_pairs(&self, n: usize) -> Result<()> {
         match &self.mem {
-            Some(m) => m.add(0, n as u64 * PAIR_BYTES),
+            Some(m) => m.add(n as u64 * PAIR_BYTES),
             None => Ok(()),
         }
     }
 
     /// Candidate pairs the memory budget has room for.
     fn pairs_room(&self) -> usize {
-        use std::sync::atomic::Ordering::Relaxed;
-        match &self.mem {
-            Some(m) => (m.max_bytes.load(Relaxed).saturating_sub(m.bytes.load(Relaxed)) / PAIR_BYTES) as usize,
-            None => usize::MAX,
-        }
+        self.mem.as_ref().map_or(usize::MAX, |m| (m.room() / PAIR_BYTES) as usize)
     }
 }
 
@@ -305,7 +283,7 @@ pub fn thread_expired() -> bool {
 /// algorithm stops, and the evaluator reports the limit afterwards.
 pub fn thread_hold(bytes: u64) -> bool {
     THREAD_LIMITS.with(|t| match &t.borrow().mem {
-        Some(m) => m.add(0, bytes).is_ok(),
+        Some(m) => m.add(bytes).is_ok(),
         None => true,
     })
 }
@@ -1544,7 +1522,7 @@ impl<'s> Fetch<'s> {
             self.limits.check()?;
             if let Some(mem) = &self.limits.mem {
                 // A growing Vec may reserve up to twice its length.
-                mem.add(0, n as u64 * 2 * std::mem::size_of::<Id>() as u64)?;
+                mem.add(n as u64 * 2 * std::mem::size_of::<Id>() as u64)?;
             }
             Ok(())
         })
@@ -1672,7 +1650,7 @@ mod tests {
             let mut f = Fetch::new(&snap);
             assert_eq!(f.changed_ids(Kind::Node, 4096, 8194).unwrap(), vec![1, 2, 3, 4]);
 
-            f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 16)));
+            f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(16)));
             let err = f.changed_ids(Kind::Node, 4096, 8194).unwrap_err();
             assert!(err.is::<OutOfMemory>(), "{err:#}");
 
@@ -2141,7 +2119,7 @@ mod tests {
         let snap = db.snapshot().unwrap();
         let chunks = snap.all_chunks(Kind::Node).unwrap().len();
         assert!(chunks >= 100, "{chunks} chunks");
-        let per = Fetch::new(&snap).all::<Node>(|_| true).unwrap()[0].mem_size().1;
+        let per = Fetch::new(&snap).all::<Node>(|_| true).unwrap()[0].mem_size();
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
             for beside in [false, true] {
@@ -2175,7 +2153,7 @@ mod tests {
                 assert_eq!(seen.swap(0, Relaxed), 0, "decoded after the cancel (beside: {beside})");
                 f.limits.cancel = None;
                 // room for about 100 nodes
-                f.limits.mem = Some(Arc::new(MemBudget::new(u64::MAX, 100 * per)));
+                f.limits.mem = Some(Arc::new(MemBudget::new(100 * per)));
                 let e = f.all::<Node>(count).unwrap_err();
                 assert!(e.downcast_ref::<OutOfMemory>().is_some(), "{e}");
                 let n = seen.swap(0, Relaxed);
@@ -2208,13 +2186,13 @@ mod tests {
             // more than one value: the scan on several threads
             PAR_SCAN_VALUES.set(par.then_some(1));
             PAR_SCANS.set(0);
-            f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 1 << 30)));
+            f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(1 << 30)));
             assert_eq!(f.tag_candidates(Kind::Node, &t, None).unwrap().len(), 5000);
             assert_eq!(f.tag_candidates_in(Kind::Node, &t, None, usize::MAX).unwrap().unwrap().len(), 5000);
             assert_eq!(PAR_SCANS.get() > 0, par);
             // room for 1000 pairs
             for run in 0..2 {
-                f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(u64::MAX, 1000 * PAIR_BYTES)));
+                f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(1000 * PAIR_BYTES)));
                 let r = if run == 0 { f.tag_candidates(Kind::Node, &t, None).map(|p| p.len()) } else { f.tag_candidates_in(Kind::Node, &t, None, usize::MAX).map(|p| p.map_or(0, |p| p.len())) };
                 match r {
                     Err(e) => assert!(e.downcast_ref::<OutOfMemory>().is_some(), "{e}"),
