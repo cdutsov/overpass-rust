@@ -582,7 +582,8 @@ Ring output order follows the segment index order of the assembly loop.
 
 The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with its own algorithm:
 - Points are rounded to the output grid of 1e-7°. An edge longer than 0.1° gets a point every 0.1°
-  or less of its great circle.
+  or less of its great circle. A crossing halfway between grid points rounds east or north,
+  whichever way the lines run.
 - Edges are cut where they cross, touch or overlap. The inside is what an odd number of lines
   surrounds, as in C++. An edge that is there twice disappears.
 - Rings do not pass a point twice. Outer rings run counterclockwise and come first, holes run
@@ -591,7 +592,8 @@ The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with
   A ring across the 180th meridian then stays one ring, as in C++. When the rings together cover
   every longitude, the server cuts their edges at the 180th meridian and joins the ends on each side
   in latitude order. A line with an odd number of turns around a pole closes at the pole that gives
-  the smaller area in the plane of longitude and latitude. Retraced edges cancel in this calculation.
+  the smaller area in the plane of longitude and latitude. Each part surrounded an even number of
+  times cancels before the areas are compared. A tie closes at the north pole.
   In C++ a ring around the south pole has everything north of it inside.
 - When nothing is left, because the lines do not surround an area, `poly()` is Null and `hull()` a
   linestring from the westernmost to the easternmost point. In C++ the polygon is empty (centre

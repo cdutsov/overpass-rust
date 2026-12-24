@@ -103,6 +103,57 @@ fn gap(lines: &[Vec<P>]) -> Option<i64> {
     (widest.0 > 0).then_some(widest.1)
 }
 
+/// Part of the way from a to b on the output grid, with ties towards
+/// the larger coordinate. Rounding the distance from a would put a crossing
+/// halfway between two grid points in different places on the way back.
+fn interpolate(a: i64, b: i64, part: i128, whole: i128) -> i64 {
+    a + (i128::from(b - a) * part + whole / 2).div_euclid(whole) as i64
+}
+
+fn join_ends(edges: &mut Vec<Edge>, ends: &mut [P]) {
+    ends.sort_unstable();
+    let (pairs, rest) = ends.as_chunks::<2>();
+    debug_assert!(rest.is_empty());
+    edges.extend(pairs.iter().map(|&[a, b]| (a, b)));
+}
+
+/// A ring that winds an odd number of times can close at either pole.
+/// Choose the smaller of the two regions in the longitude-latitude plane.
+/// For a ring that crosses the equator, measure the region closed at the
+/// north pole after cancelling even edges, just as for the final polygon.
+fn closing_pole(edges: &[Edge], ends: &[P]) -> Option<i64> {
+    let north = 90 * DEGREE;
+    if edges.iter().all(|(a, b)| a.1 >= 0 && b.1 >= 0) {
+        return Some(north);
+    }
+    if edges.iter().all(|(a, b)| a.1 < 0 && b.1 < 0) {
+        return Some(-north);
+    }
+    if !thread_hold((edges.len() + ends.len()) as u64 * POINT_BYTES) {
+        return None;
+    }
+    let mut cap = edges.to_vec();
+    let mut loose = ends.to_vec();
+    let top = ((-TURN / 2, north), (TURN / 2, north));
+    cap.push(top);
+    loose.extend([top.0, top.1]);
+    join_ends(&mut cap, &mut loose);
+    let border = directed(cut(cap));
+    if thread_expired() || !thread_hold(0) {
+        return None;
+    }
+    // The inside lies on the left of each directed edge. The sum of the
+    // cross products gives twice the area, with holes subtracted.
+    let mut twice_area = 0i128;
+    for (a, neighbours) in border {
+        for b in neighbours {
+            twice_area += side((0, 0), a, b);
+        }
+    }
+    let half_world = i128::from(TURN) * i128::from(north);
+    Some(if twice_area <= 2 * half_world { north } else { -north })
+}
+
 /// Cut each edge at the date line once, however often the line winds
 /// around the globe. At each side join the loose ends in latitude order.
 fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
@@ -110,11 +161,8 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
     let mut ends = Vec::new();
     let east = TURN / 2;
     for line in lines {
-        let mut area = 0i128;
+        let (first_edge, first_end) = (edges.len(), ends.len());
         for w in line.windows(2) {
-            // Twice the area between the edge and the equator in the plane.
-            // Opposite traversals of an edge cancel, including at the date line.
-            area += (w[1].0 - w[0].0) as i128 * (w[0].1 + w[1].1) as i128;
             let (mut a, mut b) = (w[0].min(w[1]), w[0].max(w[1]));
             let by = (a.0 + east).div_euclid(TURN) * TURN;
             a.0 -= by;
@@ -127,7 +175,7 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
                 if !thread_hold(2 * POINT_BYTES) {
                     return Vec::new();
                 }
-                let y = a.1 + ((b.1 - a.1) as f64 * (east - a.0) as f64 / (b.0 - a.0) as f64).round() as i64;
+                let y = interpolate(a.1, b.1, (east - a.0).into(), (b.0 - a.0).into());
                 edges.extend([(a, (east, y)), ((-east, y), (b.0 - TURN, b.1))]);
                 ends.extend([(east, y), (-east, y)]);
             } else {
@@ -142,9 +190,7 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
         }
         let turns = (line[line.len() - 1].0 - line[0].0) / TURN;
         if turns % 2 != 0 {
-            // Close on the side with the smaller area. Reversing the ring
-            // changes the signs of both the area and the turn count.
-            let pole = if area * i128::from(turns.signum()) < 0 { -90 * DEGREE } else { 90 * DEGREE };
+            let Some(pole) = closing_pole(&edges[first_edge..], &ends[first_end..]) else { return Vec::new() };
             edges.push(((-east, pole), (east, pole)));
             ends.extend([(-east, pole), (east, pole)]);
         }
@@ -152,10 +198,7 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
             return Vec::new();
         }
     }
-    ends.sort_unstable();
-    let (pairs, rest) = ends.as_chunks::<2>();
-    debug_assert!(rest.is_empty());
-    edges.extend(pairs.iter().map(|&[a, b]| (a, b)));
+    join_ends(&mut edges, &mut ends);
     edges
 }
 
@@ -165,8 +208,8 @@ fn meet((a, b): Edge, (c, d): Edge) -> Vec<P> {
     let (sa, sb, sc, sd) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
     let mut out: Vec<P> = [(sa, a, (c, d)), (sb, b, (c, d)), (sc, c, (a, b)), (sd, d, (a, b))].into_iter().filter(|&(s, p, e)| s == 0 && within(p, e)).map(|x| x.1).collect();
     if out.is_empty() && (sa > 0) != (sb > 0) && (sc > 0) != (sd > 0) {
-        let t = sa as f64 / (sa - sb) as f64;
-        out.push((a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64));
+        let (part, whole) = (sa.abs(), (sa - sb).abs());
+        out.push((interpolate(a.0, b.0, part, whole), interpolate(a.1, b.1, part, whole)));
     }
     out
 }
@@ -397,6 +440,36 @@ mod tests {
     }
 
     #[test]
+    fn a_crossing_halfway_between_grid_points_is_the_same_in_both_directions() {
+        let n = 0.0100001;
+        let line = [(0.0, 0.0), (n, n), (n, 0.0), (0.0, n)];
+        let mut back = line;
+        back.reverse();
+        let got = poly(&[&line]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got, poly(&[&back]));
+        assert!(poly(&[&line, &back]).is_empty());
+        assert!(poly(&[&line, &line]).is_empty());
+    }
+
+    #[test]
+    fn a_double_loop_around_the_other_pole_cancels() {
+        for lat in [80.0, -80.0] {
+            let cap = [0.0, 120.0, -120.0, 0.0].map(|lon| (lat, lon));
+            let other = [0.0, 120.0, -120.0, 0.0].map(|lon| (-0.75 * lat, lon));
+            let want = poly(&[&cap]);
+            assert!(want.len() == 1 && want[0].contains(&(lat.signum() * 90.0, 180.0)));
+            let mut line = cap.to_vec();
+            line.extend(other);
+            line.extend(other);
+            line.push(cap[0]);
+            assert!(poly(&[&line]) == want);
+            line.reverse();
+            assert!(poly(&[&line]) == want);
+        }
+    }
+
+    #[test]
     fn random_rings_keep_their_inside() {
         let mut x = 0x2545_f491_4f6c_dd1du64;
         let mut next = |n: u64| {
@@ -531,6 +604,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(poly(&[&[(0.0, 0.0), (0.0, 120.0), (0.0, -120.0)]]).len(), 1);
+        let equator = [(0.0, 0.0), (0.0, 120.0), (0.0, -120.0)];
+        let half = poly(&[&equator]);
+        assert!(half.len() == 1 && half[0].contains(&(90.0, 180.0)));
+        let mut line = equator.to_vec();
+        line.extend([equator[0], (-1.0, 0.0), equator[0]]);
+        assert!(poly(&[&line]) == half);
     }
 }
