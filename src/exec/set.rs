@@ -1,5 +1,6 @@
 //! Element sets: the values of Overpass QL set variables.
 
+use super::fetch::MemSize;
 use crate::geo::Cell;
 use crate::model::*;
 use crate::output::DGeom;
@@ -444,50 +445,12 @@ impl Set {
         }
     }
 
-    /// Size as counted by the C++ resource manager: per type and index
-    /// bucket 64 bytes plus 8 (node), 128 (way, area) or 192 (relation)
-    /// per element; derived elements are not counted.
-    pub fn counted_size(&self) -> u64 {
-        fn buckets<T>(v: &[T], key: impl Fn(&T) -> Cell) -> u64 {
-            let mut cells: Vec<Cell> = v.iter().map(key).collect();
-            cells.sort_unstable();
-            cells.dedup();
-            cells.len() as u64
-        }
-        buckets(&self.nodes, |n| n.cell()) * 64
-            + 8 * self.nodes.len() as u64
-            + buckets(&self.ways, |w| w.cell()) * 64
-            + 128 * self.ways.len() as u64
-            + buckets(&self.rels, |r| r.cell()) * 64
-            + 192 * self.rels.len() as u64
-            + buckets(&self.areas, |a| a.cell()) * 64
-            + 128 * self.areas.len() as u64
-    }
-
-    /// Rough memory footprint.
+    /// Memory of the elements, for the memory limit.
     pub fn approx_bytes(&self) -> u64 {
-        self.approx_bytes_elements() + self.derived.iter().map(|e| 64 + e.tags.iter().map(|(k, v)| (k.len() + v.len() + 48) as u64).sum::<u64>()).sum::<u64>()
-    }
-
-    /// `approx_bytes` without the derived elements.
-    pub fn approx_bytes_elements(&self) -> u64 {
-        fn tags_size(t: &Tags) -> u64 {
-            t.iter().map(|(k, v)| (k.len() + v.len() + 48) as u64).sum()
+        fn sum<T: MemSize>(v: &[T]) -> u64 {
+            v.iter().map(MemSize::mem_size).sum()
         }
-        let mut n = 0u64;
-        for e in &self.nodes {
-            n += 48 + tags_size(&e.tags);
-        }
-        for e in &self.ways {
-            n += 64 + 8 * e.nodes.len() as u64 + tags_size(&e.tags);
-        }
-        for e in &self.rels {
-            n += 64 + e.members.iter().map(|m| 40 + m.role.len() as u64).sum::<u64>() + tags_size(&e.tags);
-        }
-        for e in &self.areas {
-            n += 64 + 4 * e.used.len() as u64 + tags_size(&e.tags);
-        }
-        n
+        sum(&self.nodes) + sum(&self.ways) + sum(&self.rels) + sum(&self.areas) + self.derived.iter().map(Derived::approx_bytes).sum::<u64>()
     }
 }
 

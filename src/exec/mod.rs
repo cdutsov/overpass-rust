@@ -28,21 +28,28 @@ use std::io::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// A stored set with its size as counted for the maxsize limit.
+/// A stored set. Names, frames and unions can share it.
 #[derive(Clone)]
 struct Slot {
     set: Rc<Set>,
-    /// Size as the C++ resource manager counts it (`maxsize`).
-    size: u64,
-    /// `size` plus derived elements, which C++ only meets through its
-    /// address-space limit.
-    bytes: u64,
+    held: Rc<Held>,
     /// The result of `compare`: the name does not hold a set then.
     diff: Option<Rc<diff::DiffSet>>,
 }
 
-fn derived_bytes(s: &Set) -> u64 {
-    s.derived.iter().map(set::Derived::approx_bytes).sum()
+/// The bytes of a stored set, counted against the memory limit until the
+/// last slot of the set goes.
+struct Held {
+    bytes: u64,
+    mem: Option<std::sync::Arc<fetch::MemBudget>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(m) = &self.mem {
+            m.sets.fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 /// Error that aborts query execution.
@@ -100,9 +107,6 @@ pub struct Engine<'s, W: Write> {
     pub derived_counter: u64,
     pub area_level: bool,
     cur_stmt: (&'static str, usize),
-    /// Size (as `Slot::bytes`) of the sets that running `union` statements
-    /// hold outside the frames: their parts and what they merged so far.
-    held_bytes: u64,
     pub cli: bool,
     pub messages: Vec<String>,
     /// What `out` and `compare` do in the current pass of a diff.
@@ -155,6 +159,7 @@ pub fn stmt_name(k: &StmtKind) -> &'static str {
 thread_local! {
     /// Members of unions read the elements the union holds again.
     static KNOWN_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MEMORY_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Ids that members of unions did not read (`recurse::split_known`).
     static KNOWN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -577,11 +582,8 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     }
     let started = Instant::now();
     let mut fetch = Fetch::new(snap);
-    let mut settings = script.settings.clone();
-    if let Some(m) = opts.max_maxsize {
-        settings.maxsize = settings.maxsize.min(m);
-    }
-    let mem = std::sync::Arc::new(fetch::MemBudget::new(settings.maxsize, memory_limit(settings.maxsize)));
+    let settings = script.settings;
+    let mem = std::sync::Arc::new(fetch::MemBudget::new(memory_limit(settings.maxsize, opts.max_maxsize)));
     fetch.limits = fetch::Limits { deadline: Some(started + Duration::from_secs(timeout as u64)), cancel: opts.cancel.clone(), mem: Some(mem) };
     fetch::set_thread_limits(fetch.limits.clone());
     p.set_limits(&fetch.limits);
@@ -596,7 +598,6 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
         derived_counter: 0,
         area_level,
         cur_stmt: ("", 0),
-        held_bytes: 0,
         cli: opts.cli,
         messages: Vec::new(),
         action: diff::Action::Positive,
@@ -615,7 +616,7 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
         let msg = match e.downcast_ref::<Abort>() {
             Some(a) => a.0.clone(),
             None if fetch::is_interrupted(&e) => eng.interrupted_message(),
-            None if e.downcast_ref::<fetch::OutOfMemory>().is_some() => eng.out_of_memory_message(e.downcast_ref::<fetch::OutOfMemory>().unwrap()),
+            None if e.is::<fetch::OutOfMemory>() => eng.out_of_memory_message(),
             None => format!("Query failed with the exception: {e}"),
         };
         let text = format!("runtime error: {msg}");
@@ -640,9 +641,16 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     }
 }
 
-/// C++ runs queries under an address-space limit of 2 * maxsize + 1 GiB.
-fn memory_limit(maxsize: u64) -> u64 {
-    maxsize.saturating_mul(2).saturating_add(1 << 30)
+/// Keep the old 2 GiB limit for queries without `[maxsize:]`. An explicit
+/// value and the server cap get 10% extra, as the count is an estimate.
+fn memory_limit(maxsize: Option<u64>, cap: Option<u64>) -> u64 {
+    #[cfg(test)]
+    if let Some(n) = MEMORY_LIMIT.get() {
+        return n;
+    }
+    let with_margin = |n: u64| n.saturating_add(n / 10);
+    let limit = maxsize.map_or(2 << 30, with_margin);
+    cap.map_or(limit, |m| limit.min(with_margin(m)))
 }
 
 impl<'s, W: Write> Engine<'s, W> {
@@ -687,7 +695,8 @@ impl<'s, W: Write> Engine<'s, W> {
     /// Store the result of `compare`.
     fn set_diff(&mut self, name: &str, d: diff::DiffSet) {
         self.set_keys.remove(name);
-        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: Rc::default(), size: 0, bytes: 0, diff: Some(Rc::new(d)) });
+        let slot = Slot { diff: Some(Rc::new(d)), ..self.slot(Rc::default(), 0) };
+        self.frames.last_mut().unwrap().insert(name.to_string(), slot);
     }
 
     pub fn get(&self, name: &str) -> Rc<Set> {
@@ -706,15 +715,22 @@ impl<'s, W: Write> Engine<'s, W> {
         if !s.derived.is_sorted_by_key(|d| d.id) {
             Rc::make_mut(&mut s).derived.sort_by_key(|d| d.id);
         }
-        self.set_keys.remove(name);
-        let size = s.counted_size();
-        let bytes = size + derived_bytes(&s);
-        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: s, size, bytes, diff: None });
+        let bytes = s.approx_bytes();
+        let slot = self.slot(s, bytes);
+        self.set_slot(name, slot);
+    }
+
+    fn slot(&self, set: Rc<Set>, bytes: u64) -> Slot {
+        let mem = self.f.limits.mem.clone();
+        if let Some(m) = &mem {
+            m.sets.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+        Slot { set, held: Rc::new(Held { bytes, mem }), diff: None }
     }
 
     /// Store a set that is already stored under another name (or in another
-    /// frame), with the sizes counted then: `.a;`, `.a->.b;` and the set a
-    /// block statement takes into its frame do not count its cells again.
+    /// frame): `.a;`, `.a->.b;` and the set a block statement takes into its
+    /// frame share its elements and count once.
     fn set_slot(&mut self, name: &str, slot: Slot) {
         self.set_keys.remove(name);
         self.frames.last_mut().unwrap().insert(name.to_string(), slot);
@@ -742,56 +758,30 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(())
     }
 
-    /// C++ runs queries under an address-space limit of 2 * maxsize + 1 GiB.
     fn memory_limit(&self) -> u64 {
-        memory_limit(self.settings.maxsize)
+        self.f.limits.mem.as_ref().map_or(u64::MAX, |m| m.max)
     }
 
-    /// The C++ message for a statement that passed a memory limit while
-    /// collecting data.
-    fn out_of_memory_message(&self, m: &fetch::OutOfMemory) -> String {
-        if m.counted {
-            format!(
-                "Query ran out of memory in \"{}\" at line {}. It would need at least {} MB of RAM to continue.",
-                self.cur_stmt.0,
-                self.cur_stmt.1,
-                m.counted_size >> 20
-            )
-        } else {
-            format!("Query run out of memory using about {} MB of RAM.", self.memory_limit() >> 20)
-        }
+    fn out_of_memory_message(&self) -> String {
+        format!("Query run out of memory using about {} MB of RAM.", self.memory_limit() >> 20)
     }
 
-    /// Set the memory budget base to the stored sets (after a statement).
+    /// Bytes of the stored sets.
+    fn stored_bytes(&self) -> u64 {
+        self.f.limits.mem.as_ref().map_or(0, |m| m.sets.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Forget what the last statement decoded.
     fn reset_mem_budget(&self) {
         if let Some(m) = &self.f.limits.mem {
-            let size: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.size).sum();
-            let bytes: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.bytes).sum();
-            m.reset(size, bytes.saturating_add(self.held_bytes).saturating_add(self.area_kept_bytes));
+            m.reset(self.area_kept_bytes);
         }
     }
 
-    /// Fail like the C++ allocation failure when sets plus `extra` bytes
-    /// exceed the memory limit.
+    /// Fail when the stored sets plus `extra` bytes exceed the memory limit.
     pub fn check_memory(&self, extra: u64) -> Result<()> {
-        let bytes: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.bytes).sum();
-        if bytes.saturating_add(self.held_bytes).saturating_add(self.area_kept_bytes).saturating_add(extra) > self.memory_limit() {
-            return Err(Abort(format!("Query run out of memory using about {} MB of RAM.", self.memory_limit() >> 20)).into());
-        }
-        Ok(())
-    }
-
-    fn check_size(&self) -> Result<()> {
-        self.check_memory(0)?;
-        let size: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.size).sum();
-        if size > self.settings.maxsize {
-            return Err(Abort(format!(
-                "Query ran out of memory in \"{}\" at line {}. It would need at least {} MB of RAM to continue.",
-                self.cur_stmt.0,
-                self.cur_stmt.1,
-                size >> 20
-            ))
-            .into());
+        if self.stored_bytes().saturating_add(self.area_kept_bytes).saturating_add(extra) > self.memory_limit() {
+            return Err(Abort(self.out_of_memory_message()).into());
         }
         Ok(())
     }
@@ -819,7 +809,7 @@ impl<'s, W: Write> Engine<'s, W> {
                     }
                 }
             }
-            StmtKind::Union(stmts) => self.union(stmts, &s.into, s.line)?,
+            StmtKind::Union(stmts) => self.union(stmts, &s.into)?,
             StmtKind::Difference(a, b) => self.difference(a, b, &s.into)?,
             StmtKind::Recurse { op, input } => {
                 let inp = self.get(input);
@@ -875,7 +865,7 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         self.cur_stmt = (stmt_name(&s.kind), s.line);
         self.check()?;
-        self.check_size()?;
+        self.check_memory(0)?;
         self.reset_mem_budget();
         Ok(())
     }
@@ -917,78 +907,51 @@ impl<'s, W: Write> Engine<'s, W> {
         }
     }
 
-    /// The parts of a union are merged at its end, in one pass. They are
-    /// held outside the frames, so their size is counted in `held_bytes`.
-    /// Two cases merge earlier, into `acc`: many parts (64 and more, when
-    /// they outgrow twice the merged ones: `(.a; .b; .a; .b; ...)` with a
-    /// million parts would hold a million copies), and large parts: once
-    /// they take a quarter of the memory limit, or once they and the stored
-    /// sets take half of it as the limits count them. A set that follows
-    /// itself (`(.a; .a;)`) is taken once. Once the merged parts alone pass
-    /// `maxsize` the statement fails, as it would at its end.
-    fn union(&mut self, stmts: &[Stmt], into: &str, line: usize) -> Result<()> {
+    /// The parts of a union are merged at its end, in one pass. Two cases
+    /// merge earlier, into `acc`: many parts (64 and more, when they outgrow
+    /// twice the merged ones: `(.a; .b; .a; .b; ...)` with a million parts
+    /// would hold a million copies), and large parts: once they take a
+    /// quarter of the memory limit, or once all stored sets take half of it.
+    /// A set that follows itself (`(.a; .a;)`) is taken once.
+    fn union(&mut self, stmts: &[Stmt], into: &str) -> Result<()> {
         const MANY_PARTS: usize = 64;
         self.frames.push(HashMap::new());
         self.take_into_frame(into);
-        let mut acc: Option<Rc<Set>> = None;
-        let (mut acc_len, mut acc_bytes) = (0usize, 0u64);
-        let mut parts: Vec<Rc<Set>> = Vec::with_capacity(stmts.len().min(64));
+        let mut acc: Option<Slot> = None;
+        let mut parts: Vec<Slot> = Vec::with_capacity(stmts.len().min(64));
         let (mut parts_len, mut parts_bytes) = (0usize, 0u64);
-        // what the parts take in memory: a node counts 8 bytes in
-        // `Slot::bytes` and takes 50 and more
-        let mut parts_real = 0u64;
-        let mut last: Option<Rc<Set>> = None;
-        // the derived elements of all parts and their bytes as counted when
-        // the parts were stored
-        let (mut derived_len, mut derived_size) = (0usize, 0u64);
+        let mut last: Option<Slot> = None;
         for (i, st) in stmts.iter().enumerate() {
             #[cfg(test)]
             let off = KNOWN_OFF.get();
             #[cfg(not(test))]
             let off = false;
             if !off && !self.f.has_read_history() && union_only_reads(st, stmts.get(i + 1), into) && !(parts.is_empty() && acc.is_none()) {
-                self.known = acc.iter().chain(&parts).cloned().collect();
+                self.known = acc.iter().chain(&parts).map(|p| p.set.clone()).collect();
             }
             let done = self.exec(st);
             self.known.clear();
             done?;
-            let Some((set, bytes, size)) = self.frames.iter().rev().find_map(|f| f.get(&st.into)).map(|s| (s.set.clone(), s.bytes, s.size)) else { continue };
-            if last.as_ref().is_some_and(|l| Rc::ptr_eq(l, &set)) {
+            let Some(part) = self.lookup_slot(&st.into).cloned() else { continue };
+            if last.as_ref().is_some_and(|l| Rc::ptr_eq(&l.set, &part.set)) {
                 continue;
             }
-            last = Some(set.clone());
-            derived_len += set.derived.len();
-            derived_size += bytes - size;
-            parts_len += set.len();
-            parts_bytes += bytes;
-            // derived elements as counted when the set was stored: a loop
-            // that adds one per round would visit all of them each round
-            parts_real += set.approx_bytes_elements() + (bytes - size);
-            self.held_bytes += bytes;
-            parts.push(set);
+            last = Some(part.clone());
+            parts_len += part.set.len();
+            parts_bytes += part.held.bytes;
+            parts.push(part);
+            let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
             let many = parts.len() >= MANY_PARTS && parts_len > 2 * acc_len + 100_000;
             // Past half the limit the parts are merged once they are a
-            // quarter of the merged ones or 256 MiB: the next statement may
-            // then store a set of `maxsize` without passing the limit, and
-            // parts that add little do not each cost a merge.
-            let stored: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.bytes).sum();
-            let large = stored.saturating_add(self.held_bytes) > self.memory_limit() / 2 && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
-            if !many && !large && parts_real <= self.memory_limit() / 4 {
+            // quarter of the merged ones or 256 MiB: parts that add little
+            // do not each cost a merge.
+            let large = self.stored_bytes() > self.memory_limit() / 2 && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
+            // the end merges the last part without a copy
+            if i + 1 == stmts.len() || (!many && !large && parts_bytes <= self.memory_limit() / 4) {
                 continue;
             }
-            let mut all: Vec<Rc<Set>> = acc.take().into_iter().collect();
-            all.append(&mut parts);
-            let merged = Set::union_all(all, self.f.has_read_history());
-            self.held_bytes -= acc_bytes + parts_bytes;
-            let size = merged.counted_size();
-            acc_len = merged.len();
-            acc_bytes = size + derived_bytes(&merged);
-            (parts_len, parts_bytes, parts_real) = (0, 0, 0);
-            self.held_bytes += acc_bytes;
-            acc = Some(Rc::new(merged));
-            if size > self.settings.maxsize {
-                return Err(Abort(format!("Query ran out of memory in \"union\" at line {line}. It would need at least {} MB of RAM to continue.", size >> 20)).into());
-            }
+            acc = Some(self.merged(acc.take(), &mut parts, acc_len + parts_len, acc_bytes + parts_bytes));
+            (parts_len, parts_bytes) = (0, 0);
             self.check_memory(0)?;
             self.check()?;
         }
@@ -997,28 +960,28 @@ impl<'s, W: Write> Engine<'s, W> {
         // the name of the union is then held by `parts` alone, and its
         // elements move into the result.
         self.pop_and_leak(Some(into));
-        let acc = match (acc, parts.is_empty()) {
-            (Some(a), true) => Rc::try_unwrap(a).unwrap_or_else(|a| (*a).clone()),
-            (a, _) => {
-                let mut all: Vec<Rc<Set>> = a.into_iter().collect();
-                all.append(&mut parts);
-                Set::union_all(all, self.f.has_read_history())
-            }
+        let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
+        let slot = match acc {
+            Some(a) if parts.is_empty() => a,
+            acc => self.merged(acc, &mut parts, acc_len + parts_len, acc_bytes + parts_bytes),
         };
-        self.held_bytes -= acc_bytes + parts_bytes;
-        let mut acc = acc;
-        if !acc.derived.is_sorted_by_key(|d| d.id) {
-            acc.derived.sort_by_key(|d| d.id);
-        }
-        // No derived element dropped for an equal id: their bytes are the
-        // sum of the parts (a loop that adds one element per round would
-        // count all of them again each round).
-        let size = acc.counted_size();
-        let bytes = size + if acc.derived.len() == derived_len { derived_size } else { derived_bytes(&acc) };
-        #[cfg(test)]
-        assert_eq!(bytes, size + derived_bytes(&acc));
-        self.set_slot(into, Slot { diff: None, set: Rc::new(acc), size, bytes });
+        self.set_slot(into, slot);
         Ok(())
+    }
+
+    /// The union of `acc` and `parts`, which hold `len` elements of `bytes`.
+    fn merged(&self, acc: Option<Slot>, parts: &mut Vec<Slot>, len: usize, bytes: u64) -> Slot {
+        let sets: Vec<Rc<Set>> = acc.into_iter().chain(parts.drain(..)).map(|p| p.set).collect();
+        let mut set = Set::union_all(sets, self.f.has_read_history());
+        if !set.derived.is_sorted_by_key(|d| d.id) {
+            set.derived.sort_by_key(|d| d.id);
+        }
+        // Without a double element it is the sum of the parts: a loop that
+        // adds one element per round would count all of them each round.
+        let bytes = if set.len() == len { bytes } else { set.approx_bytes() };
+        #[cfg(test)]
+        assert_eq!(bytes, set.approx_bytes());
+        self.slot(Rc::new(set), bytes)
     }
 
     fn difference(&mut self, a: &Stmt, b: &Stmt, into: &str) -> Result<()> {
@@ -1086,9 +1049,9 @@ impl<'s, W: Write> Engine<'s, W> {
             let body_s = self.lookup(input).cloned().unwrap_or_default();
             let merged = cur.union(&body_s);
             let grown = merged.len() > cur.len();
-            let size = merged.counted_size();
-            let bytes = size + derived_bytes(&merged);
-            self.frames[depth - 1].insert(input.to_string(), Slot { set: Rc::new(merged), size, bytes, diff: None });
+            let bytes = merged.approx_bytes();
+            let slot = self.slot(Rc::new(merged), bytes);
+            self.frames[depth - 1].insert(input.to_string(), slot);
             cnt += 1;
             if !grown || cnt > limit {
                 break;
@@ -1106,6 +1069,19 @@ impl<'s, W: Write> Engine<'s, W> {
 pub(crate) mod tests {
     use super::{Load, count_cpus, par_map, par_run, spread, threads};
     use std::time::Duration;
+
+    #[test]
+    fn default_memory_limit() {
+        let limit = |q, cap| super::memory_limit(crate::ql::parse(q).unwrap().settings.maxsize, cap);
+        let plain = "node(1);out;";
+        assert_eq!(limit(plain, None), 2 << 30);
+        assert_eq!(limit(plain, Some(4 << 30)), 2 << 30);
+        assert_eq!(limit(plain, Some(100 << 20)), 110 << 20);
+        let size = 512u64 << 20;
+        assert_eq!(limit("[maxsize:512Mi];node(1);out;", None), size + size / 10);
+        assert_eq!(limit(r#"<osm-script element-limit="536870912"/>"#, None), size + size / 10);
+        assert_eq!(limit("[maxsize:3Gi];node(1);out;", Some(100 << 20)), 110 << 20);
+    }
 
     /// The tests that time sections beside a long one run one at a time,
     /// and not beside the tests of other modules with long sections of

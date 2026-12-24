@@ -316,7 +316,7 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     /// of the query; `release` them when the list is dropped.
     fn hold(&self, bytes: u64) -> Result<()> {
         match &self.eng.f.limits.mem {
-            Some(m) => m.add(0, bytes),
+            Some(m) => m.add(bytes),
             None => Ok(()),
         }
     }
@@ -1403,10 +1403,10 @@ impl<'s, W: Write> Engine<'s, W> {
                 };
                 // `for (keys())` holds an element once for each of its keys
                 let copy = match el {
-                    El::N(n) => n.mem_size().1,
-                    El::W(w) => w.mem_size().1,
-                    El::R(r) => r.mem_size().1,
-                    El::A(a) => a.mem_size().1,
+                    El::N(n) => n.mem_size(),
+                    El::W(w) => w.mem_size(),
+                    El::R(r) => r.mem_size(),
+                    El::A(a) => a.mem_size(),
                     El::D(d) => d.approx_bytes(),
                 };
                 ev.hold(copy * vals.len() as u64)?;

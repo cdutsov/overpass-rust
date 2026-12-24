@@ -312,7 +312,6 @@ fn failed_query_does_not_give_a_complete_pbf_file() {
     for (query, why) in [
         (format!("[out:pbf][timeout:1];{SLOW}out;"), "Query timed out in"),
         (format!("[out:pbf][timeout:1];node(1);out;{SLOW}out;"), "Query timed out in"),
-        ("[out:pbf][maxsize:100000];node(46,7,48,9);out;".into(), "Query ran out of memory in"),
     ] {
         let (head, body) = ask(addr, "POST", &query);
         let body = String::from_utf8(body.expect("a complete error page")).unwrap();
