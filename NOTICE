@@ -19,6 +19,8 @@ The authors of Overpass API did not write or endorse this program.
 Modified from Overpass API 0.7.62 from 30 October 2026 on:
 
 - Translated from C++ to Rust, in whole or in part:
+    src/exec/diff/cpp_sort.rs
+                             sort used by data/set_comparison.cc
     src/exec/areageom.rs     core/type_area.h, data/collect_members.cc,
                              statements/make_area.cc
     src/geo.rs               core/index_computations.h

@@ -104,10 +104,6 @@ reproduces.
   When the points do not surround an area, `hull()` returns the line between
   its ends, and an element with `poly()` is printed without a geometry.
   Overpass API prints an empty polygon or a flat ring.
-- In a difference (`[diff:]`, `[adiff:]`, `compare`), elements made by
-  `convert` or `make` that are equal except for their id cancel each other out
-  in the order of their set. Which of them are left over can differ from
-  Overpass API.
 
 ### Fixed
 
