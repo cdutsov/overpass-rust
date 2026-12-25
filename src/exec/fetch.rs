@@ -257,7 +257,7 @@ impl Limits {
     }
 
     /// Candidate pairs the memory budget has room for.
-    fn pairs_room(&self) -> usize {
+    pub fn pairs_room(&self) -> usize {
         self.mem.as_ref().map_or(usize::MAX, |m| (m.room() / PAIR_BYTES) as usize)
     }
 }
