@@ -1,0 +1,13 @@
+[out:json];
+make none ::geom=hull(gcat(geom()));
+out geom;
+make one ::geom=hull(pt(47,9));
+out geom;
+make twice ::geom=hull(lstr(pt(47,9),pt(47,9)));
+out geom;
+make two ::geom=hull(lstr(pt(47,9),pt(48,10)));
+out geom;
+make meridian ::geom=hull(lstr(pt(47,9),pt(48,9),pt(49,9)));
+out geom;
+make parallel ::geom=hull(lstr(pt(0,9),pt(0,10),pt(0,11)));
+out geom;
