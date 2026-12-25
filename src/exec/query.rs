@@ -3806,6 +3806,8 @@ mod tests {
         assert_eq!(run(2.1, &format!("{};", [all; 9].join(";"))), full);
         assert_eq!(run(2.1, &format!("{all}->.a;node(id:1,2,3)->.c;foreach.c{{.a->.b;}}.a;")), full);
         assert_eq!(run(1.5, &format!("(node(1);{all};);")), full);
+        assert_eq!(run(1.5, &format!("({all};node(1););")), full);
+        assert_eq!(run(1.5, &format!("{all};(._;node(1););")), full);
         for q in [format!("({all};{all};);"), format!("({});", format!("{all};").repeat(9)), format!("{all}->.a;(.a;node(1);.a;);"), format!("{all}->.a;(.a;node(1);.a;)->.a;.a;")] {
             assert_eq!(run(3.2, &q), full, "{q}");
         }
