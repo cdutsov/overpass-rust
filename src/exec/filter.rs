@@ -65,6 +65,17 @@ fn class_text(set: &ClassUnicode) -> String {
     s
 }
 
+/// Add the other case of each letter to a class: the simple case folding of
+/// Unicode. Only the letters that have another case are looked at one by one,
+/// as a range can span all of Unicode.
+fn fold_case(set: &mut ClassUnicode) {
+    static CASED: std::sync::OnceLock<ClassUnicode> = std::sync::OnceLock::new();
+    let mut cased = set.clone();
+    cased.intersect(CASED.get_or_init(|| class_of(r"\p{Changes_When_Casemapped}").expect("letters with another case")));
+    cased.case_fold_simple();
+    set.union(&cased);
+}
+
 /// `[...]` as `[^...]` when `neg`.
 fn negated(neg: bool, class: &str) -> String {
     if neg { format!("[^{}", &class[1..]) } else { class.to_string() }
@@ -250,7 +261,7 @@ fn bracket(chars: &[char], i: &mut usize, flags: Flags) -> Option<(String, Vec<&
             long.dedup();
         }
         if flags.ci {
-            set.case_fold_simple();
+            fold_case(&mut set);
         }
         out = class_text(&set);
     }
@@ -725,6 +736,27 @@ mod tests {
             assert_eq!(set, folded, "{name}");
         }
         assert!(mi("^[[:digit:]a]+$", "1A") && !mi("^[^[:digit:]a]$", "A") && mi("^[a[:digit:]-]+$", "A-1") && !m("^[a[:digit:]-z]$", "b"));
+    }
+
+    #[test]
+    fn folding_case_leaves_out_letters_without_another_case() {
+        let mut letters = 0;
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            let mut unicode = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
+            let mut ours = unicode.clone();
+            unicode.case_fold_simple();
+            if unicode.iter().map(|r| r.len()).sum::<usize>() > 1 {
+                fold_case(&mut ours);
+                assert_eq!(ours, unicode, "{c}");
+                letters += 1;
+            }
+        }
+        assert!(letters > 2800, "{letters}");
+        // looked at one by one, the million characters of a class take 7 ms
+        let start = std::time::Instant::now();
+        let re = compile_regex(&"[!-\u{10FFFF}]".repeat(1000), true).unwrap();
+        assert!(re.is_match(&"é".repeat(1000)) && !re.is_match(&"é".repeat(999)));
+        assert!(start.elapsed().as_secs_f64() < 2.0, "{:?}", start.elapsed());
     }
 
     #[test]
