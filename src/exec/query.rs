@@ -643,15 +643,15 @@ impl<'s, W: Write> Engine<'s, W> {
         if sources.is_empty() && inputs.is_empty() {
             return Ok(None);
         }
+        let mut input_vecs: Vec<&Vec<T>> = inputs.iter().map(|s| T::from_set(s)).collect();
         if self.f.time() != NOW {
-            let mut inputs: Vec<Vec<T>> = inputs.iter().map(|s| T::from_set(s).clone()).collect();
             // Elements of set inputs win: they may have another state than what
             // the other clauses read, which only restrict by id.
-            inputs.sort_by_key(|s| s.len());
+            input_vecs.sort_by_key(|s| s.len());
             sources.sort_by_key(|s| s.len());
-            let from_sets = !inputs.is_empty() || !plan.pivots.is_empty();
-            let mut it = inputs.into_iter();
-            let mut acc = it.next().unwrap_or_else(|| sources.remove(0));
+            let from_sets = !input_vecs.is_empty() || !plan.pivots.is_empty();
+            let mut it = input_vecs.into_iter();
+            let mut acc = it.next().cloned().unwrap_or_else(|| sources.remove(0));
             for s in it {
                 let keys: HashSet<(Id, Stamp)> = s.iter().map(|e| e.set_key()).collect();
                 acc.retain(|e| keys.contains(&e.set_key()));
@@ -665,7 +665,6 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             return Ok(Some(acc));
         }
-        let mut input_vecs: Vec<&Vec<T>> = inputs.iter().map(|s| T::from_set(s)).collect();
         debug_assert!(input_vecs.iter().all(|v| v.is_sorted_by_key(|e| e.id())));
         let holds = |v: &Vec<T>, id: Id| v.binary_search_by_key(&id, |e| e.id()).is_ok();
         if sources.is_empty() {
