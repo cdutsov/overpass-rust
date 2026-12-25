@@ -135,6 +135,9 @@ work with overpass-rust; the README lists where the answers differ.
   all the filters in the tag index and loads only the elements that are in
   each of them. This also applies to key and regular expression filters in a
   region the size of a continent, but not to queries with `[date:]`.
+- Queries that need a few elements from many places, such as a list of ids or
+  the ways of some nodes, take up to 15% less time. The server now reads the
+  wanted elements of a chunk without decoding the elements in between.
 
 ### Fixed
 
