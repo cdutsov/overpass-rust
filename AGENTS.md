@@ -8,7 +8,7 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 ```sh
 cargo build --release --locked
 cargo test --release --locked                       # "unit tests" in CI, with Rust 1.99.1
-cargo test --release --locked --test store_fuzz -- --ignored   # "random diffs" in CI
+cargo test --release --locked -- --ignored          # "random diffs" in CI: the randomized and slow tests
 cargo clippy --locked --all-targets -- -D warnings  # "lint" in CI
 .github/scripts/phrasing.py                         # "AI phrasing" in CI
 cargo test --release --locked --lib <name>          # one test
@@ -91,8 +91,28 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 
   Add a query for a new feature, one behaviour per file. Record again only when an answer changes on purpose,
   read the difference in `expected/` and explain it in the pull request.
-- Mark randomized or slow tests `#[ignore]` and limit their time and input size.
+- Mark randomized or slow tests `#[ignore]` and limit their time and input size. The job "random diffs" runs them.
 - Write your own test queries and data. Do not copy queries from server logs: they can hold private details.
+
+### Coverage
+
+The job "coverage" runs the tests in a build that counts the lines they reach. Its summary shows the share of
+each file and the changed lines that no test runs. The job fails when the total falls below the floor in
+`.github/workflows/ci.yml`. Raise the floor when the total has grown, and lower it only with a reason in the pull
+request. To see the gaps on your machine, with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov):
+
+```sh
+rustup component add llvm-tools
+source <(cargo llvm-cov show-env --sh)     # in a shell of its own: later builds there count lines too
+# two to three times slower than usual, so a time limit in a test can fail
+REVIEW_SECS=5 cargo test --release --locked --no-fail-fast -- --include-ignored
+tests/integration/run.py data/liechtenstein-260101.osm.pbf
+cargo llvm-cov report --release --lcov --output-path target/coverage.lcov
+.github/scripts/coverage.py target/coverage.lcov --base origin/main
+.github/scripts/coverage.py target/coverage.lcov --file src/geo.rs
+```
+
+A line that a test runs can still be wrong: check the result in the test.
 
 ## Measuring speed
 
