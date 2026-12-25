@@ -1328,16 +1328,19 @@ impl<'s, W: Write> Engine<'s, W> {
                     }
                 }
                 MakeKey::Generic { from } => {
-                    let keys: Vec<String> = match from {
-                        None => el.map(|e| e.keys().into_iter().map(String::from).collect()).unwrap_or_default(),
-                        Some(set) => ev.keys_of_set(set).to_vec(),
-                    };
-                    for k in keys {
-                        if declared.contains(&k.as_str()) {
-                            continue;
+                    let mut emit = |k: &str| -> Result<()> {
+                        if !declared.contains(&k) && let Some(v) = ev.eval(value, Cx { key: Some(k), ..cx })? {
+                            tags.push((k.to_owned(), v.into_string()));
                         }
-                        if let Some(v) = ev.eval(value, Cx { key: Some(&k), ..cx })? {
-                            tags.push((k.clone(), v.into_string()));
+                        Ok(())
+                    };
+                    if let Some(set) = from {
+                        for k in ev.keys_of_set(set).iter() {
+                            emit(k)?;
+                        }
+                    } else if let Some(e) = el {
+                        for k in e.keys() {
+                            emit(k)?;
                         }
                     }
                 }
