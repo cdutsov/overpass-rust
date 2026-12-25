@@ -1900,6 +1900,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn errors_say_what_is_wrong() {
+        for (q, want) in [
+            ("", "encoding error: Your input is empty."),
+            ("[out;json];out;", "':' expected - ';' found."),
+            ("[foo:1];out;", "Unknown attribute \"foo\" in element \"osm-script\"."),
+            ("[bbox:1,2,3,4,5];out;", "A bounding box needs four comma-separated values."),
+            ("[out:csv(::id \"x\")];out;", "')' expected - '\"x\"' found."),
+            ("foreach node(1);out;", "'(' or '{' expected - 'node' found."),
+            ("complete { node(1);", "'}' expected - 'end of input' found. Unexpected end of input."),
+            ("(node(1);", "')' expected - 'end of input' found. Unexpected end of input."),
+            ("timeline(node,1,0);out;", "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers."),
+            ("is_in(47,200);out;", "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0."),
+            ("make;", "The attribute type must be set to a nonempty string."),
+            ("convert x a;out;", "To set a property it must have a value to the right of the equal sign"),
+            ("compare(delta:);out;", "Evaluator expected, but empty token found."),
+            ("compare(delta:1,2);out;", "\",\" cannot be used as binary operator"),
+            ("(node(1); - out;);out;", "Element \"print\" cannot be subelement of element \"difference\"."),
+            ("(node(1); - retro(\"2020-01-01T00:00:00Z\") { node(1); };);out;", "Element \"retro\" cannot be subelement of element \"difference\"."),
+            ("(node(1); - node(2); - node(3););out;", "difference always requires two operands"),
+            ("node(1);out quirks;", "For the attribute \"mode\" of the element \"print\" the only allowed values are \"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\"."),
+            ("node(1);out {;", "Invalid parameter for print: \"{\""),
+            ("node[~\"a\"=\"b\"];out;", "A regular expression for a key can only be combined with a regular expression as value criterion"),
+            ("node[!\"\"];out;", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
+            ("node(id:-1);out;", "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers."),
+            ("node(foo:1);out;", "Unknown query clause"),
+            ("node(user:);out;", "Value expected - ')' found."),
+            ("node(user_touched);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
+            ("node(uid_touched:0);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
+            ("node(uid_touched:1,);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
+            ("node(user_touched:a,[);out;", "Value expected - '[' found."),
+            ("node(changed:);out;", "Date required after \"changed\" with colon"),
+            ("node(changed,\"2020-01-01T00:00:00Z\");out;", "Unexpected token \",\" after \"changed\""),
+            ("node(changed:\"2020-01-01T00:00:00Z\",);out;", "Unexpected token \",\" after \"changed\""),
+            ("node(changed:\"2020-01-01T00:00:00Z\",\"2020-01-02T00:00:00Z\",\"2020-01-03T00:00:00Z\");out;", "Unexpected token \",\" after \"changed\""),
+            ("node(changed:\"2020-01-01T00:00:00Z\",\"2020\");out;", "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\"."),
+            ("node(way_cnt:0);out;", "lower must be an integer greater or equal 1"),
+            ("node(way_cnt:2-1);out;", "upper must be an integer greater or equal lower"),
+            ("wr(bn:\"a\");out;", "A recursion of type 'bn' cannot have restrictions."),
+            ("make x a=::id;out;", "\"::\" cannot be used as unary operator; use id() instead of ::id"),
+            ("node(1);make x a=_.lat();out;", "lat(...) cannot have an input set"),
+            ("make x a=u();out;", "u(...) needs an argument"),
+            ("make x a=number();out;", "number(...) needs an argument"),
+            ("make x a=number(1,2);out;", "\",\" cannot be used as binary operator"),
+            ("node[a=\"\\u0001\"];out;", "Invalid UTF-8 character (value below 32) in escape sequence."),
+        ] {
+            let got = parse(q).map(|_| ()).expect_err(q).to_string();
+            assert!(got.lines().next().unwrap().ends_with(want), "{q}: {got}");
+        }
+        assert!(parse("/* a\nb */ node(1;").unwrap_err().to_string().starts_with("line 2: "));
+    }
+
+    /// Type errors name the evaluator as Overpass API does (docs/spec/evaluators.md).
+    #[test]
+    fn type_errors_name_the_evaluator() {
+        for (expr, name) in [
+            ("1", "fixed"), ("t[\"k\"]", "value"), ("::", "generic"), ("_.val", "set-key"), ("is_tag(\"k\")", "is-tag"), ("count_tags()", "prop-count"),
+            ("is_closed()", "is-closed"), ("per_member(1)", "per-member"), ("per_vertex(1)", "per-vertex"), ("is_number(1)", "is-number"), ("is_date(1)", "is-date"),
+            ("lrs_in(1,1)", "lrs-in"), ("u(1)", "union"), ("set(1)", "set"), ("min(1)", "min"), ("max(1)", "umax"), ("sum(1)", "sum"), ("count(nodes)", "set-count"),
+            ("!1", "not"), ("-t[\"k\"]", "negate"), ("1||1", "or"), ("1&&1", "and"), ("1==1", "equal"), ("1!=1", "not-equal"), ("1<1", "less"), ("1<=1", "less-equal"),
+            ("1>1", "greater"), ("1>=1", "greater-equal"), ("1+1", "plus"), ("1 - 1", "minus"), ("3-1", "minus"), ("1*1", "times"), ("1/1", "divided-by"), ("1?1:1", "ternary"),
+        ] {
+            let got = parse(&format!("node(1);convert x ::geom={expr};out;")).unwrap_err().to_string();
+            assert!(got.contains(&format!("Evaluator for geometry expected, but function \"eval-{name}\" is an evaluator for string.")), "{expr}: {got}");
+        }
+        for (expr, name) in [("geom()", "geometry"), ("pt(1,1)", "point"), ("lstr(geom())", "linestring"), ("poly(geom())", "polygon"), ("hull(geom())", "hull"), ("gcat(geom())", "geom-concat")] {
+            let got = parse(&format!("node(1);convert x a={expr};out;")).unwrap_err().to_string();
+            assert!(got.contains(&format!("Evaluator for string expected, but function \"eval-{name}\" is an evaluator for geometry.")), "{expr}: {got}");
+        }
+    }
+
     fn around_of(q: &str) -> (f64, Vec<(f64, f64)>) {
         match filter_of(q) {
             Filter::Around { radius, points, .. } => (radius, points),

@@ -1,0 +1,12 @@
+[out:json];
+make none ::geom=gcat(geom());
+out geom;
+make point ::geom=pt(47,9);
+out center;
+make center ::geom=lstr(pt(47,9),pt(48,10));
+out center;
+make box ::geom=lstr(pt(47,9),pt(48,10));
+out bb;
+node(1107468612);
+make empty_part ::geom=gcat(lstr());
+out geom;

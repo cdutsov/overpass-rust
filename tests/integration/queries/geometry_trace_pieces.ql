@@ -1,0 +1,11 @@
+[out:json];
+make point ::geom=trace(pt(47,9));
+out geom;
+make single ::geom=trace(lstr(pt(47,9)));
+out geom;
+make repeated ::geom=trace(lstr(pt(47,9),pt(47.1,9),pt(47.2,9),pt(47.1,9),pt(47.1,9.1)));
+out geom;
+make polygon ::geom=trace(poly(lstr(pt(47,9),pt(47,10),pt(48,10),pt(48,9))));
+out geom;
+make nothing ::geom=trace(lstr());
+out geom;

@@ -1,6 +1,148 @@
-//! The exit status and the output of `overpass query`.
+//! The commands of the program: their output, their exit status and what they leave in the database.
 
-use std::process::{Command, Output};
+use overpass::geo::Rect;
+use overpass::model::Way;
+use overpass::store::codec::{self, Pick};
+use overpass::store::{Db, Kind};
+use overpass::update::ElemEditor;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn overpass(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_overpass"));
+    c.arg("--db").arg(dir.join("db")).args(args);
+    c
+}
+
+fn text(o: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+/// The standard output of a command that must succeed.
+fn ok(dir: &Path, args: &[&str]) -> String {
+    let o = overpass(dir, args).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", text(&o).1);
+    text(&o).0
+}
+
+fn with_input(dir: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut c = overpass(dir, args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(input).unwrap();
+    c.wait_with_output().unwrap()
+}
+
+/// Nodes 1 to `nodes` and way 100 with the first three of them.
+fn data(nodes: u64) -> String {
+    let mut s = String::from("<osm version=\"0.6\">");
+    for i in 1..=nodes {
+        s += &format!("<node id=\"{i}\" version=\"1\" timestamp=\"2026-01-01T00:00:00Z\" lat=\"{:.4}\" lon=\"8.1\"><tag k=\"name\" v=\"node {i}\"/></node>\n", 47.0 + i as f64 * 1e-4);
+    }
+    s + "<way id=\"100\" version=\"1\" timestamp=\"2026-01-01T00:00:00Z\"><nd ref=\"1\"/><nd ref=\"2\"/><nd ref=\"3\"/></way></osm>"
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("command-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn files_and_queries_from_every_source() {
+    let dir = scratch("sources");
+    let bz2 = |b: &[u8]| {
+        let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        e.write_all(b).unwrap();
+        e.finish().unwrap()
+    };
+    std::fs::write(dir.join("in.osm.bz2"), bz2(data(5).as_bytes())).unwrap();
+    std::fs::write(dir.join("query.ql"), "[out:csv(::type,::id;false)];way(100);>;out;").unwrap();
+    ok(&dir, &["import", dir.join("in.osm.bz2").to_str().unwrap()]);
+    let want = "node\t1\nnode\t2\nnode\t3\n";
+    assert_eq!(ok(&dir, &["query", dir.join("query.ql").to_str().unwrap()]), want);
+    assert_eq!(ok(&dir, &["--threads", "1", "query", dir.join("query.ql").to_str().unwrap()]), want);
+    assert_eq!(text(&with_input(&dir, &["query"], b"[out:csv(::type,::id;false)];way(100);>;out;")).0, want);
+
+    let more = r#"<osm version="0.6"><node id="9" version="1" timestamp="2026-02-01T00:00:00Z" lat="47" lon="8"/></osm>"#;
+    let o = with_input(&dir, &["import", "-"], more.as_bytes());
+    assert!(o.status.success(), "{}", text(&o).1);
+    assert_eq!(ok(&dir, &["query", "-q", "[out:csv(::id;false)];node(9);out;"]), "9\n");
+
+    let info = ok(&dir, &["info"]);
+    for line in ["format: ", "osm_base: 2026-02-01T00:00:00Z", "area_base: 2026-02-01T00:00:00Z", "size: "] {
+        assert!(info.lines().any(|l| l.starts_with(line)), "{line}\n{info}");
+    }
+    let o = overpass(&dir, &["import", "--since", "yesterday", "in.osm"]).output().unwrap();
+    assert!(!o.status.success() && text(&o).1.contains("--since: not a date: yesterday"), "{}", text(&o).1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compact_keeps_the_data() {
+    let dir = scratch("compact");
+    let (file, diff) = (dir.join("in.osm"), dir.join("diff.osc"));
+    std::fs::write(&file, data(60_000)).unwrap();
+    ok(&dir, &["import", file.to_str().unwrap()]);
+    let gone: String = (1000..=60_000).map(|i| format!("<node id=\"{i}\" version=\"2\" timestamp=\"2026-02-01T00:00:00Z\"/>")).collect();
+    std::fs::write(&diff, format!("<osmChange version=\"0.6\"><delete>{gone}</delete></osmChange>")).unwrap();
+    ok(&dir, &["update", diff.to_str().unwrap()]);
+
+    let size = || std::fs::metadata(dir.join("db/data.mdb")).unwrap().len();
+    let all = || ok(&dir, &["query", "-q", "(node(46,7,54,9);way(100););out meta;"]);
+    let (before, answer) = (size(), all());
+    assert!(answer.contains("node 999") && !answer.contains("node 1000"));
+
+    // the test run is another process that has the database open
+    let db = Db::open_read(&dir.join("db"), 8).unwrap();
+    let o = overpass(&dir, &["compact"]).output().unwrap();
+    assert!(!o.status.success() && text(&o).1.contains("another process uses the database"), "{}", text(&o).1);
+    assert_eq!(size(), before);
+    drop(db);
+
+    ok(&dir, &["compact"]);
+    assert!(size() < before / 2, "{} of {before} bytes", size());
+    assert_eq!(all(), answer);
+    // and takes diffs
+    std::fs::write(&diff, "<osmChange version=\"0.6\"><delete><node id=\"999\" version=\"2\" timestamp=\"2026-02-01T00:00:00Z\"/></delete></osmChange>").unwrap();
+    ok(&dir, &["update", diff.to_str().unwrap()]);
+    assert!(!all().contains("node 999"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_ways_reports_and_repairs() {
+    let dir = scratch("ways");
+    std::fs::write(dir.join("in.osm"), data(5)).unwrap();
+    ok(&dir, &["import", dir.join("in.osm").to_str().unwrap()]);
+    let sound = "1 ways checked, 0 with problems\n";
+    assert_eq!(ok(&dir, &["check-ways"]), sound);
+
+    let db = Db::open(&dir.join("db")).unwrap();
+    let (cell, mut way) = {
+        let s = db.snapshot().unwrap();
+        let (v, want) = s.chunks_with_ids(Kind::Way, &[100]).unwrap().pop().unwrap();
+        (s.cells_of(Kind::Way, &[100]).unwrap()[0].1, codec::decode_ways(v, Pick::Ids(&want), true).unwrap().pop().unwrap())
+    };
+    way.bbox = Rect { y0: 1_000_000_000, x0: 3_000_000_000, y1: 1_000_000_100, x1: 3_000_000_100 };
+    let mut t = db.write().unwrap();
+    let mut ed: ElemEditor<Way> = ElemEditor::new();
+    let (_, meta) = ed.remove(&mut t, cell, 100).unwrap().unwrap();
+    ed.insert(&mut t, way, meta).unwrap();
+    ed.flush(&mut t).unwrap();
+    t.commit().unwrap();
+    drop(db);
+
+    let o = overpass(&dir, &["check-ways"]).output().unwrap();
+    let out = text(&o).0;
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.starts_with("way 100: stored box ") && out.ends_with("1 ways checked, 1 with problems\n"), "{out}");
+    let out = ok(&dir, &["check-ways", "--repair"]);
+    assert!(out.ends_with("1 with problems\n1 ways computed again\n"), "{out}");
+    assert_eq!(ok(&dir, &["check-ways"]), sound);
+    assert_eq!(ok(&dir, &["query", "-q", "[out:csv(::id;false)];way(47,8,47.1,8.2);out;"]), "100\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn failed_pbf_query_has_an_exit_status() {

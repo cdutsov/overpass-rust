@@ -295,12 +295,20 @@ pub fn escape_json(s: &str, out: &mut Vec<u8>) {
     })
 }
 
-pub fn escape_csv(s: &str) -> String {
+fn put_csv(b: &mut Vec<u8>, s: &str) {
     if s.contains(['\n', ',', '"']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+        b.push(b'"');
+        escape_with(s, b, |c| (c == b'"').then_some(b"\"\""));
+        b.push(b'"');
     } else {
-        s.to_string()
+        b.extend_from_slice(s.as_bytes());
     }
+}
+
+pub fn escape_csv(s: &str) -> String {
+    let mut b = Vec::with_capacity(s.len());
+    put_csv(&mut b, s);
+    String::from_utf8(b).expect("quoting preserves UTF-8")
 }
 
 /// Bounds of a set of points with the C++ `calc_bounds` antimeridian rule.
@@ -427,10 +435,7 @@ impl DGeom {
             DGeom::Point(p) => Some((p.0, p.1, p.0, p.1)),
             DGeom::LineString(pts) => Some(calc_bounds(pts.iter()).unwrap_or(INVALID_BOUNDS)),
             DGeom::Polygon(rings) => Some(calc_bounds(rings.iter().flatten()).unwrap_or(INVALID_BOUNDS)),
-            DGeom::PartialWay(pts) => {
-                let v: Vec<LatLon> = pts.iter().flatten().copied().collect();
-                calc_bounds(v.iter())
-            }
+            DGeom::PartialWay(pts) => calc_bounds(pts.iter().flatten()),
             DGeom::Collection(parts) | DGeom::PartialRel(parts) => {
                 if matches!(self, DGeom::PartialRel(_)) && !self.has_coords() {
                     return None;
@@ -1037,8 +1042,7 @@ impl<W: Write> Printer<W> {
                     if fl & GEOMETRY != 0 && d.center().is_some() {
                         b.extend_from_slice(b",\n  \"geometry\": ");
                         json_dgeom(b, d, "  ");
-                    } else if fl & BOUNDS != 0 && d.bounds().is_some() {
-                        let bb = d.bounds().unwrap();
+                    } else if fl & BOUNDS != 0 && let Some(bb) = d.bounds() {
                         let (s, w, n, e) = (F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
                         w!(
                             b,
@@ -1097,56 +1101,52 @@ impl<W: Write> Printer<W> {
         };
         let is_count = tname == "count" && matches!(item, Item::Derived { .. });
         let lookup = |k: &str| tags.get(k);
-        let mut cols = Vec::with_capacity(spec.fields.len());
-        for field in &spec.fields {
-            let v = match field {
+        for (i, field) in spec.fields.iter().enumerate() {
+            if i != 0 {
+                b.extend_from_slice(spec.separator.as_bytes());
+            }
+            match field {
                 CsvField::Tag(key) => {
-                    if fl & TAGS != 0 {
-                        lookup(key).map(escape_csv).unwrap_or_default()
-                    } else {
-                        String::new()
+                    if fl & TAGS != 0 && let Some(v) = lookup(key) {
+                        put_csv(b, v);
                     }
                 }
                 CsvField::Special(special) => match special.as_str() {
-                    "id" => {
-                        if fl & ID != 0 {
-                            id.to_string()
-                        } else {
-                            String::new()
+                    "id" if fl & ID != 0 => put_u64(b, id),
+                    "otype" => b.push(match item {
+                        Item::Node(_) => b'1',
+                        Item::Way(_) => b'2',
+                        Item::Relation(_) => b'3',
+                        Item::Derived { .. } => b'4',
+                    }),
+                    "type" => b.extend_from_slice(tname.as_bytes()),
+                    "lat" | "lon" => {
+                        if let Some((lat, lon)) = center {
+                            put_f7(b, if special == "lat" { lat } else { lon });
                         }
                     }
-                    "otype" => match item {
-                        Item::Node(_) => "1".into(),
-                        Item::Way(_) => "2".into(),
-                        Item::Relation(_) => "3".into(),
-                        Item::Derived { .. } => "4".into(),
-                    },
-                    "type" => tname.to_string(),
-                    "lat" => center.map(|c| fmt7(c.0)).unwrap_or_default(),
-                    "lon" => center.map(|c| fmt7(c.1)).unwrap_or_default(),
-                    "version" | "timestamp" | "changeset" | "uid" | "user" => match (meta, fl & META != 0) {
-                        (Some(m), true) => match special.as_str() {
-                            "version" => m.meta.version.to_string(),
-                            "timestamp" => format_timestamp(m.meta.timestamp),
-                            "changeset" => m.meta.changeset.to_string(),
-                            "uid" => m.meta.uid.to_string(),
-                            _ => m.user.unwrap_or("").to_string(),
-                        },
-                        _ => String::new(),
-                    },
+                    "version" | "timestamp" | "changeset" | "uid" | "user" if fl & META != 0 => {
+                        if let Some(m) = meta {
+                            match special.as_str() {
+                                "version" => put_u64(b, u64::from(m.meta.version)),
+                                "timestamp" => put_timestamp(b, m.meta.timestamp),
+                                "changeset" => put_u64(b, m.meta.changeset),
+                                "uid" => put_u64(b, u64::from(m.meta.uid)),
+                                _ => b.extend_from_slice(m.user.unwrap_or("").as_bytes()),
+                            }
+                        }
+                    }
                     "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas" if is_count => {
                         let key = match special.as_str() {
                             "count" => "total",
                             s => &s[6..],
                         };
-                        lookup(key).unwrap_or("0").to_string()
+                        b.extend_from_slice(lookup(key).unwrap_or("0").as_bytes());
                     }
-                    _ => String::new(),
+                    _ => {}
                 },
-            };
-            cols.push(v);
+            }
         }
-        b.extend_from_slice(cols.join(&spec.separator).as_bytes());
         b.push(b'\n');
     }
 }
@@ -1200,39 +1200,36 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
             *open = true;
         }
     };
-    if fl & GEOMETRY != 0 && g.components().is_some() {
+    if fl & GEOMETRY != 0 && let Some(parts) = g.components() {
         opn(b, open);
         let inner = format!("{pad}  ");
-        for c in g.components().unwrap() {
+        for c in parts {
             w!(b, "{pad}<group>\n");
             xml_dgeom(b, c, fl, open, &inner);
             w!(b, "{pad}</group>\n");
         }
-    } else if fl & GEOMETRY != 0 && g.line().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some(line) = g.line() {
         opn(b, open);
-        for (lat, lon) in g.line().unwrap() {
+        for (lat, lon) in line {
             w!(b, "{pad}<vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
         }
-    } else if fl & GEOMETRY != 0 && g.multiline().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some(rings) = g.multiline() {
         opn(b, open);
-        for ring in g.multiline().unwrap() {
+        for ring in rings {
             w!(b, "{pad}<linestring>\n");
             for (lat, lon) in ring {
                 w!(b, "{pad}  <vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
             }
             w!(b, "{pad}</linestring>\n");
         }
-    } else if fl & GEOMETRY != 0 && g.center().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some((lat, lon)) = g.center() {
         opn(b, open);
-        let (lat, lon) = g.center().unwrap();
         w!(b, "{pad}<point lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
-    } else if fl & BOUNDS != 0 && g.bounds().is_some() {
+    } else if fl & BOUNDS != 0 && let Some(bb) = g.bounds() {
         opn(b, open);
-        let bb = g.bounds().unwrap();
         w!(b, "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
-    } else if fl & CENTER != 0 && g.center().is_some() {
+    } else if fl & CENTER != 0 && let Some((lat, lon)) = g.center() {
         opn(b, open);
-        let (lat, lon) = g.center().unwrap();
         w!(b, "{pad}<center lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
     }
 }
@@ -1289,6 +1286,19 @@ fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
 mod tests {
     use super::*;
     use crate::geo::Pt;
+
+    #[test]
+    fn partial_way_xml_keeps_the_breaks() {
+        let p = Some((1.0, 2.0));
+        let mut b = Vec::new();
+        let mut open = false;
+        xml_dgeom(&mut b, &DGeom::PartialWay(vec![None, p, None]), GEOMETRY, &mut open, "");
+        assert_eq!(b, b">\n<vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n");
+        b.clear();
+        xml_dgeom(&mut b, &DGeom::PartialWay(vec![p, None, p]), GEOMETRY, &mut open, "");
+        assert_eq!(b, b"<linestring>\n  <vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n</linestring>\n".repeat(2));
+        assert_eq!(DGeom::PartialWay(vec![None]).bounds(), None);
+    }
 
     /// `items` prints what `item` prints element by element, in every
     /// format, for lists on both sides of 4 x 512, as the first elements or
@@ -1358,6 +1368,25 @@ mod tests {
             }
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         });
+    }
+
+    #[test]
+    fn csv_empty_fields_and_quotes() {
+        let n = Node {
+            expires: crate::model::NOW, id: u64::MAX, pos: Pt::from_ll(47.0, 8.0),
+            tags: Tags::from_pairs([("name", "a,\"b\"\nc")]),
+        };
+        let spec = CsvSpec {
+            fields: vec![
+                CsvField::Tag("missing".into()), CsvField::Special("id".into()),
+                CsvField::Tag("name".into()), CsvField::Special("user".into()),
+            ],
+            header: false,
+            separator: "||".into(),
+        };
+        let mut b = Vec::new();
+        Printer::<Vec<u8>>::csv_item(&mut b, &spec, &Item::Node(&n), ID | TAGS, &GeomOut::default(), None);
+        assert_eq!(b, b"||18446744073709551615||\"a,\"\"b\"\"\nc\"||\n");
     }
 
     #[test]
