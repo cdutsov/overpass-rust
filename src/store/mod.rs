@@ -600,6 +600,7 @@ impl Db {
 
     /// Whether another process has the database open: each one holds a
     /// shared lock on the first byte of `lock.mdb`.
+    #[cfg(unix)]
     pub fn used_by_others(&self) -> Result<bool> {
         use rustix::process::{Flock, FlockType, fcntl_getlk};
         let f = std::fs::File::open(self.path().join("lock.mdb"))?;
@@ -607,6 +608,13 @@ impl Db {
         // Closing any descriptor of the file would drop this process's own lock.
         std::mem::forget(f);
         Ok(holder?.is_some())
+    }
+
+    /// The locks cannot be asked for here, so the database counts as used and
+    /// is never compacted.
+    #[cfg(not(unix))]
+    pub fn used_by_others(&self) -> Result<bool> {
+        Ok(true)
     }
 
     /// Lock held by a command that changes the data, until the file is
@@ -2178,6 +2186,7 @@ mod tests {
 
     /// `used_by_others` sees another process with the database open, and not
     /// this one. The other process is this test run again with STORE_HOLD set.
+    #[cfg(unix)]
     #[test]
     fn used_by_another_process() {
         use std::process::{Command, Stdio};

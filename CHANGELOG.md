@@ -141,6 +141,9 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Fixed
 
+- The program compiles for Windows. There, only Ctrl-C stops `serve`,
+  and `compact` refuses to run, because it cannot tell whether another
+  process has the database open.
 - `[adiff:]` no longer reports an element as created when it existed at the
   first date and only entered the result later, for example a road that got a
   `surface` tag. It is now always a `modify` action whose `<old>` part has the

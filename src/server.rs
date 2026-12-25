@@ -113,6 +113,7 @@ pub async fn serve(db: Arc<Db>, addr: &str, cfg: ServerConfig) -> anyhow::Result
     // On SIGTERM (docker stop) or Ctrl-C: stop accepting connections and let
     // running queries finish (within the stop grace period of the container).
     let shutdown = async {
+        #[cfg(unix)]
         let term = async {
             match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
                 Ok(mut s) => {
@@ -121,6 +122,9 @@ pub async fn serve(db: Arc<Db>, addr: &str, cfg: ServerConfig) -> anyhow::Result
                 Err(_) => std::future::pending::<()>().await,
             }
         };
+        // No SIGTERM elsewhere: Ctrl-C only.
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term => {}

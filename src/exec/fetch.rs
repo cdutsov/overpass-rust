@@ -504,6 +504,7 @@ const PREFETCH_BATCH: usize = 64 << 20;
 /// server) then waits for each read in turn. With the hint the reads of a
 /// batch overlap. Chunks less than 64 KiB apart are joined into one call;
 /// pages that are cached cost a page cache lookup.
+#[cfg(unix)]
 fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     const PAGE: usize = 4096;
     const GAP: usize = 16 * PAGE;
@@ -529,6 +530,9 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     }
     flush(cur);
 }
+
+#[cfg(not(unix))]
+fn prefetch<'a>(_: impl Iterator<Item = &'a [u8]>) {}
 
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
 /// bytes: the pages of the next batch are requested while the current one

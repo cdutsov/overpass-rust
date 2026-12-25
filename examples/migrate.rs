@@ -82,9 +82,16 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Bytes that are free on the disk of a directory.
+#[cfg(unix)]
 fn free_space(dir: &Path) -> Result<u64> {
     let disk = rustix::fs::statvfs(dir)?;
     Ok(disk.f_bavail * disk.f_frsize)
+}
+
+/// Elsewhere the free space is not known, and the copy starts anyway.
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> Result<u64> {
+    Ok(u64::MAX)
 }
 
 /// The copy is not larger than what the old database uses of its file.

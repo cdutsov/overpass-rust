@@ -386,7 +386,7 @@ impl Spool {
     }
 
     /// Bytes the spool file takes on disk.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, target_os = "linux"))]
     fn on_disk(&self) -> u64 {
         use std::os::unix::fs::MetadataExt;
         self.lock().file.as_ref().map_or(0, |f| f.metadata().unwrap().blocks() * 512)
@@ -428,6 +428,7 @@ mod tests {
 
     /// The hole reads as zeros and gives its blocks back; the bytes around
     /// it and the file length stay.
+    #[cfg(target_os = "linux")]
     #[test]
     fn hole_frees_its_blocks_only() {
         use std::os::unix::fs::{FileExt, MetadataExt};
@@ -619,7 +620,7 @@ mod tests {
         assert_eq!(b.used() + b2.used(), 0, "disk given back");
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")] // needs hole punching
     #[test]
     fn file_stays_within_the_budget_while_the_client_reads() {
         // a client that keeps reading, slower than the query writes: 200 MiB pass
