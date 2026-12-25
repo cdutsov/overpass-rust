@@ -890,7 +890,7 @@ impl Parser {
                 return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
             }
             if regex {
-                self.check_regex(line, &k)?;
+                self.check_regex(line, &k, Flags::default())?;
                 return Ok(Filter::NotKeyRegex(k));
             }
             return Ok(Filter::NotKey(k));
@@ -944,13 +944,13 @@ impl Parser {
                 if neg {
                     return self.static_err(line, "In the element \"has-kv\" regular expressions on keys cannot be combined with negation.");
                 }
-                self.check_regex(line, &key)?;
-                self.check_regex(line, &re)?;
+                self.check_regex(line, &key, flags)?;
+                self.check_regex(line, &re, flags)?;
                 Filter::KeyRegex { key, value: re, flags }
             } else if re.is_empty() {
                 Filter::HasKey(key)
             } else {
-                self.check_regex(line, &re)?;
+                self.check_regex(line, &re, flags)?;
                 Filter::Regex { key, re, flags, neg }
             }
         } else {
@@ -1772,7 +1772,7 @@ fn check_call(line: usize, name: &str, n: usize) -> Result<()> {
 const REGEX_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Parser {
-    fn check_regex(&mut self, line: usize, re: &str) -> Result<()> {
+    fn check_regex(&mut self, line: usize, re: &str, flags: Flags) -> Result<()> {
         #[cfg(test)]
         let budget = tests::REGEX_BUDGET_MS.get().map_or(REGEX_BUDGET, std::time::Duration::from_millis);
         #[cfg(not(test))]
@@ -1781,7 +1781,7 @@ impl Parser {
             bail!("line {line}: static error: The regular expressions of this query take too long to compile.");
         }
         let start = std::time::Instant::now();
-        let ok = crate::exec::filter::compile_regex(re, Flags::default()).is_ok();
+        let ok = crate::exec::filter::compile_regex(re, flags).is_ok();
         self.regex_time += start.elapsed();
         if !ok {
             bail!("line {line}: static error: Invalid regular expression: \"{re}\"");
@@ -2118,5 +2118,14 @@ mod tests {
         let e = parse(&q(200)).unwrap_err().to_string();
         REGEX_BUDGET_MS.set(None);
         assert_eq!(e, "line 1: static error: The regular expressions of this query take too long to compile.");
+    }
+
+    /// With `,i` a letter becomes a class: this one fits the size limit of a
+    /// regular expression without the flag only.
+    #[test]
+    fn regexes_are_checked_with_their_flags() {
+        assert!(parse("node[name~\"k{300000}\"];out;").is_ok());
+        let e = parse("node[name~\"k{300000}\",i];out;").unwrap_err().to_string();
+        assert_eq!(e, "line 1: static error: Invalid regular expression: \"k{300000}\"");
     }
 }
