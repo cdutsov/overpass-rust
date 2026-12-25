@@ -21,7 +21,8 @@ Modified from Overpass API 0.7.62 from 30 October 2026 on:
 - Translated from C++ to Rust, in whole or in part:
     src/exec/areageom.rs     core/type_area.h, data/collect_members.cc,
                              statements/make_area.cc
-    src/geo.rs               core/index_computations.h
+    src/exec/eval/geomfn.rs  core/geometry.cc
+    src/geo.rs               core/index_computations.h, core/geometry.cc
     src/exec/query.rs        statements/around.cc, statements/polygon_query.cc
 - docs/spec/ describes behaviour extracted from the C++ sources, and the rest
   of the program follows those specs.
