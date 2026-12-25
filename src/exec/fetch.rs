@@ -13,6 +13,7 @@ use crate::update::Stored;
 use anyhow::Result;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell as TimeCell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Chunks below this count are decoded on the calling thread.
 const PAR_THRESHOLD: usize = 8;
@@ -258,6 +259,39 @@ impl Limits {
     /// Candidate pairs the memory budget has room for.
     fn pairs_room(&self) -> usize {
         self.mem.as_ref().map_or(usize::MAX, |m| (m.room() / PAIR_BYTES) as usize)
+    }
+}
+
+/// One bit for each id, set by several threads. With more ids than bits,
+/// some share one: `has` can then hold for an id that was not set.
+struct IdBits(Box<[AtomicU64]>);
+
+impl IdBits {
+    /// The bits, a power of two, that fit into the memory of so many pairs,
+    /// at most 2^32: one for each way id, a third of one for each node id.
+    fn size_in(pairs: usize) -> usize {
+        let bits = pairs.min(1 << 25) * PAIR_BYTES as usize * 8;
+        1 << bits.max(64).ilog2()
+    }
+
+    fn new(bits: usize) -> IdBits {
+        // SAFETY: a zeroed AtomicU64 is valid. The pages of bits that are
+        // never set stay unused.
+        IdBits(unsafe { Box::new_zeroed_slice(bits / 64).assume_init() })
+    }
+
+    fn at(&self, id: Id) -> (&AtomicU64, u64) {
+        (&self.0[(id / 64) as usize & (self.0.len() - 1)], 1 << (id % 64))
+    }
+
+    fn set(&self, id: Id) {
+        let (word, bit) = self.at(id);
+        word.fetch_or(bit, Relaxed);
+    }
+
+    fn has(&self, id: Id) -> bool {
+        let (word, bit) = self.at(id);
+        word.load(Relaxed) & bit != 0
     }
 }
 
@@ -1065,7 +1099,7 @@ impl<'s> Fetch<'s> {
     /// restricts the cells. Entries with truncated keys or values are always
     /// included; callers verify candidates against the element.
     pub fn tag_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>) -> Result<Vec<(Cell, Id)>> {
-        if let Some(mut out) = self.tag_candidates_par(kind, f, ranges, |_| true, usize::MAX)? {
+        if let Some(mut out) = self.tag_candidates_par(kind, f, ranges, par_scan_values(), |cell, ids, out| out.extend(ids.iter().map(|id| (cell, *id))), usize::MAX)? {
             self.limits.check()?;
             out.sort_unstable();
             out.dedup();
@@ -1174,64 +1208,110 @@ impl<'s> Fetch<'s> {
     /// once more than `max` are kept. On several threads where the key has
     /// many values (`tag_candidates_par`).
     pub fn tag_candidates_in(&self, kind: Kind, f: &TagFilter, within: Option<&[CodeRange]>, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
-        if let Some(mut out) = self.tag_candidates_par(kind, f, None, |cell| within.is_none_or(|r| cell_in_ranges(cell, r)), max)? {
-            if out.len() > max {
-                return Ok(None);
-            }
-            self.limits.check()?;
-            out.sort_unstable();
-            out.dedup();
-            return Ok(Some(out));
-        }
-        let mut out = Vec::new();
-        let mut n = 0u32;
-        let mut over = false;
-        self.scan_candidates(kind, f, None, || true, |cell, ids| {
-            n = n.wrapping_add(1);
-            if n % 4096 == 0 {
-                self.limits.check()?;
-            }
+        self.read_list(kind, f, par_scan_values(), max, |cell, ids, out| {
             if within.is_none_or(|r| cell_in_ranges(cell, r)) {
-                self.limits.account_pairs(ids.len())?;
                 out.extend(ids.iter().map(|id| (cell, *id)));
-                if out.len() > max {
-                    over = true;
-                    return Ok(Scan::Stop);
-                }
             }
-            Ok(Scan::Next)
-        })?;
-        if over {
+        })
+    }
+
+    /// The pairs that the tag index lists for every one of the filters, and
+    /// a few that it does not (`IdBits`). Each list is read once, and only
+    /// the pairs of the last one are held.
+    pub fn tag_candidates_all(&self, kind: Kind, filters: &[&TagFilter], within: Option<&[CodeRange]>) -> Result<Vec<(Cell, Id)>> {
+        let values = if filters.len() > 1 { 0 } else { par_scan_values() };
+        let bits = IdBits::size_in(self.limits.pairs_room() / 3);
+        // at most two at a time: the ids found so far, and those of them in
+        // the next list
+        let held = (filters.len() - 1).min(2) * bits;
+        let scope = self.limits.mem_scope();
+        self.limits.account_pairs(held / 8 / PAIR_BYTES as usize)?;
+        let mut found: Option<IdBits> = None;
+        let mut out = Vec::new();
+        for (i, f) in filters.iter().enumerate() {
+            let next = (i + 1 < filters.len()).then(|| IdBits::new(bits));
+            out = self.read_list(kind, f, values, usize::MAX, |cell, ids, out| {
+                if within.is_none_or(|r| cell_in_ranges(cell, r)) {
+                    let both = ids.iter().filter(|id| found.as_ref().is_none_or(|b| b.has(**id)));
+                    match &next {
+                        Some(b) => both.for_each(|id| b.set(*id)),
+                        None => out.extend(both.map(|id| (cell, *id))),
+                    }
+                }
+            })?.unwrap_or_default();
+            found = next;
+        }
+        drop(scope);
+        self.limits.account_pairs(out.len())?;
+        Ok(out)
+    }
+
+    /// The pairs that `keep` takes from the tag index entries of a filter,
+    /// sorted, or None once they are more than `max`.
+    fn read_list(&self, kind: Kind, f: &TagFilter, values: usize, max: usize, keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
+        let scope = self.limits.mem_scope();
+        let mut out = match self.tag_candidates_par(kind, f, None, values, &keep, max)? {
+            Some(out) => out,
+            None => {
+                let mut out = Vec::new();
+                let mut n = 0u32;
+                self.scan_candidates(kind, f, None, || true, |cell, ids| {
+                    n = n.wrapping_add(1);
+                    if n % 4096 == 0 {
+                        self.limits.check()?;
+                    }
+                    let before = out.len();
+                    keep(cell, ids, &mut out);
+                    if out.len() > before {
+                        self.limits.account_pairs(out.len() - before)?;
+                    }
+                    Ok(if out.len() > max { Scan::Stop } else { Scan::Next })
+                })?;
+                out
+            }
+        };
+        drop(scope);
+        if out.len() > max {
             return Ok(None);
         }
         self.limits.check()?;
+        self.limits.account_pairs(out.len())?;
         out.sort_unstable();
         out.dedup();
         Ok(Some(out))
     }
 
     /// `tag_candidates` on several threads (`Snapshot::scan_tags_par`) for
-    /// a regex or `[key]` filter on a key with more than `par_scan_values()`
-    /// values: such a scan reads many index pages, mostly from disk, and a
+    /// a regex or `[key]` filter on a key with more than `limit` values:
+    /// such a scan reads many index pages, mostly from disk, and a
     /// thread waits for each read (`nwr["website"~"example",i]` reads
     /// 10^5 pages). Counting the values first reads the start of the scan,
-    /// which the threads then find in memory. None: the filter is of
+    /// which the threads then find in memory. With a `limit` of 0, for a
+    /// list known to be long, also for `key=value`. None: the filter is of
     /// another kind, the key has fewer values, or the threads cannot read
     /// the same snapshot; the caller scans on its own thread.
     /// The threads stop once more than `max` pairs are kept, and then
     /// return more than `max`.
-    fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, keep: impl Fn(Cell) -> bool + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, limit: usize, keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
         if self.time() != NOW {
             return Ok(None);
         }
+        let index_part = |s: &str| {
+            let mut out = Vec::new();
+            crate::store::index_part(s, &mut out);
+            out
+        };
+        let values: Option<Vec<Vec<u8>>>;
         let (key, re, prefixes) = match f {
             TagFilter::HasKey(key) => (key, None, None),
             TagFilter::Regex { key, re, neg: false, prefixes, .. } => (key, Some(re), prefixes.as_deref()),
+            TagFilter::Eq(key, vs) if limit == 0 => {
+                values = Some(vs.iter().map(|v| index_part(v)).collect());
+                (key, None, values.as_deref())
+            }
             _ => return Ok(None),
         };
-        let mut k = Vec::new();
-        crate::store::index_part(key, &mut k);
-        let limit = par_scan_values();
+        let k = index_part(key);
         let mut n = 0usize;
         let r = self.snap.scan_tags_matching(kind, Index::Current, &k, prefixes, ranges, |_| {
             n += 1;
@@ -1244,7 +1324,10 @@ impl<'s> Fetch<'s> {
         let limits = &self.limits;
         // Values failing the regex are skipped as a whole (`scan_candidates`).
         let pairs = re.and_then(FirstPairs::of);
-        let accept = |val: &[u8]| re.is_none_or(|re| value_passes(re, pairs.as_ref(), val));
+        let accept = |val: &[u8]| match (f, re) {
+            (TagFilter::Eq(..), _) => prefixes.is_some_and(|p| p.iter().any(|p| p == val)),
+            (_, re) => re.is_none_or(|re| value_passes(re, pairs.as_ref(), val)),
+        };
         // The threads stop past the pairs the memory budget has room for;
         // more than that is then an error.
         let out = self.snap.scan_tags_par(kind, &k, prefixes, ranges, SCAN_THREADS, max.min(limits.pairs_room()), || limits.expired(), accept, keep)?;
@@ -2174,6 +2257,18 @@ mod tests {
             stop.store(true, SeqCst);
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn id_bits_hold_what_was_set() {
+        for pairs in [0, 1, 1000] {
+            let bits = IdBits::new(IdBits::size_in(pairs));
+            let ids = [0, 1, 63, 64, 5000, 1 << 32, Id::MAX];
+            ids.iter().for_each(|id| bits.set(*id));
+            assert!(ids.iter().all(|id| bits.has(*id)));
+            assert_eq!(bits.has(4032), pairs < 1000, "{pairs}");
+        }
+        assert_eq!(IdBits::size_in(usize::MAX), 1 << 32);
     }
 
     /// A key alone lists every element that has it: the list counts
