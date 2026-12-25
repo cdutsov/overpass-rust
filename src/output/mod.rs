@@ -295,12 +295,20 @@ pub fn escape_json(s: &str, out: &mut Vec<u8>) {
     })
 }
 
-pub fn escape_csv(s: &str) -> String {
+fn put_csv(b: &mut Vec<u8>, s: &str) {
     if s.contains(['\n', ',', '"']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+        b.push(b'"');
+        escape_with(s, b, |c| (c == b'"').then_some(b"\"\""));
+        b.push(b'"');
     } else {
-        s.to_string()
+        b.extend_from_slice(s.as_bytes());
     }
+}
+
+pub fn escape_csv(s: &str) -> String {
+    let mut b = Vec::with_capacity(s.len());
+    put_csv(&mut b, s);
+    String::from_utf8(b).expect("quoting preserves UTF-8")
 }
 
 /// Bounds of a set of points with the C++ `calc_bounds` antimeridian rule.
@@ -1097,56 +1105,52 @@ impl<W: Write> Printer<W> {
         };
         let is_count = tname == "count" && matches!(item, Item::Derived { .. });
         let lookup = |k: &str| tags.get(k);
-        let mut cols = Vec::with_capacity(spec.fields.len());
-        for field in &spec.fields {
-            let v = match field {
+        for (i, field) in spec.fields.iter().enumerate() {
+            if i != 0 {
+                b.extend_from_slice(spec.separator.as_bytes());
+            }
+            match field {
                 CsvField::Tag(key) => {
-                    if fl & TAGS != 0 {
-                        lookup(key).map(escape_csv).unwrap_or_default()
-                    } else {
-                        String::new()
+                    if fl & TAGS != 0 && let Some(v) = lookup(key) {
+                        put_csv(b, v);
                     }
                 }
                 CsvField::Special(special) => match special.as_str() {
-                    "id" => {
-                        if fl & ID != 0 {
-                            id.to_string()
-                        } else {
-                            String::new()
+                    "id" if fl & ID != 0 => put_u64(b, id),
+                    "otype" => b.push(match item {
+                        Item::Node(_) => b'1',
+                        Item::Way(_) => b'2',
+                        Item::Relation(_) => b'3',
+                        Item::Derived { .. } => b'4',
+                    }),
+                    "type" => b.extend_from_slice(tname.as_bytes()),
+                    "lat" | "lon" => {
+                        if let Some((lat, lon)) = center {
+                            put_f7(b, if special == "lat" { lat } else { lon });
                         }
                     }
-                    "otype" => match item {
-                        Item::Node(_) => "1".into(),
-                        Item::Way(_) => "2".into(),
-                        Item::Relation(_) => "3".into(),
-                        Item::Derived { .. } => "4".into(),
-                    },
-                    "type" => tname.to_string(),
-                    "lat" => center.map(|c| fmt7(c.0)).unwrap_or_default(),
-                    "lon" => center.map(|c| fmt7(c.1)).unwrap_or_default(),
-                    "version" | "timestamp" | "changeset" | "uid" | "user" => match (meta, fl & META != 0) {
-                        (Some(m), true) => match special.as_str() {
-                            "version" => m.meta.version.to_string(),
-                            "timestamp" => format_timestamp(m.meta.timestamp),
-                            "changeset" => m.meta.changeset.to_string(),
-                            "uid" => m.meta.uid.to_string(),
-                            _ => m.user.unwrap_or("").to_string(),
-                        },
-                        _ => String::new(),
-                    },
+                    "version" | "timestamp" | "changeset" | "uid" | "user" if fl & META != 0 => {
+                        if let Some(m) = meta {
+                            match special.as_str() {
+                                "version" => put_u64(b, u64::from(m.meta.version)),
+                                "timestamp" => put_timestamp(b, m.meta.timestamp),
+                                "changeset" => put_u64(b, m.meta.changeset),
+                                "uid" => put_u64(b, u64::from(m.meta.uid)),
+                                _ => b.extend_from_slice(m.user.unwrap_or("").as_bytes()),
+                            }
+                        }
+                    }
                     "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas" if is_count => {
                         let key = match special.as_str() {
                             "count" => "total",
                             s => &s[6..],
                         };
-                        lookup(key).unwrap_or("0").to_string()
+                        b.extend_from_slice(lookup(key).unwrap_or("0").as_bytes());
                     }
-                    _ => String::new(),
+                    _ => {}
                 },
-            };
-            cols.push(v);
+            }
         }
-        b.extend_from_slice(cols.join(&spec.separator).as_bytes());
         b.push(b'\n');
     }
 }
@@ -1358,6 +1362,25 @@ mod tests {
             }
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
         });
+    }
+
+    #[test]
+    fn csv_empty_fields_and_quotes() {
+        let n = Node {
+            expires: crate::model::NOW, id: u64::MAX, pos: Pt::from_ll(47.0, 8.0),
+            tags: Tags::from_pairs([("name", "a,\"b\"\nc")]),
+        };
+        let spec = CsvSpec {
+            fields: vec![
+                CsvField::Tag("missing".into()), CsvField::Special("id".into()),
+                CsvField::Tag("name".into()), CsvField::Special("user".into()),
+            ],
+            header: false,
+            separator: "||".into(),
+        };
+        let mut b = Vec::new();
+        Printer::<Vec<u8>>::csv_item(&mut b, &spec, &Item::Node(&n), ID | TAGS, &GeomOut::default(), None);
+        assert_eq!(b, b"||18446744073709551615||\"a,\"\"b\"\"\nc\"||\n");
     }
 
     #[test]
