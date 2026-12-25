@@ -947,7 +947,7 @@ impl<'s, W: Write> Engine<'s, W> {
             // do not each cost a merge.
             let large = self.stored_bytes() > self.memory_limit() / 2 && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
             // the end merges the last part without a copy
-            if i + 1 == stmts.len() || (!many && !large && parts_bytes <= self.memory_limit() / 4) {
+            if i + 1 == stmts.len() || (acc.is_none() && parts.len() == 1) || (!many && !large && parts_bytes <= self.memory_limit() / 4) {
                 continue;
             }
             acc = Some(self.merged(acc.take(), &mut parts, acc_len + parts_len, acc_bytes + parts_bytes));
