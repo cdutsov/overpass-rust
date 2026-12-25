@@ -132,6 +132,10 @@ reproduces.
   as on Overpass API. Before, `[name~"^[^^a]",i]` found only names that start
   with `a` or `A`, and `[a^-z]` read the range from `^` to `z` as three
   characters.
+- While an import is running, `serve`, `query`, `info` and `check-ways` say so.
+  Before, they reported that the import did not finish and told you to delete
+  the database. `import`, `update`, `replicate` and `check-ways --repair` now
+  exit at once with an error, where they used to wait for the import.
 
 ## 0.4.0 (2026-12-23)
 
