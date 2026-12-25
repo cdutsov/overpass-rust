@@ -45,8 +45,11 @@ work with overpass-rust; the README lists where the answers differ.
   database once with the script `examples/migrate.rs`:
   `cargo run --release --example migrate OLD NEW` writes a converted copy. The
   old database can be served and updated meanwhile, and `replicate` on the copy
-  continues where the copy ends. The disk needs room for both. This version
-  refuses databases in the old format, and earlier versions refuse the new one.
+  continues where the copy ends. The disk needs room for both, and the old
+  database grows with each diff during the conversion. If you stop the script,
+  delete the copy and run `overpass info` on the old database with the version
+  that serves it, or it can go on growing. This version refuses databases in
+  the old format, and earlier versions refuse the new one.
 - `out qt`, `foreach` and `convert` return ways, relations and areas in a
   different order: by their place in the database of overpass-rust. Until now
   they followed the order of Overpass API, which needed an extra number for
