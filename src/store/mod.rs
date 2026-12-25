@@ -1111,7 +1111,7 @@ impl<'e> Snapshot<'e> {
     }
 
     /// The (cell, id) pairs of the values of `key` (with one of `prefixes`)
-    /// that pass `accept`, in cells in `ranges` that pass `keep`, read on
+    /// that pass `accept`, in cells in `ranges`, that `keep` adds, read on
     /// `threads` threads: the pages of a key with many values are mostly
     /// read from disk, one at a time per thread. Each thread has its own
     /// read transaction on this snapshot (fewer threads when `SIBLING_CAP`
@@ -1122,7 +1122,7 @@ impl<'e> Snapshot<'e> {
     /// the same data. `stop` ends the scan early (out of time); so does a
     /// count of pairs over `max`, and then more than `max` are returned.
     #[allow(clippy::too_many_arguments)]
-    pub fn scan_tags_par(&self, kind: Kind, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, threads: usize, max: usize, stop: impl Fn() -> bool + Sync, accept: impl Fn(&[u8]) -> bool + Sync, keep: impl Fn(Cell) -> bool + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
+    pub fn scan_tags_par(&self, kind: Kind, key: &[u8], prefixes: Option<&[Vec<u8>]>, ranges: Option<&[CodeRange]>, threads: usize, max: usize, stop: impl Fn() -> bool + Sync, accept: impl Fn(&[u8]) -> bool + Sync, keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
         use std::sync::Mutex;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         // Extra transactions within the cap (all queries together).
@@ -1192,8 +1192,8 @@ impl<'e> Snapshot<'e> {
                 if busy.load(SeqCst) == 0 || halt() {
                     return None;
                 }
-                // A walker cannot be split while it reads a value with
-                // many entries (highway=residential).
+                // With ranges a walker cannot be split while it reads a
+                // value with many entries (highway=residential).
                 std::thread::sleep(std::time::Duration::from_micros(wait));
                 wait = (wait * 2).min(5000);
             }
@@ -1236,13 +1236,13 @@ impl<'e> Snapshot<'e> {
                     if tick() {
                         return Ok(Scan::Stop);
                     }
-                    if keep(cell) {
-                        out.extend(ids.iter().map(|id| (cell, *id)));
-                        if kept.fetch_add(ids.len(), SeqCst) + ids.len() > max {
-                            over.store(true, SeqCst);
-                            stopped.set(true);
-                            return Ok(Scan::Stop);
-                        }
+                    let before = out.len();
+                    keep(cell, ids, &mut out);
+                    let new = out.len() - before;
+                    if new > 0 && kept.fetch_add(new, SeqCst) + new > max {
+                        over.store(true, SeqCst);
+                        stopped.set(true);
+                        return Ok(Scan::Stop);
                     }
                     Ok(Scan::Next)
                 });
@@ -1320,11 +1320,20 @@ impl<'e> Snapshot<'e> {
                     continue;
                 }
                 let p = &k[..k.len() - 5];
+                // Without ranges a part may begin and end within a value.
+                if let Some(part) = part && ranges.is_none() {
+                    let mut g = part.lock().unwrap();
+                    if k >= g.hi.as_slice() {
+                        return Ok(Scan::Next);
+                    }
+                    g.at.clear();
+                    g.at.extend_from_slice(k);
+                }
                 if p != cur.as_slice() {
                     if memchr0(&p[vstart..p.len() - 1]).is_some() {
                         continue;
                     }
-                    if let Some(part) = part {
+                    if let Some(part) = part && ranges.is_some() {
                         // A value whose entries begin before `lo` belongs
                         // to the part below.
                         if p < lo {

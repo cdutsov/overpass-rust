@@ -125,6 +125,17 @@ work with overpass-rust; the README lists where the answers differ.
   out first. Overpass API does not look at the id, so it can report an element
   as deleted that is still there.
 
+### Faster
+
+- Queries without a region whose filters all match many elements take less
+  time and memory. `way[building][name][highway]` ran out of memory and now
+  takes 3 seconds on the planet, and `way[natural=water][name]` takes 4
+  seconds instead of 11. The server loaded every element that matches one of
+  the filters and tested the others on it. Now it first compares the lists of
+  all the filters in the tag index and loads only the elements that are in
+  each of them. This also applies to key and regular expression filters in a
+  region the size of a continent, but not to queries with `[date:]`.
+
 ### Fixed
 
 - `[adiff:]` no longer reports an element as created when it existed at the
