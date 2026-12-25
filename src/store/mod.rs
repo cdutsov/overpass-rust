@@ -1864,6 +1864,20 @@ impl<'e> WriteTxn<'e> {
         Ok(set)
     }
 
+    /// Read each bucket once, including changes waiting for the next flush.
+    pub(crate) fn collect_parent_relations(&self, mtype: ElemType, mut ids: Vec<Id>, out: &mut BTreeSet<Id>) -> Result<()> {
+        ids.sort_unstable();
+        ids.dedup();
+        for group in ids.chunk_by(|a, b| *a >> 8 == *b >> 8) {
+            let members = self.member_bucket(mtype.code(), group[0] >> 8)?;
+            for id in group {
+                let lo = (*id & 255) as u8;
+                out.extend(members.range((lo, 0)..=(lo, Id::MAX)).map(|e| e.1));
+            }
+        }
+        Ok(())
+    }
+
     pub fn relations_with_member(&self, mtype: ElemType, id: Id) -> Result<Vec<Id>> {
         let lo = (id & 255) as u8;
         Ok(self.member_bucket(mtype.code(), id >> 8)?.range((lo, 0)..=(lo, Id::MAX)).map(|e| e.1).collect())
@@ -2175,6 +2189,30 @@ fn area_block_key(tile: u32, id: u32) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_relations_include_pending_changes() {
+        let dir = std::env::temp_dir().join(format!("member-batches-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let db = Db::open(&dir).unwrap();
+            let mut txn = db.write().unwrap();
+            txn.relmember_add(ElemType::Node, 254, 1).unwrap();
+            txn.relmember_add(ElemType::Node, 255, 2).unwrap();
+            txn.relmember_add(ElemType::Node, 256, 3).unwrap();
+            txn.relmember_add(ElemType::Node, 257, 4).unwrap();
+            txn.relmember_add(ElemType::Way, 255, 5).unwrap();
+            txn.flush_indexes().unwrap();
+            txn.relmember_remove(ElemType::Node, 255, 2).unwrap();
+            txn.relmember_add(ElemType::Node, 255, 6).unwrap();
+            let mut rels = BTreeSet::new();
+            txn.collect_parent_relations(ElemType::Node, vec![256, 255, 255], &mut rels).unwrap();
+            assert_eq!(rels, BTreeSet::from([3, 6]));
+            txn.collect_parent_relations(ElemType::Way, vec![255], &mut rels).unwrap();
+            assert_eq!(rels, BTreeSet::from([3, 5, 6]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// `used_by_others` sees another process with the database open, and not
     /// this one. The other process is this test run again with STORE_HOLD set.
