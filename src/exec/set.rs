@@ -91,11 +91,15 @@ impl HasId for Area {
 }
 
 /// The order of `out qt`, `foreach` and `convert`: current elements before
-/// past ones, then by place on the map.
+/// past ones, then by place on the map. The elements of a set come by id and
+/// keep that order in a cell. The cell of a way is worked out once: that
+/// takes longer than the sorting.
 pub fn sort_by_place<T: HasId>(v: &mut [&T]) {
-    v.sort_unstable_by_key(|e| {
+    #[cfg(test)]
+    assert!(v.is_sorted_by_key(|e| e.key()));
+    v.sort_by_cached_key(|e| {
         let cell = e.cell();
-        (e.key().1 != NOW, cell.code, cell.level, e.key())
+        (e.key().1 != NOW, cell.code, cell.level)
     });
 }
 
@@ -474,6 +478,32 @@ mod tests {
         v.sort_by_key(|n| n.id);
         v.dedup_by_key(|n| n.id);
         v
+    }
+
+    #[test]
+    fn sorting_by_place_works_out_each_cell_once() {
+        struct Counted(Id, Stamp, u32, std::cell::Cell<u32>);
+        impl HasId for Counted {
+            fn id(&self) -> Id {
+                self.0
+            }
+            fn key(&self) -> (Id, Stamp) {
+                (self.0, self.1)
+            }
+            fn cell(&self) -> Cell {
+                self.3.set(self.3.get() + 1);
+                Cell { level: 16, code: self.2 }
+            }
+        }
+        // 1000 ids in 7 cells, some with a past state
+        let all: Vec<Counted> = (0..1000).flat_map(|id| {
+            let past = (id % 3 == 0).then(|| Counted(id, 5, id as u32 % 7, Default::default()));
+            past.into_iter().chain([Counted(id, NOW, id as u32 % 7, Default::default())])
+        }).collect();
+        let mut by_place: Vec<&Counted> = all.iter().collect();
+        sort_by_place(&mut by_place);
+        assert!(by_place.is_sorted_by_key(|e| (e.1 != NOW, e.2, e.0)));
+        assert!(all.iter().all(|e| e.3.get() == 1));
     }
 
     fn derived(id: Id, v: &str) -> Derived {
