@@ -584,8 +584,9 @@ The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with
 - Points are rounded to the output grid of 1e-7°. An edge longer than 0.02° gets a point every 0.02°
   or less of its great circle. A crossing halfway between grid points rounds east or north,
   whichever way the lines run.
-- Edges are cut where they cross, touch or overlap. The inside is what an odd number of lines
-  surrounds, as in C++. An edge that is there twice disappears.
+- Edges are cut where they cross, touch or overlap. An edge that passes an end or a crossing of
+  others within the same unit of the grid goes through that point. The inside is what an odd number
+  of lines surrounds, as in C++. An edge that is there twice disappears.
 - Rings do not pass a point twice. Outer rings run counterclockwise and come first, holes run
   clockwise. A ring starts at its westernmost point.
 - The server puts all rings side by side in longitude, starting after the widest gap between them.
