@@ -4,9 +4,6 @@
 //! which are merged on reading.
 
 use anyhow::{Context, Result};
-use flate2::Compression;
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -137,13 +134,11 @@ impl Sorter {
 const SEGMENT_BYTES: usize = 1 << 20;
 /// Segments compressed at once, in parallel.
 const SEGMENTS_AT_ONCE: usize = 16;
-/// Deflate level of the runs: they take a fifth less space than with lz4,
-/// which matters where the runs of a phase sit beside the lookup files at
-/// the peak of a history import.
-const LEVEL: u32 = 2;
+/// Zstd level of the runs: level 3 takes more CPU time and hardly less space.
+const LEVEL: i32 = 1;
 
 /// A run file: segments of `varint(compressed length) varint(length)` and
-/// the deflated records. A record is `varint(bytes shared with the key
+/// the records packed with zstd. A record is `varint(bytes shared with the key
 /// before) varint(rest of the key) varint(value length)`, the rest of the
 /// key and the value.
 struct RunWriter {
@@ -187,15 +182,7 @@ impl RunWriter {
     }
 
     fn write_ready(&mut self) -> Result<()> {
-        let packed: Vec<std::io::Result<Vec<u8>>> = self
-            .ready
-            .par_iter()
-            .map(|raw| {
-                let mut e = DeflateEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::new(LEVEL));
-                e.write_all(raw)?;
-                e.finish()
-            })
-            .collect();
+        let packed: Vec<std::io::Result<Vec<u8>>> = self.ready.par_iter().map(|raw| zstd::bulk::compress(raw, LEVEL)).collect();
         let mut head = Vec::with_capacity(20);
         for (raw, c) in self.ready.drain(..).zip(packed) {
             let c = c?;
@@ -214,9 +201,8 @@ impl RunWriter {
             self.ready.push(last);
         }
         self.write_ready()?;
-        let f = self.f.into_inner().map_err(|e| e.into_error())?;
-        f.sync_data().ok();
-        Ok(())
+        // Not synced: after a crash the import starts again without the runs.
+        Ok(self.f.flush()?)
     }
 }
 
@@ -315,7 +301,10 @@ impl RunReader {
         self.packed.resize(clen as usize, 0);
         self.r.read_exact(&mut self.packed)?;
         self.seg.resize(len as usize, 0);
-        DeflateDecoder::new(&self.packed[..]).read_exact(&mut self.seg).context("corrupt sort run")?;
+        let n = zstd::bulk::decompress_to_buffer(&self.packed, &mut self.seg[..]).context("corrupt sort run")?;
+        if n != self.seg.len() {
+            anyhow::bail!("corrupt sort run");
+        }
         self.pos = 0;
         Ok(true)
     }

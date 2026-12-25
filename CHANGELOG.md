@@ -138,6 +138,9 @@ work with overpass-rust; the README lists where the answers differ.
 - Queries that need a few elements from many places, such as a list of ids or
   the ways of some nodes, take up to 15% less time. The server now reads the
   wanted elements of a chunk without decoding the elements in between.
+- Imports larger than the memory for sorting take less time. Their temporary
+  files are compressed with zstd instead of deflate, and the import does not
+  wait until they are on the disk.
 
 ### Fixed
 
