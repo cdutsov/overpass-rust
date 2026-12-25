@@ -69,8 +69,8 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 - A change to the stored encoding makes existing databases unreadable, and importing the planet again takes
   long. Avoid it where you can. Otherwise change the format version in `src/store/mod.rs` and say so in the
   pull request.
-- `src/geo.rs`, `src/exec/query.rs` and `src/exec/areageom.rs` contain code translated from Overpass API. Keep
-  their licence headers. List any further translated code in `NOTICE`.
+- `src/geo.rs`, `src/exec/query.rs`, `src/exec/areageom.rs` and `src/exec/eval/geomfn.rs` contain code translated
+  from Overpass API. Keep their licence headers. List any further translated code in `NOTICE`.
 - Keep changes small and simple. Add a dependency only when it is needed, and commit `Cargo.lock` with it.
 
 ## Tests

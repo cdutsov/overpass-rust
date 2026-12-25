@@ -1,8 +1,8 @@
 # Changelog
 
 The changes in each release of overpass-rust, newest first. "Overpass API"
-here means the C++ server, version 0.7.62, whose answers overpass-rust
-reproduces.
+here means the C++ server, version 0.7.62. Queries and clients written for it
+work with overpass-rust; the README lists where the answers differ.
 
 ## Unreleased
 
@@ -59,9 +59,10 @@ reproduces.
 - `out geom` with a box returns an empty list for a member way of a relation
   when all its nodes are outside the box. Before, some of these ways had a
   list of `null`.
-- `[diff:]` and `[adiff:]` with a box in `out geom` list an element that moved
-  only when the part inside the box changed. Before, some elements that moved
-  outside the box were listed as well, with the same `<old>` and `<new>`.
+- `[diff:]` and `[adiff:]` with a box in `out geom` list a way or relation that
+  moved only when its part inside the box changed. Before, some that moved
+  outside the box were listed as well, with the same `<old>` and `<new>`. A
+  node that moved is always listed.
 - `[name=""]` finds the elements that have a `name` tag with an empty value,
   and `[name!=""]` all others, also those without a name. Before, both filters
   were ignored, as on Overpass API: `node(1)[name=""]` returned node 1. An

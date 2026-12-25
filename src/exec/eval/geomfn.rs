@@ -1,3 +1,7 @@
+// Contains code translated from C++ to Rust in 2026 from Overpass API,
+// Copyright 2008-2018 Roland Olbricht et al. Modified by Chavdar Dutsov.
+// GNU Affero General Public License, version 3 or later. See LICENSE and NOTICE.
+
 //! Geometry functions of the evaluator: `length`, `trace`, `hull`, `poly`
 //! (docs/spec/evaluators.md §10).
 
