@@ -435,10 +435,7 @@ impl DGeom {
             DGeom::Point(p) => Some((p.0, p.1, p.0, p.1)),
             DGeom::LineString(pts) => Some(calc_bounds(pts.iter()).unwrap_or(INVALID_BOUNDS)),
             DGeom::Polygon(rings) => Some(calc_bounds(rings.iter().flatten()).unwrap_or(INVALID_BOUNDS)),
-            DGeom::PartialWay(pts) => {
-                let v: Vec<LatLon> = pts.iter().flatten().copied().collect();
-                calc_bounds(v.iter())
-            }
+            DGeom::PartialWay(pts) => calc_bounds(pts.iter().flatten()),
             DGeom::Collection(parts) | DGeom::PartialRel(parts) => {
                 if matches!(self, DGeom::PartialRel(_)) && !self.has_coords() {
                     return None;
@@ -1045,8 +1042,7 @@ impl<W: Write> Printer<W> {
                     if fl & GEOMETRY != 0 && d.center().is_some() {
                         b.extend_from_slice(b",\n  \"geometry\": ");
                         json_dgeom(b, d, "  ");
-                    } else if fl & BOUNDS != 0 && d.bounds().is_some() {
-                        let bb = d.bounds().unwrap();
+                    } else if fl & BOUNDS != 0 && let Some(bb) = d.bounds() {
                         let (s, w, n, e) = (F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
                         w!(
                             b,
@@ -1204,39 +1200,36 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
             *open = true;
         }
     };
-    if fl & GEOMETRY != 0 && g.components().is_some() {
+    if fl & GEOMETRY != 0 && let Some(parts) = g.components() {
         opn(b, open);
         let inner = format!("{pad}  ");
-        for c in g.components().unwrap() {
+        for c in parts {
             w!(b, "{pad}<group>\n");
             xml_dgeom(b, c, fl, open, &inner);
             w!(b, "{pad}</group>\n");
         }
-    } else if fl & GEOMETRY != 0 && g.line().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some(line) = g.line() {
         opn(b, open);
-        for (lat, lon) in g.line().unwrap() {
+        for (lat, lon) in line {
             w!(b, "{pad}<vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
         }
-    } else if fl & GEOMETRY != 0 && g.multiline().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some(rings) = g.multiline() {
         opn(b, open);
-        for ring in g.multiline().unwrap() {
+        for ring in rings {
             w!(b, "{pad}<linestring>\n");
             for (lat, lon) in ring {
                 w!(b, "{pad}  <vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
             }
             w!(b, "{pad}</linestring>\n");
         }
-    } else if fl & GEOMETRY != 0 && g.center().is_some() {
+    } else if fl & GEOMETRY != 0 && let Some((lat, lon)) = g.center() {
         opn(b, open);
-        let (lat, lon) = g.center().unwrap();
         w!(b, "{pad}<point lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
-    } else if fl & BOUNDS != 0 && g.bounds().is_some() {
+    } else if fl & BOUNDS != 0 && let Some(bb) = g.bounds() {
         opn(b, open);
-        let bb = g.bounds().unwrap();
         w!(b, "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
-    } else if fl & CENTER != 0 && g.center().is_some() {
+    } else if fl & CENTER != 0 && let Some((lat, lon)) = g.center() {
         opn(b, open);
-        let (lat, lon) = g.center().unwrap();
         w!(b, "{pad}<center lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
     }
 }
@@ -1293,6 +1286,19 @@ fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
 mod tests {
     use super::*;
     use crate::geo::Pt;
+
+    #[test]
+    fn partial_way_xml_keeps_the_breaks() {
+        let p = Some((1.0, 2.0));
+        let mut b = Vec::new();
+        let mut open = false;
+        xml_dgeom(&mut b, &DGeom::PartialWay(vec![None, p, None]), GEOMETRY, &mut open, "");
+        assert_eq!(b, b">\n<vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n");
+        b.clear();
+        xml_dgeom(&mut b, &DGeom::PartialWay(vec![p, None, p]), GEOMETRY, &mut open, "");
+        assert_eq!(b, b"<linestring>\n  <vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n</linestring>\n".repeat(2));
+        assert_eq!(DGeom::PartialWay(vec![None]).bounds(), None);
+    }
 
     /// `items` prints what `item` prints element by element, in every
     /// format, for lists on both sides of 4 x 512, as the first elements or
