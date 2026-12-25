@@ -451,6 +451,32 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Each level can keep `max_merge - 1` runs, together more than one pass takes.
+    #[test]
+    fn leftover_runs_of_all_levels_merge() {
+        let dir = std::env::temp_dir().join(format!("overpass-sorter-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for spills in [15u64, 62, 63] {
+            let mut s = Sorter::new(&dir, "t", 1 << 20);
+            s.max_merge = 4;
+            for i in 0..spills * 5 {
+                s.push(&(i * 7919 % (spills * 5)).to_be_bytes(), &i.to_be_bytes()).unwrap();
+                if i % 5 == 4 {
+                    s.spill().unwrap();
+                }
+            }
+            assert!(s.runs.len() > s.max_merge, "{} runs", s.runs.len());
+            let mut m = s.finish().unwrap();
+            for want in 0..spills * 5 {
+                let (k, v) = m.next().unwrap().unwrap();
+                let i = u64::from_be_bytes(v.try_into().unwrap());
+                assert_eq!((k, i * 7919 % (spills * 5)), (&want.to_be_bytes()[..], want));
+            }
+            assert!(m.next().unwrap().is_none());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Keys sharing long prefixes, empty and large values, runs of many
     /// segments: every record comes back once, in order, with its value.
     #[test]

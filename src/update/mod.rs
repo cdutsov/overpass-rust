@@ -663,12 +663,9 @@ fn apply_ways(txn: &mut WriteTxn, ways: Vec<Change>, mut touched_ways: BTreeSet<
 /// Relations whose geometry changes with the nodes and ways of a batch.
 fn rels_to_touch(txn: &WriteTxn, done: &NodesDone, changed_way_ids: &[Id]) -> Result<BTreeSet<Id>> {
     let mut touched_rels: BTreeSet<Id> = BTreeSet::new();
-    for id in done.moved.iter().map(|(id, _)| id).chain(&done.created) {
-        touched_rels.extend(txn.relations_with_member(ElemType::Node, *id)?);
-    }
-    for id in changed_way_ids {
-        touched_rels.extend(txn.relations_with_member(ElemType::Way, *id)?);
-    }
+    let nodes = done.moved.iter().map(|(id, _)| id).chain(&done.created).copied().collect();
+    txn.collect_parent_relations(ElemType::Node, nodes, &mut touched_rels)?;
+    txn.collect_parent_relations(ElemType::Way, changed_way_ids.to_vec(), &mut touched_rels)?;
     Ok(touched_rels)
 }
 
