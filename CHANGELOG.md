@@ -124,6 +124,9 @@ work with overpass-rust; the README lists where the answers differ.
   differ only in id, those with the same id on both sides cancel each other
   out first. Overpass API does not look at the id, so it can report an element
   as deleted that is still there.
+- Answers waiting for slow clients keep up to 16 MiB per query in memory
+  (was 1 MiB) while all queries together stay within `serve --spool-mem`
+  (default 1 GiB); the rest goes to the spool file as before.
 
 ### Faster
 

@@ -253,6 +253,10 @@ If an import stops while it builds the areas, the data is complete. The next `re
 without files, builds the areas, with temporary files in the database directory. If you used `--tmp`, delete
 the files that the import left there. `overpass <command> --help` lists the options of each command.
 
+Answers for slow clients wait in memory up to `serve --spool-mem` bytes over all queries (default
+1 GiB; each query keeps its first 1 MiB in memory anyway) and go to a spool file beyond that, up to
+`--spool-max` bytes.
+
 Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull
 request.

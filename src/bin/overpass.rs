@@ -134,6 +134,12 @@ enum Cmd {
         /// [timeout:] + 30 s. 0: queries always wait for their clients.
         #[arg(long, default_value_t = 4 << 30)]
         spool_max: u64,
+        /// Bytes of answers that may wait in memory for such clients, over
+        /// all queries. Each query keeps its first 1 MiB there anyway and up
+        /// to 16 MiB while this is not used up; the rest goes to the disk.
+        /// 0: only the first 1 MiB of each answer.
+        #[arg(long, default_value_t = 1 << 30)]
+        spool_mem: u64,
     },
     /// Run an Overpass QL query (from a file, or stdin when omitted).
     Query {
@@ -232,8 +238,8 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Cmd::Serve { listen, max_concurrent, max_timeout, max_maxsize, max_space, max_query_size, spool_max } => {
-            let mut cfg = overpass::server::ServerConfig { max_timeout: Some(max_timeout), max_maxsize: Some(max_maxsize), max_space, max_query_len: max_query_size, spool_max, ..Default::default() };
+        Cmd::Serve { listen, max_concurrent, max_timeout, max_maxsize, max_space, max_query_size, spool_max, spool_mem } => {
+            let mut cfg = overpass::server::ServerConfig { max_timeout: Some(max_timeout), max_maxsize: Some(max_maxsize), max_space, max_query_len: max_query_size, spool_max, spool_mem, ..Default::default() };
             if let Some(m) = max_concurrent {
                 cfg.max_concurrent = m;
             }

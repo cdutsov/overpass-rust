@@ -2,8 +2,10 @@
 //!
 //! The query thread hands its output over in chunks; the response body takes
 //! them at the pace of the client. A client that reads slower than the query
-//! writes leaves the chunks waiting here: up to `MEM_LIMIT` bytes in memory,
-//! the rest in an unlinked file in the temp directory. The query thread does
+//! writes leaves the chunks waiting here: up to `MEM_LIMIT` bytes in memory
+//! (beyond the first `MEM_BASE`, within a memory budget over all queries,
+//! `serve --spool-mem`), the rest in an unlinked file in the temp
+//! directory. The query thread does
 //! not wait for the client: the query finishes at its own pace, frees its slot
 //! and its database snapshot, and the time the client takes to read the answer
 //! does not count against `[timeout:]` (as with the C++ server, whose web
@@ -22,15 +24,21 @@ use axum::body::Bytes;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-/// Bytes of a query that wait in memory before the file takes the rest.
-pub const MEM_LIMIT: usize = 1 << 20;
+/// Bytes of a query that may always wait in memory.
+const MEM_BASE: usize = 1 << 20;
+/// Bytes of a query that may wait in memory while all queries together
+/// stay within the memory budget (`Budget::with_memory`); the file takes
+/// the rest. Most answers then never touch the file.
+pub const MEM_LIMIT: usize = 16 << 20;
+/// Default of the bytes that may wait in memory over all queries before a
+/// query past its first `MEM_BASE` goes to its file (`serve --spool-mem`).
+pub const MEM_DEFAULT: u64 = 1 << 30;
 /// Largest piece the client takes at a time.
 pub const READ_CHUNK: usize = 256 << 10;
 /// Bytes read from the file before their disk space is given back.
@@ -39,20 +47,98 @@ const FREE_STEP: u64 = 1 << 20;
 /// Gives the disk space of `len` bytes at `offset` of the file back to the
 /// file system (a hole; the file keeps its length). False when the file
 /// system cannot do that.
+#[cfg(target_os = "linux")]
 pub(crate) fn punch_hole(f: &File, offset: u64, len: u64) -> bool {
     use rustix::fs::{FallocateFlags, fallocate};
     fallocate(f, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, offset, len).is_ok()
 }
 
-/// Bytes that spool files take on disk over all queries, against a maximum.
+/// Elsewhere the budget keeps the bytes read until the whole file is read.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn punch_hole(_: &File, _: u64, _: u64) -> bool {
+    false
+}
+
+/// A new spool file that is gone from the directory: unlinked at once
+/// where open files can be (unix), deleted when closed elsewhere.
+fn unnamed_file(path: &std::path::Path) -> io::Result<File> {
+    let mut o = File::options();
+    o.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        o.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let f = o.open(path)?;
+    #[cfg(not(windows))]
+    std::fs::remove_file(path)?;
+    Ok(f)
+}
+
+#[cfg(unix)]
+fn write_at(f: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(f, buf, offset)
+}
+
+#[cfg(unix)]
+fn read_at(f: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(f, buf, offset)
+}
+
+#[cfg(windows)]
+fn write_at(f: &File, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match std::os::windows::fs::FileExt::seek_write(f, buf, offset)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            n => {
+                buf = &buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_at(f: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(f, buf, offset)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What spooled answers take over all queries, against maxima: the bytes
+/// of spool files on disk, and the bytes waiting in memory (a query keeps
+/// more than `MEM_BASE` there only while all of them stay within the
+/// memory maximum).
 pub struct Budget {
     used: AtomicU64,
     max: u64,
+    mem_used: AtomicUsize,
+    mem_max: usize,
 }
 
 impl Budget {
+    /// `max` bytes on disk, `MEM_DEFAULT` in memory.
     pub fn new(max: u64) -> Arc<Budget> {
-        Arc::new(Budget { used: AtomicU64::new(0), max })
+        Budget::with_memory(max, MEM_DEFAULT)
+    }
+
+    /// `max` bytes on disk, `mem` in memory.
+    pub fn with_memory(max: u64, mem: u64) -> Arc<Budget> {
+        Arc::new(Budget { used: AtomicU64::new(0), max, mem_used: AtomicUsize::new(0), mem_max: usize::try_from(mem).unwrap_or(usize::MAX) })
+    }
+
+    /// Bytes that wait in memory now, over all queries.
+    pub fn mem_used(&self) -> usize {
+        self.mem_used.load(Ordering::Relaxed)
     }
 
     fn reserve(&self, n: u64) -> bool {
@@ -136,8 +222,10 @@ impl Spool {
                 st.last_take = Instant::now();
             }
             let file_empty = st.file_pos == st.file_len;
-            if file_empty && (st.mem.is_empty() || st.mem_bytes + len <= MEM_LIMIT) {
+            let to = st.mem_bytes + len;
+            if file_empty && (st.mem.is_empty() || to <= MEM_BASE || (to <= MEM_LIMIT && self.budget.mem_used() + len <= self.budget.mem_max)) {
                 st.mem_bytes += len;
+                self.budget.mem_used.fetch_add(len, Ordering::Relaxed);
                 st.mem.push_back(chunk);
                 st.wake();
                 return Ok(());
@@ -163,11 +251,9 @@ impl Spool {
         if st.file.is_none() {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let path = self.dir.join(format!("overpass-spool-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            let f = File::options().read(true).write(true).create_new(true).open(&path)?;
-            std::fs::remove_file(&path)?;
-            st.file = Some(f);
+            st.file = Some(unnamed_file(&path)?);
         }
-        st.file.as_ref().unwrap().write_all_at(chunk, st.file_len)?;
+        write_at(st.file.as_ref().unwrap(), chunk, st.file_len)?;
         st.file_len += chunk.len() as u64;
         Ok(())
     }
@@ -187,6 +273,7 @@ impl Spool {
         }
         if let Some(c) = st.mem.pop_front() {
             st.mem_bytes -= c.len();
+            self.budget.mem_used.fetch_sub(c.len(), Ordering::Relaxed);
             st.last_take = Instant::now();
             self.room.notify_all();
             return Poll::Ready(Some(Ok(c)));
@@ -194,7 +281,7 @@ impl Spool {
         if st.file_pos < st.file_len {
             let n = (READ_CHUNK as u64).min(st.file_len - st.file_pos);
             let mut buf = vec![0; n as usize];
-            if let Err(e) = st.file.as_ref().unwrap().read_exact_at(&mut buf, st.file_pos) {
+            if let Err(e) = read_at(st.file.as_ref().unwrap(), &mut buf, st.file_pos) {
                 self.fail(&mut st, format!("spool file: {e}"));
                 return Poll::Ready(Some(Err(e)));
             }
@@ -235,6 +322,7 @@ impl Spool {
             st.failed = Some(why);
         }
         st.mem.clear();
+        self.budget.mem_used.fetch_sub(st.mem_bytes, Ordering::Relaxed);
         st.mem_bytes = 0;
         self.budget.release(st.file_len - st.file_freed);
         st.file = None;
@@ -298,7 +386,7 @@ impl Spool {
     }
 
     /// Bytes the spool file takes on disk.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn on_disk(&self) -> u64 {
         use std::os::unix::fs::MetadataExt;
         self.lock().file.as_ref().map_or(0, |f| f.metadata().unwrap().blocks() * 512)
@@ -308,6 +396,7 @@ impl Spool {
 impl Drop for Spool {
     fn drop(&mut self) {
         let st = self.st.get_mut().unwrap_or_else(|e| e.into_inner());
+        self.budget.mem_used.fetch_sub(st.mem_bytes, Ordering::Relaxed);
         self.budget.release(st.file_len - st.file_freed);
     }
 }
@@ -341,7 +430,7 @@ mod tests {
     /// it and the file length stay.
     #[test]
     fn hole_frees_its_blocks_only() {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{FileExt, MetadataExt};
         let path = std::env::temp_dir().join(format!("spool-hole-{}", std::process::id()));
         let f = File::options().read(true).write(true).create_new(true).open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -365,7 +454,8 @@ mod tests {
         let b = Budget::new(1 << 30);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         let mut want = Vec::new();
-        for i in 0..100 {
+        let n = (MEM_LIMIT / 50_000) as u32 + 20;
+        for i in 0..n {
             let c = chunk(i, 50_000);
             want.extend_from_slice(&c);
             s.push(c, far()).unwrap();
@@ -375,12 +465,12 @@ mod tests {
         // the client takes part, the query writes more, then finishes
         let mut cx = Context::from_waker(Waker::noop());
         let mut got = Vec::new();
-        for _ in 0..30 {
+        for _ in 0..n / 2 + 10 {
             if let Poll::Ready(Some(Ok(c))) = s.poll_take(&mut cx) {
                 got.extend_from_slice(&c);
             }
         }
-        for i in 100..140 {
+        for i in n..n + 40 {
             let c = chunk(i, 70_000);
             want.extend_from_slice(&c);
             s.push(c, far()).unwrap();
@@ -399,15 +489,17 @@ mod tests {
         let b = Budget::new(1 << 30);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         let mut want = Vec::new();
-        for i in 0..40 {
+        let n = (MEM_LIMIT >> 16) as u32 + 24;
+        for i in 0..n {
             let c = chunk(i, 64 << 10);
             want.extend_from_slice(&c);
             s.push(c, far()).unwrap();
         }
+        assert!(s.in_file() > 0);
         let (mut got, complete) = take_all(&s);
         assert!(!complete);
         assert_eq!(s.in_file(), 0);
-        for i in 40..45 {
+        for i in n..n + 5 {
             let c = chunk(i, 64 << 10);
             want.extend_from_slice(&c);
             s.push(c, far()).unwrap();
@@ -423,7 +515,7 @@ mod tests {
     fn budget_used_up_waits_for_the_client_until_the_deadline() {
         let b = Budget::new(200_000);
         let s = Spool::new(b.clone(), std::env::temp_dir());
-        for i in 0..16 {
+        for i in 0..(MEM_LIMIT >> 16) as u32 {
             s.push(chunk(i, 64 << 10), far()).unwrap(); // memory
         }
         s.push(chunk(16, 150_000), far()).unwrap(); // file, within the budget
@@ -448,7 +540,8 @@ mod tests {
     fn stalled_or_late_client_frees_everything() {
         let b = Budget::new(1 << 30);
         let s = Spool::new(b.clone(), std::env::temp_dir());
-        for i in 0..40 {
+        let n = (MEM_LIMIT >> 16) as u32 + 24;
+        for i in 0..n {
             s.push(chunk(i, 64 << 10), far()).unwrap();
         }
         assert!(b.used() > 0);
@@ -494,6 +587,39 @@ mod tests {
         assert_eq!(s.push(chunk(0, 10), far()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
+    #[test]
+    fn memory_budget_decides_what_waits_in_memory() {
+        let n = (MEM_LIMIT >> 16) as u32;
+        // no memory budget: past MEM_BASE the chunks go to the file
+        let b = Budget::with_memory(1 << 30, 0);
+        let s = Spool::new(b.clone(), std::env::temp_dir());
+        for i in 0..n {
+            s.push(chunk(i, 64 << 10), far()).unwrap();
+        }
+        assert_eq!(s.in_file(), (MEM_LIMIT - MEM_BASE) as u64);
+        assert_eq!(b.mem_used(), MEM_BASE);
+        // room for MEM_LIMIT: all of them wait in memory
+        let b2 = Budget::with_memory(1 << 30, MEM_LIMIT as u64);
+        let s2 = Spool::new(b2.clone(), std::env::temp_dir());
+        for i in 0..n {
+            s2.push(chunk(i, 64 << 10), far()).unwrap();
+        }
+        assert_eq!(s2.in_file(), 0);
+        assert_eq!(b2.mem_used(), MEM_LIMIT);
+        // the budget is shared: a second query keeps only MEM_BASE in memory
+        let s3 = Spool::new(b2.clone(), std::env::temp_dir());
+        for i in 0..n {
+            s3.push(chunk(i, 64 << 10), far()).unwrap();
+        }
+        assert_eq!(s3.in_file(), (MEM_LIMIT - MEM_BASE) as u64);
+        let (got, _) = take_all(&s2);
+        assert_eq!(got.len(), MEM_LIMIT);
+        drop((s, s2, s3));
+        assert_eq!(b.mem_used() + b2.mem_used(), 0, "memory given back");
+        assert_eq!(b.used() + b2.used(), 0, "disk given back");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn file_stays_within_the_budget_while_the_client_reads() {
         // a client that keeps reading, slower than the query writes: 200 MiB pass

@@ -37,6 +37,9 @@ pub struct ServerConfig {
     /// Bytes of answers that may wait on disk for slow clients, over all
     /// queries (spool.rs). 0: queries wait for their clients.
     pub spool_max: u64,
+    /// Bytes of answers that may wait in memory for slow clients, over all
+    /// queries, before a query past its first MiB goes to its spool file.
+    pub spool_mem: u64,
     /// Where those answers wait.
     pub spool_dir: std::path::PathBuf,
     /// A client that takes nothing for this long while data waits loses its answer.
@@ -58,6 +61,7 @@ impl Default for ServerConfig {
             queue_timeout: Duration::from_secs(15),
             max_query_len: 1 << 20,
             spool_max: 4 << 30,
+            spool_mem: crate::spool::MEM_DEFAULT,
             spool_dir: std::env::temp_dir(),
             client_stall: Duration::from_secs(60),
             client_max: Duration::from_secs(1800),
@@ -85,7 +89,7 @@ pub fn router(db: Arc<Db>, cfg: ServerConfig) -> Router {
         let units = (b / SPACE_UNIT).clamp(1, u32::MAX as u64) as u32;
         (Arc::new(Semaphore::new(units as usize)), units)
     });
-    let spooled = Budget::new(cfg.spool_max);
+    let spooled = Budget::with_memory(cfg.spool_max, cfg.spool_mem);
     let state = Arc::new(AppState { db, slots: Arc::new(Semaphore::new(cfg.max_concurrent)), space, cfg, started: Instant::now(), served: AtomicU64::new(0), spooled });
     // Bodies are checked against max_query_len ourselves to return the C++ error page.
     let body_limit = 4 * state.cfg.max_query_len + 4096;
