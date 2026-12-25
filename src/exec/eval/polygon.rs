@@ -4,7 +4,6 @@ use crate::exec::fetch::{thread_expired, thread_hold};
 use crate::geo::cartesian;
 use crate::output::LatLon;
 use rustc_hash::FxHashMap;
-use std::collections::BTreeMap;
 
 /// Longitude and latitude on the grid of the output, 1e-7 degrees.
 type P = (i64, i64);
@@ -14,6 +13,8 @@ const DEGREE: i64 = 10_000_000;
 const TURN: i64 = 360 * DEGREE;
 /// Memory a point takes while a polygon is built.
 const POINT_BYTES: u64 = 128;
+/// Memory a crossing takes while the edges are cut.
+const CROSSING_BYTES: u64 = 2 * size_of::<P>() as u64;
 
 /// Which side of the line from `a` to `b` the point `p` is on: above 0 left.
 fn side(a: P, b: P, p: P) -> i128 {
@@ -46,13 +47,17 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
         return out;
     }
     let (u, v) = (cartesian(a.0, a.1), cartesian(b.0, b.1));
-    let angle = u.dot(&v).clamp(-1.0, 1.0).acos();
-    // less 1e-6: a whole number of steps does not depend on the last bits of `acos`
+    // At a right angle to `u`, towards `v`: exact also for an edge that goes
+    // nearly halfway around the globe, where `u` and `v` cancel each other.
+    let w = u.cross(&v).cross(&u);
+    let sin = w.dot(&w).sqrt();
+    let angle = sin.atan2(u.dot(&v));
+    // less 1e-6: a whole number of steps does not depend on the last bits of the angle
     let n = (angle.to_degrees() / 0.02 - 1e-6).ceil() as usize;
     (1..n)
         .map(|i| {
             let t = angle * i as f64 / n as f64;
-            let p = u.scale((angle - t).sin()).add(&v.scale(t.sin()));
+            let p = u.scale(t.cos()).add(&w.scale(t.sin() / sin));
             (p.0.atan2(p.1.hypot(p.2)).to_degrees(), p.1.atan2(p.2).to_degrees())
         })
         .collect()
@@ -151,12 +156,7 @@ fn closing_pole(edges: &[Edge], ends: &[P]) -> Option<i64> {
     }
     // The inside lies on the left of each directed edge. The sum of the
     // cross products gives twice the area, with holes subtracted.
-    let mut twice_area = 0i128;
-    for (a, neighbours) in border {
-        for b in neighbours {
-            twice_area += side((0, 0), a, b);
-        }
-    }
+    let twice_area: i128 = border.into_iter().map(|(a, b)| side((0, 0), a, b)).sum();
     let half_world = i128::from(TURN) * i128::from(north);
     Some(if twice_area <= 2 * half_world { north } else { -north })
 }
@@ -221,30 +221,63 @@ fn meet((a, b): Edge, (c, d): Edge) -> Vec<P> {
     out
 }
 
-/// Southwest corner of the bounding box, in longitude then latitude order.
-fn lower((a, b): &Edge) -> P {
-    (a.0.min(b.0), a.1.min(b.1))
+/// Whether the edge goes through the square of the grid point `p`: the places
+/// that are rounded to `p`, half a unit to each side without the north and
+/// east border.
+fn through((a, b): Edge, p: P) -> bool {
+    let s = 2 * side(a, b, p);
+    let half = ((b.0 - a.0) + (b.1 - a.1).abs()) as i128;
+    // the line through a corner alone: only the southwest one belongs to `p`
+    s.abs() < half || (s == half && b.1 < a.1)
 }
 
-fn candidates(edges: &[Edge], i: usize) -> impl Iterator<Item = (usize, Edge)> + '_ {
+/// Turn the edges to run east, or north on a meridian, sort them and leave
+/// out what is there twice: that does not separate anything.
+fn odd(edges: &mut Vec<Edge>) {
+    edges.iter_mut().for_each(|e| *e = (e.0.min(e.1), e.0.max(e.1)));
+    edges.sort_unstable();
+    let mut kept = 0;
+    let mut i = 0;
+    while i < edges.len() {
+        let e = edges[i];
+        let n = edges[i..].iter().take_while(|x| **x == e).count();
+        if n % 2 == 1 && e.0 != e.1 {
+            edges[kept] = e;
+            kept += 1;
+        }
+        i += n;
+    }
+    edges.truncate(kept);
+}
+
+/// The edges after `i` that start west of its east end.
+fn candidates(edges: &[Edge], i: usize) -> impl Iterator<Item = Edge> + '_ {
     let (a, b) = edges[i];
-    // The edges are sorted by their southwest corner. On one meridian
-    // this lets the search stop as soon as the next edge is too far north.
-    let upper = (a.0.max(b.0), a.1.max(b.1));
-    edges.iter().copied().enumerate().skip(i + 1).take_while(move |(_, e)| lower(e) <= upper)
+    // The edges are sorted by their start. On one meridian this lets the
+    // search stop as soon as the next edge is too far north.
+    let end = (b.0, a.1.max(b.1));
+    edges[i + 1..].iter().copied().take_while(move |e| e.0 <= end)
 }
 
-/// The edges cut until they meet at their ends only. A cut on the grid can
-/// lead to another one. It ends, as every piece spans a unit of the grid.
+/// Columns of the grid, 0.013 degrees wide.
+fn column(p: P) -> i64 {
+    p.0 >> 17
+}
+
+/// The edges cut until they meet at their ends only, as `odd` leaves them.
+/// Where they cross they are cut on the grid, and that moves them a little.
+/// So each edge also goes to every other end and crossing in whose square it
+/// lies ("snap rounding"). Cut at its own crossings only, a bundle of nearly
+/// equal lines crosses again and again until its pieces are as short as the
+/// grid. It ends, as every piece spans a unit of the grid.
 fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
     loop {
-        edges.retain(|e| e.0 != e.1);
-        edges.sort_unstable_by_key(lower);
-        let mut cuts: Vec<Vec<P>> = vec![Vec::new(); edges.len()];
+        odd(&mut edges);
+        let mut points = Vec::new();
         for (i, &(a, b)) in edges.iter().enumerate() {
             let mut held = 0;
-            for (j, (c, d)) in candidates(&edges, i) {
-                if (j - i) % 1024 == 0 {
+            for (n, (c, d)) in candidates(&edges, i).enumerate() {
+                if n % 1024 == 1023 {
                     if thread_expired() || !thread_hold(held) {
                         return Vec::new();
                     }
@@ -254,11 +287,9 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
                     continue;
                 }
                 for p in meet((a, b), (c, d)) {
-                    for (k, (q, r)) in [(i, (a, b)), (j, (c, d))] {
-                        if p != q && p != r {
-                            cuts[k].push(p);
-                            held += POINT_BYTES;
-                        }
+                    if (p != a && p != b) || (p != c && p != d) {
+                        points.push(p);
+                        held += CROSSING_BYTES;
                     }
                 }
             }
@@ -266,35 +297,50 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
                 return Vec::new();
             }
         }
-        if cuts.iter().all(Vec::is_empty) {
+        if points.is_empty() {
             return edges;
         }
-        edges = edges
-            .into_iter()
-            .zip(cuts)
-            .flat_map(|((mut a, b), mut points)| {
-                points.sort_unstable_by_key(|p| (p.0 - a.0).abs() + (p.1 - a.1).abs());
-                points.push(b);
-                points.into_iter().map(move |p| (std::mem::replace(&mut a, p), p))
-            })
-            .collect();
+        points.extend(edges.iter().flat_map(|e| [e.0, e.1]));
+        points.sort_unstable_by_key(|&p| (column(p), p.1, p.0));
+        points.dedup();
+        let mut held = edges.len();
+        let mut full = 2 * held + (1 << 16);
+        let mut out = Vec::with_capacity(held);
+        for (mut a, b) in edges {
+            let (south, north) = (a.1.min(b.1), a.1.max(b.1));
+            let mut on: Vec<P> = Vec::new();
+            for x in column(a)..=column(b) {
+                let from = points.partition_point(|&p| (column(p), p.1) < (x, south));
+                let near = points[from..].iter().take_while(|&&p| column(p) == x && p.1 <= north);
+                on.extend(near.filter(|p| p.0 >= a.0 && p.0 <= b.0 && **p != a && **p != b && through((a, b), **p)));
+            }
+            on.sort_unstable_by_key(|p| (p.0 - a.0) + (p.1 - a.1).abs());
+            on.push(b);
+            out.extend(on.into_iter().map(|p| (std::mem::replace(&mut a, p), p)));
+            if out.len() > full {
+                odd(&mut out);
+                full = full.max(2 * out.len());
+            }
+            let more = out.len().saturating_sub(held);
+            held += more;
+            if thread_expired() || !thread_hold(more as u64 * POINT_BYTES) {
+                return Vec::new();
+            }
+        }
+        edges = out;
     }
 }
 
-/// The ends of the edges by their start, each edge with the inside on its
-/// left. Inside is what an odd number of edges lies below.
-fn directed(edges: Vec<Edge>) -> BTreeMap<P, Vec<P>> {
-    let mut edges: Vec<Edge> = edges.into_iter().map(|(a, b)| (a.min(b), a.max(b))).collect();
-    edges.sort_unstable();
-    // an edge that is there twice does not separate anything
-    let edges: Vec<Edge> = edges.chunk_by(|a, b| a == b).filter(|c| c.len() % 2 == 1).map(|c| c[0]).collect();
-    let mut by_middle = edges.clone();
-    by_middle.sort_unstable_by_key(|(a, b)| a.0 + b.0);
+/// The edges of `cut` with the inside on their left, sorted by their start.
+/// Inside is what an odd number of edges lies below.
+fn directed(edges: Vec<Edge>) -> Vec<Edge> {
+    let mut out = edges.clone();
+    out.sort_unstable_by_key(|(a, b)| a.0 + b.0);
     // the edges that reach the longitude of the middle, and those east of it
     let (mut open, mut later): (Vec<Edge>, _) = (Vec::new(), edges.into_iter().peekable());
-    let mut next: BTreeMap<P, Vec<P>> = BTreeMap::new();
-    for (a, b) in by_middle {
+    for e in &mut out {
         // counts for the place south of the edge, or west of one that runs north
+        let (a, b) = *e;
         let middle = (a.0 + b.0, a.1 + b.1);
         let twice = |p: P| (2 * p.0, 2 * p.1);
         while let Some(e) = later.next_if(|(c, _)| 2 * c.0 < middle.0) {
@@ -302,34 +348,40 @@ fn directed(edges: Vec<Edge>) -> BTreeMap<P, Vec<P>> {
         }
         open.retain(|(_, d)| middle.0 <= 2 * d.0);
         let below = open.iter().filter(|&&(c, d)| side(twice(c), twice(d), middle) > 0).count();
-        let (from, to) = if (below % 2 == 0) == (a.0 < b.0) { (a, b) } else { (b, a) };
-        next.entry(from).or_default().push(to);
+        if (below % 2 == 0) != (a.0 < b.0) {
+            *e = (b, a);
+        }
         if thread_expired() {
-            return BTreeMap::new();
+            return Vec::new();
         }
     }
-    next
+    out.sort_unstable();
+    out
 }
 
-/// The rings that directed edges form, from their westernmost point. None
-/// passes a point twice.
-fn rings(mut next: BTreeMap<P, Vec<P>>) -> Vec<Vec<P>> {
+/// The rings that the edges of `directed` form, from their westernmost point.
+/// None passes a point twice.
+fn rings(edges: Vec<Edge>) -> Vec<Vec<P>> {
     let mut out = Vec::new();
-    while let Some((&start, _)) = next.first_key_value() {
+    let mut used = vec![false; edges.len()];
+    for first in 0..edges.len() {
+        if used[first] {
+            continue;
+        }
+        let start = edges[first].0;
         let mut path = vec![start];
         let mut place: FxHashMap<P, usize> = [(start, 0)].into_iter().collect();
         while let Some(&at) = path.last() {
-            let Some(ends) = next.get_mut(&at) else { break };
             // of several edges the first one clockwise from the last edge: it
             // borders the same piece of the inside
             let angle = |p: P| ((p.1 - at.1) as f64).atan2((p.0 - at.0) as f64);
             let back = path.len().checked_sub(2).map_or(0.0, |i| angle(path[i]));
-            let turn = |p: P| (back - angle(p)).rem_euclid(std::f64::consts::TAU);
-            let k = (0..ends.len()).min_by(|&i, &j| turn(ends[i]).total_cmp(&turn(ends[j]))).unwrap_or(0);
-            let to = ends.swap_remove(k);
-            if ends.is_empty() {
-                next.remove(&at);
-            }
+            let turn = |k: usize| (back - angle(edges[k].1)).rem_euclid(std::f64::consts::TAU);
+            let from = edges.partition_point(|e| e.0 < at);
+            let ends = (from..edges.len()).take_while(|&k| edges[k].0 == at).filter(|&k| !used[k]);
+            let Some(k) = ends.min_by(|&i, &j| turn(i).total_cmp(&turn(j))) else { break };
+            used[k] = true;
+            let to = edges[k].1;
             let Some(&i) = place.get(&to) else {
                 place.insert(to, path.len());
                 path.push(to);
@@ -389,7 +441,7 @@ fn grid_rings(lines: &[Vec<LatLon>]) -> Vec<Vec<P>> {
     drop(all);
     let mut out = rings(directed(cut(edges)));
     let area = |r: &[P]| r.windows(2).map(|w| side(r[0], w[0], w[1])).sum::<i128>();
-    out.sort_by_key(|r| area(r) < 0);
+    out.sort_by_cached_key(|r| area(r) < 0);
     out
 }
 
@@ -423,7 +475,7 @@ mod tests {
     fn assert_simple(rings: &[Vec<P>]) {
         let edges: Vec<Edge> = rings.iter().flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect();
         assert_eq!(cut(edges.clone()).len(), edges.len());
-        assert!(directed(edges.clone()).values().map(Vec::len).sum::<usize>() == edges.len());
+        assert_eq!(directed(cut(edges.clone())).len(), edges.len());
         for r in rings {
             let mut points = r[1..].to_vec();
             points.sort_unstable();
@@ -562,9 +614,49 @@ mod tests {
     }
 
     #[test]
+    fn edges_nearly_halfway_around_the_globe_follow_a_great_circle() {
+        for (a, b) in [((47.0, 9.0), (-47.0, -171.0 + 5e-7)), ((0.0, 0.0), (4e-7, 180.0 - 4e-7)), ((-30.0, 100.0), (30.0 + 2e-7, -80.0 + 2e-7))] {
+            let line: Vec<_> = [vec![a], arc(a, b), vec![b]].concat().iter().map(|p| cartesian(p.0, p.1)).collect();
+            let normal = line[0].cross(&line[line.len() / 2]);
+            assert!(line.len() > 8900 && line.iter().all(|p| normal.dot(p).abs() < 1e-8), "{a:?} {b:?}");
+            assert!(line.windows(2).all(|w| w[0].dot(&w[1]) > 0.0201f64.to_radians().cos()), "{a:?} {b:?}");
+        }
+        let start = std::time::Instant::now();
+        assert_simple(&on_grid(&poly(&[&[(47.0, 9.0), (-47.0, -171.0 + 5e-7), (47.0, 69.0)]])));
+        assert!(start.elapsed().as_secs_f64() < 3.0, "{:?}", start.elapsed());
+    }
+
+    /// Rings on top of each other but for the last digit cross in many places.
+    #[test]
+    fn nearly_equal_rings_take_little_time() {
+        let corners = [(47.03, 9.01), (47.05, 9.31), (47.33, 9.27), (47.31, 9.04)];
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut digit = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 11) % 3) as f64 * 1e-7 - 1e-7
+        };
+        let size = |lines: &[Vec<LatLon>]| {
+            let got = grid_rings(lines);
+            assert_simple(&got);
+            got.iter().map(|r| area(r)).sum::<i128>() as f64
+        };
+        let one = size(&[corners.to_vec()]);
+        for n in [2, 3, 12, 13, 40] {
+            let lines: Vec<Vec<LatLon>> = (0..n).map(|_| corners.iter().map(|p| (p.0 + digit(), p.1 + digit())).collect()).collect();
+            let start = std::time::Instant::now();
+            let all = size(&lines);
+            assert!(start.elapsed().as_secs_f64() < 3.0, "{n}: {:?}", start.elapsed());
+            // an even number leaves slivers between the lines
+            assert!((all / one - (n % 2) as f64).abs() < 1e-4, "{n}: {all} {one}");
+        }
+    }
+
+    #[test]
     fn edges_on_one_meridian_only_check_their_neighbours() {
         let mut edges: Vec<Edge> = (0..8000).rev().map(|y| ((0, y + 1), (0, y))).collect();
-        edges.sort_unstable_by_key(lower);
+        odd(&mut edges);
         let pairs = (0..edges.len()).map(|i| candidates(&edges, i).count()).sum::<usize>();
         assert_eq!(pairs, edges.len() - 1);
     }
