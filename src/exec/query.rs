@@ -1474,7 +1474,10 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         let mut one = None;
         if lists.len() > 1 {
-            'lists: for max in [many, 8 * many] {
+            // A list that does not fit into the memory left is given up too:
+            // the comparison of all lists needs less.
+            let room = self.f.limits.pairs_room() / 2;
+            'lists: for max in [many, 8 * many].map(|m| m.min(room)) {
                 for t in &lists {
                     if let Some(pairs) = self.f.tag_candidates_in(kind, t, within, max)? {
                         one = Some((pairs, vec![*t]));
@@ -1491,6 +1494,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 if self.f.time() != NOW {
                     lists.truncate(1);
                 }
+                drop_implied_keys(&mut lists);
                 (self.f.tag_candidates_all(kind, &lists, within)?, lists)
             }
         };
@@ -1581,7 +1585,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let (mut pairs, probe) = match first {
             Some(f) => f,
             None if ranges.is_none() && count > count_cap() && self.f.time() == NOW => {
-                let lists: Vec<&TagFilter> = plan.tags.iter().filter(|t| matches!(t, TagFilter::Eq(..) | TagFilter::HasKey(_)) || anchored(t)).collect();
+                let mut lists: Vec<&TagFilter> = plan.tags.iter().filter(|t| matches!(t, TagFilter::Eq(..) | TagFilter::HasKey(_)) || anchored(t)).collect();
+                drop_implied_keys(&mut lists);
                 #[cfg(test)]
                 tests::INDEX_FILTER.set(Some(format!("{lists:?}")));
                 return Ok(Some((self.f.tag_candidates_all(kind, &lists, None)?, lists)));
@@ -1679,6 +1684,17 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn abort(&self, msg: impl Into<String>) -> anyhow::Error {
         Abort(msg.into()).into()
     }
+}
+
+/// Takes out the `[key]` filters whose list holds every element of another
+/// one: `way["highway"]["highway"~"^(primary|secondary)$"]` does not need
+/// the list of all roads.
+fn drop_implied_keys(lists: &mut Vec<&TagFilter>) {
+    let valued: Vec<&str> = lists.iter().filter_map(|t| match t {
+        TagFilter::Eq(key, _) | TagFilter::Regex { key, neg: false, .. } => Some(&key[..]),
+        _ => None,
+    }).collect();
+    lists.retain(|t| !matches!(t, TagFilter::HasKey(key) if valued.contains(&&key[..])));
 }
 
 /// Where `most_selective` stops counting the entries of a filter: 20,000.
@@ -4118,6 +4134,41 @@ mod tests {
             assert_eq!(out.lines().count(), n, "{q}");
             assert_eq!(INDEXED.get(), q.contains("(9,9") || q.contains("(-80"), "{q}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `[key]` beside a value filter on the same key does not add a list.
+    #[test]
+    fn implied_keys_are_not_read() {
+        let (db, dir) = tagged_grid("implied-keys");
+        for (q, lists, n) in [
+            ("node[note][note~\"^far away\"]", 1, 20_000),
+            ("node[note][note~\"^far away\"][far]", 2, 20_000),
+            ("node[far][far=yes]", 1, 20_000),
+            ("node[far][note]", 2, 20_000),
+        ] {
+            MANY.set(Some(0));
+            COUNT_CAP.set(Some(0));
+            let out = output(&db, &format!("[out:csv(::id;false)];{q};out ids;"));
+            MANY.set(None);
+            COUNT_CAP.set(None);
+            let read = INDEX_FILTER.take().unwrap_or_default();
+            assert_eq!(["HasKey(", "Eq(", "Regex {"].iter().map(|t| read.matches(t).count()).sum::<usize>(), lists, "{q}: {read}");
+            assert_eq!(out.lines().count(), n, "{q}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list of `far` is within the limit for a list used alone, but not
+    /// within the memory. The query then compares the lists.
+    #[test]
+    fn long_list_does_not_use_up_the_memory() {
+        let (db, dir) = tagged_grid("list-memory");
+        MANY.set(Some(300));
+        let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
+        let end = crate::exec::run(&db, "[maxsize:20000];node[far][name];out ids;", Vec::new(), &opts);
+        MANY.set(None);
+        assert!(end.is_ok(), "{}", end.err().unwrap().1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -371,3 +371,85 @@ fn client_that_goes_away_stops_its_pbf_query() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn wait_for_slots(addr: SocketAddr, free: usize) {
+    let t = Instant::now();
+    while free_slots(addr) != free {
+        assert!(t.elapsed() < Duration::from_secs(10), "{} slots are free", free_slots(addr));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn full_server_turns_queries_away() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (db, dir) = big_db("full");
+    let busy = |head: &str, body: Option<Vec<u8>>| {
+        let body = String::from_utf8(body.unwrap()).unwrap();
+        assert!(head.starts_with("http/1.1 504") && body.contains("The server is probably too busy to handle your request."), "{head}{body}");
+    };
+    let small = "[maxsize:1048576];node(1);out ids;";
+
+    // one slot
+    let addr = start(db.clone(), ServerConfig { max_concurrent: 1, queue_timeout: Duration::from_millis(300), ..Default::default() });
+    let running = post(addr, &format!("[timeout:60];{SLOW}out;"));
+    wait_for_slots(addr, 0);
+    let (head, body) = ask(addr, "POST", small);
+    busy(&head, body);
+    drop(running);
+
+    // slots enough, but room for 768 MB of [maxsize:] only
+    let addr = start(db, ServerConfig { max_concurrent: 4, max_space: Some(768 << 20), queue_timeout: Duration::from_millis(300), ..Default::default() });
+    let half = post(addr, &format!("[timeout:60][maxsize:536870912];{SLOW}out;"));
+    wait_for_slots(addr, 3);
+    let (head, _) = ask(addr, "POST", small);
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    // a query without [maxsize:] asks for 512 MB
+    let (head, body) = ask(addr, "POST", "node(1);out ids;");
+    busy(&head, body);
+    let (head, _) = ask(addr, "HEAD", "node(1);out ids;");
+    assert!(head.starts_with("http/1.1 200"), "HEAD does not run the query: {head}");
+    drop(half);
+    wait_for_slots(addr, 4);
+    let (head, body) = ask(addr, "POST", "node(1);out ids;");
+    assert!(head.starts_with("http/1.1 200") && String::from_utf8(body.unwrap()).unwrap().contains("<node id=\"1\"/>"), "{head}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn requests_without_a_usable_query() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (db, dir) = big_db("unusable");
+    let addr = start(db, ServerConfig { max_query_len: 100, ..Default::default() });
+    let long = format!("node(1);out;{}", " ".repeat(100));
+    for (query, message) in [(long.as_str(), "Input Input too long (length: 112)."), ("", "parse error")] {
+        let (head, body) = ask(addr, "POST", query);
+        let body = String::from_utf8(body.unwrap()).unwrap();
+        assert!(head.starts_with("http/1.1 400") && body.contains(message), "{query}: {head}{body}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An error after the start of an answer: a remark in XML and JSON, and the answer stays well-formed.
+#[test]
+fn errors_while_the_answer_is_sent() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (db, dir) = big_db("remark");
+    let addr = start(db, ServerConfig::default());
+    let text = |query: String| {
+        let (head, body) = ask(addr, "POST", &query);
+        assert!(head.starts_with("http/1.1 200"), "{query}: {head}");
+        String::from_utf8(body.unwrap()).unwrap()
+    };
+    let json = text(format!("[out:json][timeout:1];node(1);out ids;{SLOW}out;"));
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    assert_eq!(v["elements"][0]["id"], 1);
+    assert!(v["remark"].as_str().unwrap().starts_with("runtime error: Query timed out in "), "{json}");
+    let xml = text(format!("[timeout:1];node(1);out ids;{SLOW}out;"));
+    let doc = roxmltree::Document::parse(&xml).unwrap_or_else(|e| panic!("{e}: {xml}"));
+    let remark = doc.descendants().find(|n| n.has_tag_name("remark")).unwrap().text().unwrap();
+    assert!(remark.starts_with(" runtime error: Query timed out in "), "{xml}");
+    let csv = text(format!("[out:csv(::id;false)][timeout:1];node(1);out;{SLOW}out;"));
+    assert_eq!(csv, "1\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

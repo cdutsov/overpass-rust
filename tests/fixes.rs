@@ -223,6 +223,81 @@ fn loop_keeps_progress_counts_failures_and_recovers() {
     assert_eq!(node(&db, 12).unwrap().1.unwrap().version, 2);
 }
 
+/// A feed of one diff a minute, `seqs`, with sequence 100 at 22:00. Diff `n` makes version `n` of node 30.
+fn minutes(files: &Files, seqs: impl Iterator<Item = u64>) {
+    let mut f = files.lock().unwrap();
+    for seq in seqs {
+        let at = format_timestamp(parse_timestamp("2026-11-17T22:00:00Z").unwrap() + 60 * (seq as i64 - 100));
+        let state = format!("sequenceNumber={seq}\ntimestamp={}\n", at.replace(':', "\\:")).into_bytes();
+        let path = format!("/minute/000/{:03}/{:03}", seq / 1000, seq % 1000);
+        f.insert(format!("{path}.osc.gz"), gz(&osc(&format!("<modify>\n<node id=\"30\" version=\"{seq}\" lat=\"-6.2\" lon=\"35.8\"/>\n</modify>\n"))));
+        f.insert(format!("{path}.state.txt"), state.clone());
+        f.insert("/minute/state.txt".into(), state);
+    }
+}
+
+fn once(url: &str) -> ReplicateOptions {
+    ReplicateOptions { url: Some(url.into()), sequence: None, once: true, interval: Duration::from_millis(50), batch: 1, timeout: Duration::from_secs(10) }
+}
+
+/// With a feed other than the recorded one, the diffs start an hour before the data timestamp, 22:00.
+#[test]
+fn another_feed_starts_from_the_data_timestamp() {
+    for (name, seqs, missing, first) in [
+        ("whole", 1..=400, None, 41),
+        ("begins-later", 30..=400, None, 41),
+        ("one-old-state-missing", 1..=400, Some(39), 41),
+        ("ends-soon", 1..=45, None, 41),
+    ] {
+        let (url, files) = feed();
+        let (db, dir) = fresh(name);
+        let mut t = db.write().unwrap();
+        t.set_info("replication_url", "http://127.0.0.1:1/another").unwrap();
+        t.commit().unwrap();
+        minutes(&files, seqs);
+        if let Some(seq) = missing {
+            files.lock().unwrap().remove(&format!("/minute/000/000/{seq:03}.state.txt"));
+        }
+        assert_eq!(step(&db, &once(&url)).unwrap(), 1, "{name}");
+        assert_eq!(node(&db, 30).unwrap().1.unwrap().version, first, "{name}");
+        let s = db.snapshot().unwrap();
+        assert_eq!(s.info("replication_sequence").unwrap(), Some(first.to_string()), "{name}");
+        assert_eq!(s.info("replication_url").unwrap(), Some(url), "{name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn replicate_once_from_a_given_sequence() {
+    let (url, files) = feed();
+    let (db, dir) = fresh("command");
+    drop(db);
+    minutes(&files, 1..=205);
+    let bad = "<modify>\n<node id=\"31\" version=\"2\" lat=\"97\" lon=\"35.8\"/>\n<node id=\"32\" version=\"2\" lat=\"-6.2\" lon=\"35.8\"/>\n</modify>\n";
+    files.lock().unwrap().insert("/minute/000/000/203.osc.gz".into(), gz(&osc(bad)));
+    let replicate = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_overpass")).arg("--db").arg(dir.join("db")).args(["replicate", "--once"]).args(args).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (ok, err) = replicate(&[]);
+    assert!(!ok && err.contains("no replication URL: pass --url"), "{err}");
+    let (ok, err) = replicate(&["--url", &url, "--sequence", "200", "--batch", "2"]);
+    assert!(ok, "{err}");
+    let db = Db::open(&dir.join("db")).unwrap();
+    let info = |k: &str| db.snapshot().unwrap().info(k).unwrap().unwrap_or_default();
+    assert_eq!((info("replication_sequence").as_str(), info("replication_url"), info("osm_base").as_str()), ("205", url.clone(), "2026-11-17T23:45:00Z"));
+    assert_eq!((node(&db, 30).unwrap().1.unwrap().version, node(&db, 32).unwrap().1.unwrap().version), (205, 2));
+    // the node with a wrong latitude keeps its old version
+    assert_eq!(node(&db, 31).unwrap().1.unwrap().version, 1);
+    assert_eq!(info("replicate_skipped"), "1");
+    assert!(info("replicate_last_skipped").starts_with("sequence 203: ") && info("replicate_last_skipped").contains("31"), "{}", info("replicate_last_skipped"));
+    assert_eq!(status(&dir.join("db"))["skipped"], "1");
+
+    let e = run(&db, &ReplicateOptions { sequence: Some(300), ..once(&url) }).unwrap_err().to_string();
+    assert!(e.contains("is at sequence 205, behind the database (300)"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `replicate` builds all areas of a database without them, then those that a
 /// diff changes, in the transaction of the diff.
 #[test]

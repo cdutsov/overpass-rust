@@ -1,0 +1,51 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "none",
+  "id": 1
+},
+{
+  "type": "point",
+  "id": 2,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.0000000, 47.0000000 ]
+  }
+},
+{
+  "type": "center",
+  "id": 3,
+  "geometry": {
+    "type": "Point",
+    "coordinates": [ 9.5000000, 47.5000000 ]
+  }
+},
+{
+  "type": "box",
+  "id": 4,
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+      [9.0000000, 47.0000000],
+      [10.0000000, 47.0000000],
+      [10.0000000, 48.0000000],
+      [9.0000000, 48.0000000],
+      [9.0000000, 47.0000000]
+    ]
+  }
+},
+{
+  "type": "empty_part",
+  "id": 5
+}
+
+  ]
+}

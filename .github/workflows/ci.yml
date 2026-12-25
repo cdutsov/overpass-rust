@@ -61,7 +61,7 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
-  # tests/store_fuzz.rs, which the unit tests leave out.
+  # The randomized and slow tests, which the unit tests leave out.
   random-diffs:
     name: random diffs
     runs-on: ubuntu-24.04
@@ -71,13 +71,15 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       CARGO_PROFILE_RELEASE_DEBUG: 0
+      # Time for random areas, in src/exec/area.rs.
+      REVIEW_SECS: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust 1.99.1
         run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test
-        run: cargo test --release --locked --test store_fuzz -- --ignored
+        run: cargo test --release --locked -- --ignored
 
   # The answers to the queries in tests/integration must stay as recorded.
   integration-tests:
@@ -106,3 +108,51 @@ jobs:
         run: cargo build --release --locked
       - name: Queries
         run: tests/integration/run.py "data/$EXTRACT"
+
+  # Runs the tests again in a build that counts the lines they reach.
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      EXTRACT: liechtenstein-260101.osm.pbf
+      EXTRACT_SHA256: 38c281920dcf599754a1e58f399b88c35d18b40dff932bd4dd926aa1a79cda76
+      REVIEW_SECS: 5
+      LLVM_COV_SHA256: d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Rust 1.99.1
+        run: rustup toolchain install 1.99.1 --profile minimal --component llvm-tools && rustup default 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo-llvm-cov 0.9.4
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/llvm-cov.tar.gz" https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo "$LLVM_COV_SHA256  $RUNNER_TEMP/llvm-cov.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/llvm-cov.tar.gz" -C ~/.cargo/bin cargo-llvm-cov
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data
+          key: ${{ env.EXTRACT }}
+      - name: Extract of Liechtenstein
+        run: |
+          mkdir -p data
+          [ -f "data/$EXTRACT" ] || curl -fsSL --retry 5 --retry-all-errors -o "data/$EXTRACT" "https://download.geofabrik.de/europe/liechtenstein/$EXTRACT"
+          echo "$EXTRACT_SHA256  data/$EXTRACT" | sha256sum -c
+      - name: Test
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          # This build is slow for tests with a time limit; the other jobs decide whether they pass.
+          cargo test --release --locked --no-fail-fast -- --include-ignored || echo "::warning::A test failed in the build for the coverage."
+          tests/integration/run.py "data/$EXTRACT"
+          cargo llvm-cov report --release --lcov --output-path target/coverage.lcov
+      - name: Report
+        run: .github/scripts/coverage.py target/coverage.lcov --base HEAD^1 --floor 96 | tee -a "$GITHUB_STEP_SUMMARY"
