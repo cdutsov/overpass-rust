@@ -4,10 +4,16 @@
 //! of the C++ database. The script cuts it out and copies everything else. It reads one snapshot, so
 //! the old database can be served and updated meanwhile; `replicate` on the copy goes on from the diff
 //! it holds.
+//!
+//! The old database grows with each diff during the conversion, because LMDB keeps the pages of the
+//! snapshot. Later diffs use that space again. If the script is killed, run `overpass info` on the old
+//! database: until something opens it, LMDB can take the snapshot for one in use. Delete the
+//! unfinished copy; the engine refuses it.
 
 use anyhow::{Context, Result, bail, ensure};
 use heed::types::Bytes;
 use heed::{Database, EnvOpenOptions, PutFlags, RoIter};
+use overpass::store::IMPORT_RUNNING;
 use overpass::store::codec::{Reader, Writer, payload};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -27,10 +33,13 @@ fn main() -> Result<()> {
 pub fn migrate(from: &Path, to: &Path) -> Result<()> {
     ensure!(from.join("data.mdb").exists(), "no database at {}", from.display());
     ensure!(!to.join("data.mdb").exists(), "there is a database at {} already", to.display());
-    std::fs::create_dir_all(to)?;
     // SAFETY: both files are changed through LMDB only, with its locks.
     let open = |path: &Path| unsafe { EnvOpenOptions::new().map_size(1 << 40).max_dbs(48).max_readers(1022).open(path) };
-    let (old, new) = (open(from)?, open(to)?);
+    let old = open(from)?;
+    old.clear_stale_readers()?;
+    // Before the snapshot: this opens the tables in a transaction of its own, and beside
+    // another one that opens tables LMDB mixes them up.
+    let used = old.non_free_pages_size()?;
 
     let read = old.read_txn()?;
     let table = |name: &str| old.open_database::<Bytes, Bytes>(&read, Some(name))?.with_context(|| format!("no table {name}"));
@@ -40,7 +49,19 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
         Some(b"4") => b"8",
         _ => bail!("{} is not a database of version 0.4", from.display()),
     };
-    ensure!(info.get(&read, b"import_running")?.is_none(), "the import into {} did not finish", from.display());
+    let running = IMPORT_RUNNING.as_bytes();
+    ensure!(info.get(&read, running)?.is_none(), "the import into {} did not finish", from.display());
+
+    // Only now: a database that cannot be converted leaves nothing behind.
+    std::fs::create_dir_all(to)?;
+    enough_space(used, free_space(to)?)?;
+    let new = open(to)?;
+    // The engine refuses the copy until it is complete.
+    let mut write = new.write_txn()?;
+    let target: Database<Bytes, Bytes> = new.create_database(&mut write, Some("info"))?;
+    target.put(&mut write, b"format", format)?;
+    target.put(&mut write, running, b"1")?;
+    write.commit()?;
 
     let start = std::time::Instant::now();
     let names = old.open_database::<Bytes, Bytes>(&read, None)?.context("no tables")?;
@@ -51,14 +72,26 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
             eprintln!("{name} done ({:.0?})", start.elapsed());
         }
     }
-    // Last: the engine refuses a copy without its format.
     let mut write = new.write_txn()?;
-    let target: Database<Bytes, Bytes> = new.create_database(&mut write, Some("info"))?;
     for item in info.iter(&read)? {
         let (key, value) = item?;
         target.put(&mut write, key, if key == b"format" { format } else { value })?;
     }
+    target.delete(&mut write, running)?;
     Ok(write.commit()?)
+}
+
+/// Bytes that are free on the disk of a directory.
+fn free_space(dir: &Path) -> Result<u64> {
+    let disk = rustix::fs::statvfs(dir)?;
+    Ok(disk.f_bavail * disk.f_frsize)
+}
+
+/// The copy is not larger than what the old database uses of its file.
+pub fn enough_space(needed: u64, free: u64) -> Result<()> {
+    let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+    ensure!(free >= needed, "the copy needs up to {:.1} GiB, {:.1} GiB are free", gib(needed), gib(free));
+    Ok(())
 }
 
 fn copy(name: &str, mut items: RoIter<Bytes, Bytes>, new: &heed::Env) -> Result<()> {
