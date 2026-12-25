@@ -8,7 +8,7 @@ use overpass::import::{ImportOptions, ImportReport, import_files};
 use overpass::exec::{RunError, RunOptions};
 use overpass::say;
 use overpass::store::Db;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser)]
@@ -149,6 +149,15 @@ fn asks_for_pbf(query: &str) -> bool {
     text.contains("[out:pbf") || text.contains("output=pbf")
 }
 
+/// Open the database for a command that changes the data. The lock comes
+/// first: `Db::open` waits as long as an import is writing.
+fn open_locked(path: &Path) -> Result<(std::fs::File, Db)> {
+    let lock = Db::lock_updates(path)?;
+    let db = Db::open(path)?;
+    db.check_complete(path)?;
+    Ok((lock, db))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(n) = cli.threads {
@@ -161,9 +170,7 @@ fn main() -> Result<()> {
                 Some(s) => Some(overpass::model::parse_timestamp(s).ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?),
                 None => None,
             };
-            let db = Db::open(&cli.db)?;
-            db.check_complete(&cli.db)?;
-            let _lock = db.lock_updates()?;
+            let (_lock, db) = open_locked(&cli.db)?;
             let mut report = ImportReport::default();
             let opts = ImportOptions { tmp, memory: memory << 20, meta: meta == "yes", attic: attic || history || since.is_some(), history: history || since.is_some(), since };
             import_files(&db, &files, timestamp.as_deref(), &opts, &mut report)?;
@@ -181,18 +188,14 @@ fn main() -> Result<()> {
             say!("compacted {} MB to {} MB", size >> 20, used >> 20);
         }
         Cmd::Update { files, timestamp } => {
-            let db = Db::open(&cli.db)?;
-            db.check_complete(&cli.db)?;
-            let _lock = db.lock_updates()?;
+            let (_lock, db) = open_locked(&cli.db)?;
             let start = Instant::now();
             let mut report = ImportReport::default();
             overpass::import::update_files(&db, &files, timestamp.as_deref(), &mut report)?;
             say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
         }
         Cmd::Replicate { url, sequence, once, interval, batch, timeout } => {
-            let db = Db::open(&cli.db)?;
-            db.check_complete(&cli.db)?;
-            let _lock = db.lock_updates()?;
+            let (_lock, db) = open_locked(&cli.db)?;
             let opts = overpass::replicate::ReplicateOptions { url, sequence, once, interval: std::time::Duration::from_secs(interval), batch, timeout: std::time::Duration::from_secs(timeout) };
             overpass::replicate::run(&db, &opts)?;
         }
@@ -208,9 +211,12 @@ fn main() -> Result<()> {
             println!("size: {} MiB ({} MiB in use)", size >> 20, used >> 20);
         }
         Cmd::CheckWays { sample, seed, repair } => {
-            let db = Db::open(&cli.db)?;
-            db.check_complete(&cli.db)?;
-            let _lock = repair.then(|| db.lock_updates()).transpose()?;
+            let (_lock, db) = if repair {
+                let (lock, db) = open_locked(&cli.db)?;
+                (Some(lock), db)
+            } else {
+                (None, Db::open_read(&cli.db, 8)?)
+            };
             let (n, problems) = overpass::update::check::check_ways(&db, sample, seed)?;
             for p in &problems {
                 println!("way {}: {}", p.way, p.what);

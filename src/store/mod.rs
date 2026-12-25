@@ -53,6 +53,7 @@ pub const IMPORT_RUNNING: &str = "import_running";
 /// Info key counting the commits: two read transactions with the same
 /// count see the same data (`Snapshot::sibling`).
 const COMMITS: &str = "commits";
+const UPDATE_LOCK: &str = "update.lock";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -361,6 +362,9 @@ impl Db {
         let info = open("info")?;
         check_format(path, info.get(&rtxn, "format".as_bytes())?)?;
         if info.get(&rtxn, IMPORT_RUNNING.as_bytes())?.is_some() {
+            if updates_locked(path) {
+                bail!("an import into {} is running; try again when it has finished", path.display());
+            }
             bail!("the import into {} did not finish; delete the database and import again", path.display());
         }
         let mut kinds = Vec::new();
@@ -579,7 +583,8 @@ impl Db {
         Ok(true)
     }
 
-    /// Fail if a bulk import into this database did not finish.
+    /// Fail if a bulk import into this database did not finish. For holders
+    /// of `lock_updates`: without it, the import can still be running.
     pub fn check_complete(&self, path: &Path) -> Result<()> {
         let txn = self.env.read_txn()?;
         if self.info.get(&txn, IMPORT_RUNNING.as_bytes())?.is_some() {
@@ -607,12 +612,14 @@ impl Db {
     /// Lock held by a command that changes the data, until the file is
     /// dropped. A full build of the areas reads the data for
     /// minutes and would replace areas that an update built meanwhile.
-    pub fn lock_updates(&self) -> Result<std::fs::File> {
-        let f = std::fs::File::options().create(true).truncate(false).write(true).open(self.path().join("update.lock"))?;
+    pub fn lock_updates(path: &Path) -> Result<std::fs::File> {
+        std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+        let file = path.join(UPDATE_LOCK);
+        let f = std::fs::File::options().create(true).truncate(false).write(true).open(&file).with_context(|| format!("opening {}", file.display()))?;
         match f.try_lock() {
             Ok(()) => Ok(f),
-            Err(std::fs::TryLockError::WouldBlock) => bail!("another command changes {}", self.path().display()),
-            Err(std::fs::TryLockError::Error(e)) => Err(e).context("locking update.lock"),
+            Err(std::fs::TryLockError::WouldBlock) => bail!("another command changes {}", path.display()),
+            Err(std::fs::TryLockError::Error(e)) => Err(e).with_context(|| format!("locking {}", file.display())),
         }
     }
 
@@ -634,6 +641,11 @@ impl Db {
         lock.abort();
         Ok(())
     }
+}
+
+/// Whether a command holds `Db::lock_updates`.
+fn updates_locked(path: &Path) -> bool {
+    std::fs::File::open(path.join(UPDATE_LOCK)).is_ok_and(|f| matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
 fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {

@@ -241,6 +241,39 @@ def check_lock(run, db):
     return failed
 
 
+def check_running_import(command):
+    """Other commands stop at once while an import runs, and do not call it unfinished."""
+    failed = []
+    change = HERE / "change-2.osc"
+    with subprocess.Popen(command("import", "-"), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL) as running:
+        def expect(message, *cmd):
+            try:
+                done = subprocess.run(command(*cmd), capture_output=True, text=True, timeout=10)
+            except subprocess.TimeoutExpired:
+                failed.append(f"{' '.join(map(str, cmd))} waits for a running import")
+                return
+            if done.returncode == 0 or message not in done.stderr:
+                failed.append(f"{' '.join(map(str, cmd))} next to an import: {done.stderr.strip()}")
+
+        try:
+            running.stdin.write(b'<osm version="0.6"><node id="1" version="1" lat="1" lon="1"/>')
+            running.stdin.flush()
+            for _ in range(100):
+                if "import into" in subprocess.run(command("info"), capture_output=True, text=True).stderr:
+                    break
+                time.sleep(0.1)
+            for cmd in (["import", change], ["update", change], ["replicate", "--once"], ["check-ways", "--repair"]):
+                expect("another command", *cmd)
+            for cmd in (["check-ways"], ["info"], ["query", "-q", "node(1);out;"], ["serve", "--listen", "127.0.0.1:0"]):
+                expect("is running", *cmd)
+        finally:
+            running.kill()
+            running.wait()
+        expect("did not finish", "info")
+        expect("did not finish", "update", change)
+    return failed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("extract", help="liechtenstein-260101.osm.pbf from Geofabrik")
@@ -260,6 +293,7 @@ def main():
         run("history", "update", HERE / "change-2.osc", "--timestamp", "2026-03-02T00:00:00Z")
         run("made-up", "import", HERE / "made-up.osh", "--timestamp", "2024-01-01T00:00:00Z")
         failed += check_lock(lambda *cmd: subprocess.run([args.bin, "--db", f"{tmp}/current", *map(str, cmd)], capture_output=True, text=True), f"{tmp}/current")
+        failed += check_running_import(lambda *cmd: [args.bin, "--db", f"{tmp}/unfinished", *map(str, cmd)])
         for db, queries in (("current", "queries"), ("history", "queries-history"), ("made-up", "queries-made-up")):
             with Server(args.bin, f"{tmp}/{db}", args.port) as server:
                 n, bad = check_queries(server, queries, args.record)

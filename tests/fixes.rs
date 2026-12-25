@@ -259,10 +259,25 @@ fn areas_follow_the_diffs() {
 #[test]
 fn one_command_changes_the_data_at_a_time() {
     let (db, _d) = fresh("lock");
-    let lock = db.lock_updates().unwrap();
-    assert!(format!("{:#}", db.lock_updates().unwrap_err()).contains("another command"));
+    let lock = Db::lock_updates(db.path()).unwrap();
+    assert!(format!("{:#}", Db::lock_updates(db.path()).unwrap_err()).contains("another command"));
     drop(lock);
-    db.lock_updates().unwrap();
+    Db::lock_updates(db.path()).unwrap();
+}
+
+#[test]
+fn a_running_import_is_not_reported_as_unfinished() {
+    let (db, _d) = fresh("import-mark");
+    let mut txn = db.write().unwrap();
+    txn.set_info(overpass::store::IMPORT_RUNNING, "1").unwrap();
+    txn.commit().unwrap();
+    let path = db.path().to_path_buf();
+    drop(db);
+    let message = || format!("{:#}", Db::open_read(&path, 8).err().unwrap());
+    let lock = Db::lock_updates(&path).unwrap();
+    assert!(message().contains("is running"), "{}", message());
+    drop(lock);
+    assert!(message().contains("did not finish"), "{}", message());
 }
 
 /// A feed that answers state files (sequence 101) and stalls on diffs: with
