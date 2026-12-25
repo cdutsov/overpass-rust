@@ -124,6 +124,9 @@ work with overpass-rust; the README lists where the answers differ.
   differ only in id, those with the same id on both sides cancel each other
   out first. Overpass API does not look at the id, so it can report an element
   as deleted that is still there.
+- Answers waiting for slow clients keep up to 16 MiB per query in memory
+  (was 1 MiB) while all queries together stay within `serve --spool-mem`
+  (default 1 GiB); the rest goes to the spool file as before.
 
 ### Faster
 
@@ -138,6 +141,9 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Fixed
 
+- The program compiles for Windows. There, only Ctrl-C stops `serve`,
+  and `compact` refuses to run, because it cannot tell whether another
+  process has the database open.
 - `[adiff:]` no longer reports an element as created when it existed at the
   first date and only entered the result later, for example a road that got a
   `surface` tag. It is now always a `modify` action whose `<old>` part has the
