@@ -124,6 +124,10 @@ work with overpass-rust; the README lists where the answers differ.
   differ only in id, those with the same id on both sides cancel each other
   out first. Overpass API does not look at the id, so it can report an element
   as deleted that is still there.
+- When a client reads slower than the query writes, up to 16 MiB of its answer
+  wait in memory instead of 1 MiB, and the rest on disk as before. Without the
+  first 1 MiB of each, all answers together take at most a quarter of
+  `serve --spool-max` in memory, 1 GiB by default.
 
 ### Faster
 
@@ -157,6 +161,8 @@ work with overpass-rust; the README lists where the answers differ.
   Before, they reported that the import did not finish and told you to delete
   the database. `import`, `update`, `replicate` and `check-ways --repair` now
   exit at once with an error, where they used to wait for the import.
+- A query that waits for its client because `serve --spool-max` is used up goes
+  on when another answer frees some of it. Before, only its own client woke it.
 
 ## 0.4.0 (2026-12-23)
 
