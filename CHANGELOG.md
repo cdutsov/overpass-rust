@@ -158,6 +158,16 @@ work with overpass-rust; the README lists where the answers differ.
   the database. `import`, `update`, `replicate` and `check-ways --repair` now
   exit at once with an error, where they used to wait for the import.
 
+## 0.4.1 (2026-12-27)
+
+### Fixes
+
+- The memory limit counts every set that a query keeps while other statements
+  run: the elements that `foreach` and `for` still have to go through, the left
+  side of a difference, and what `[diff:]`, `[adiff:]` and `compare()` keep until
+  the end. Before, a short query with nested `foreach` could take many times its
+  limit. It now stops with the error "Query run out of memory".
+
 ## 0.4.0 (2026-12-23)
 
 ### New
