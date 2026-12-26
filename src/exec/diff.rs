@@ -4,7 +4,7 @@
 use super::set::{Derived, HasId, Set};
 use super::eval::rhr::cpp_sort;
 use super::print::{clip_member_way, clip_way, cpp_way_positions, inside_clip, way_geom};
-use super::{Engine, geom::way_vertices_by_state};
+use super::{Engine, Held, Kept, geom::way_vertices_by_state};
 use crate::geo::{BBox, Pt};
 use crate::model::*;
 use crate::output::flags::*;
@@ -41,17 +41,17 @@ impl Action {
 
 /// State of an `out` or `compare` statement between the passes of a diff.
 pub struct Comparison {
-    lhs: Rc<Set>,
+    lhs: Kept,
     lhs_time: Stamp,
     /// `out` only: it ran more than once in the first pass.
     in_loop: bool,
     /// The left side after the first comparison. C++ keeps it, marks and
     /// all, so that a comparison in a loop goes on from there.
-    stored: Option<LeftSide>,
+    stored: Option<(LeftSide, Held)>,
 }
 
 impl Comparison {
-    fn new(lhs: Rc<Set>, lhs_time: Stamp) -> Comparison {
+    fn new(lhs: Kept, lhs_time: Stamp) -> Comparison {
         Comparison { lhs, lhs_time, in_loop: false, stored: None }
     }
 }
@@ -60,6 +60,12 @@ struct LeftSide {
     nodes: Vec<Entry<Node>>,
     ways: Vec<Entry<Way>>,
     rels: Vec<Entry<Relation>>,
+}
+
+impl LeftSide {
+    fn approx_bytes(&self) -> u64 {
+        entries_bytes(&self.nodes) + entries_bytes(&self.ways) + entries_bytes(&self.rels)
+    }
 }
 
 /// How an element appears on one side of a difference (C++: the index values
@@ -83,6 +89,10 @@ pub struct Entry<T: Compared> {
     pub geom: T::Geom,
 }
 
+fn entries_bytes<'a, T: Compared + 'a>(v: impl IntoIterator<Item = &'a Entry<T>>) -> u64 {
+    v.into_iter().map(|e| e.elem.mem_size().1 + std::mem::size_of::<Meta>() as u64 + T::geom_bytes(&e.geom)).sum()
+}
+
 pub type Pair<T> = (Entry<T>, Entry<T>);
 
 /// The differences between two sets.
@@ -95,9 +105,21 @@ pub struct DiffSet {
     pub rhs_derived: Vec<Derived>,
 }
 
+impl DiffSet {
+    /// Memory of the elements, for the memory limit.
+    pub fn approx_bytes(&self) -> u64 {
+        fn pairs<T: Compared>(v: &[Pair<T>]) -> u64 {
+            v.iter().map(|(a, b)| entries_bytes([a, b])).sum()
+        }
+        let derived: u64 = self.lhs_derived.iter().chain(&self.rhs_derived).map(Derived::approx_bytes).sum();
+        pairs(&self.nodes) + pairs(&self.ways) + pairs(&self.rels) + derived
+    }
+}
+
 /// Element types that can differ.
 pub trait Compared: Stored {
     type Geom: Clone + Default + PartialEq + std::fmt::Debug;
+    fn geom_bytes(g: &Self::Geom) -> u64;
     /// An element with this id and nothing else.
     fn blank(id: Id) -> Self;
     /// Position or node or member list, and storage index, are the same.
@@ -113,6 +135,9 @@ pub trait Compared: Stored {
 
 impl Compared for Node {
     type Geom = ();
+    fn geom_bytes(_: &()) -> u64 {
+        0
+    }
     fn blank(id: Id) -> Node {
         Node { id, pos: Pt { y: 0, x: 0 }, tags: Tags::new(), expires: 0 }
     }
@@ -135,6 +160,9 @@ impl Compared for Node {
 
 impl Compared for Way {
     type Geom = Vec<Option<Pt>>;
+    fn geom_bytes(g: &Self::Geom) -> u64 {
+        std::mem::size_of_val(&**g) as u64
+    }
     fn blank(id: Id) -> Way {
         Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, idx: 0xfd, missing: false, expires: 0 }
     }
@@ -158,6 +186,9 @@ impl Compared for Way {
 
 impl Compared for Relation {
     type Geom = Vec<Vec<Option<Pt>>>;
+    fn geom_bytes(g: &Self::Geom) -> u64 {
+        std::mem::size_of_val(&**g) as u64 + g.iter().map(|m| std::mem::size_of_val(&**m) as u64).sum::<u64>()
+    }
     fn blank(id: Id) -> Relation {
         Relation { id, members: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, idx: 0xfd, spatial: false, expires: 0 }
     }
@@ -485,7 +516,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let elems = selected::<Relation>(s, self.f.time() == NOW, ids);
         let metas = self.f.metas_of(&elems)?;
         let (npos, wverts) = self.member_geometry(&elems)?;
-        Ok(elems
+        elems
             .into_iter()
             .map(|r| {
                 let geom = r
@@ -503,9 +534,13 @@ impl<'s, W: Write> Engine<'s, W> {
                         _ => Vec::new(),
                     })
                     .collect();
-                Entry { side: Side::Present, elem: r.clone(), meta: metas.get(&(r.id, r.expires)).copied().unwrap_or_default(), geom }
+                // members share the ways read above, each has a copy here
+                if let Some(m) = &self.f.limits.mem {
+                    m.add(0, Relation::geom_bytes(&geom))?;
+                }
+                Ok(Entry { side: Side::Present, elem: r.clone(), meta: metas.get(&(r.id, r.expires)).copied().unwrap_or_default(), geom })
             })
-            .collect())
+            .collect()
     }
 
     /// Ids that exist at `at`.
@@ -562,27 +597,33 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(())
     }
 
+    /// `out; out;` keeps one set for both, which counts once.
+    fn keep_left(&self, set: Rc<Set>) -> Kept {
+        match self.comparisons.values().find(|c| Rc::ptr_eq(&c.lhs.set, &set)) {
+            Some(c) => c.lhs.clone(),
+            None => self.keep(set),
+        }
+    }
+
     /// `compare_to_lhs`. With `ids` only these elements (one sorted list per
     /// type) count, and derived elements do not.
     fn compare_sets(&self, c: &mut Comparison, rhs: &Set, clip: Option<&BBox>, ids: Option<[&[Id]; 3]>, deletions: bool) -> Result<DiffSet> {
-        // Both sides stay alive, and the entries built below copy them.
-        for side in [&*c.lhs, rhs] {
-            for _ in 0..2 {
-                self.f.limits.account(&side.nodes)?;
-                self.f.limits.account(&side.ways)?;
-                self.f.limits.account(&side.rels)?;
-            }
+        // The entries copy both sides, and the pairs copy elements of the entries.
+        for side in [&*c.lhs.set, rhs, rhs] {
+            self.f.limits.account(&side.nodes)?;
+            self.f.limits.account(&side.ways)?;
+            self.f.limits.account(&side.rels)?;
         }
         let rhs_time = self.f.time();
         let (n, w, r) = (ids.map(|i| i[0]), ids.map(|i| i[1]), ids.map(|i| i[2]));
         self.f.set_time(c.lhs_time);
-        let lhs = (|| Ok::<_, anyhow::Error>((self.node_entries(&c.lhs, n)?, self.way_entries(&c.lhs, w, clip)?, self.rel_entries(&c.lhs, r, clip)?)))();
+        let lhs = (|| Ok::<_, anyhow::Error>((self.node_entries(&c.lhs.set, n)?, self.way_entries(&c.lhs.set, w, clip)?, self.rel_entries(&c.lhs.set, r, clip)?)))();
         self.f.set_time(rhs_time);
         let (ln, lw, lr) = lhs?;
         let mut out = DiffSet::default();
         let mut st = match c.stored.take() {
             None => LeftSide { nodes: ln, ways: lw, rels: lr },
-            Some(mut st) => {
+            Some((mut st, _)) => {
                 compare_entries(&mut st.nodes, ln, &mut out.nodes);
                 compare_entries(&mut st.ways, lw, &mut out.ways);
                 compare_entries(&mut st.rels, lr, &mut out.rels);
@@ -598,9 +639,10 @@ impl<'s, W: Write> Engine<'s, W> {
         self.finish_pairs(&st.ways, &mut out.ways, deletions, rhs_time)?;
         compare_entries(&mut st.rels, self.rel_entries(rhs, r, clip)?, &mut out.rels);
         self.finish_pairs(&st.rels, &mut out.rels, deletions, self.diff_to)?;
-        c.stored = Some(st);
+        let held = self.hold(st.approx_bytes());
+        c.stored = Some((st, held));
         if ids.is_none() {
-            diff_derived(&c.lhs.derived, &rhs.derived, &mut out);
+            diff_derived(&c.lhs.set.derived, &rhs.derived, &mut out);
         }
         Ok(out)
     }
@@ -610,17 +652,20 @@ impl<'s, W: Write> Engine<'s, W> {
     fn compare_delta(&self, c: &mut Comparison, rhs: &Set, delta: &Expr, deletions: bool) -> Result<DiffSet> {
         let rhs_time = self.f.time();
         self.f.set_time(c.lhs_time);
-        let lhs_values = self.eval_elements(&c.lhs, delta);
+        let lhs_values = self.eval_elements(&c.lhs.set, delta);
         self.f.set_time(rhs_time);
         let lhs_values = lhs_values?;
         let rhs_values = self.eval_elements(rhs, delta)?;
         let changed: Vec<Vec<Id>> = lhs_values.into_iter().zip(rhs_values).map(|(l, r)| changed_values(l, r)).collect();
         // Elements that did not change are gone from the left side for good.
-        let mut lhs = (*c.lhs).clone();
+        let mut lhs = (*c.lhs.set).clone();
         lhs.nodes.retain(|e| changed[0].binary_search(&e.id).is_ok());
         lhs.ways.retain(|e| changed[1].binary_search(&e.id).is_ok());
         lhs.rels.retain(|e| changed[2].binary_search(&e.id).is_ok());
-        c.lhs = Rc::new(lhs);
+        lhs.nodes.shrink_to_fit();
+        lhs.ways.shrink_to_fit();
+        lhs.rels.shrink_to_fit();
+        c.lhs = self.keep(Rc::new(lhs));
         self.compare_sets(c, rhs, None, Some([&changed[0], &changed[1], &changed[2]]), deletions)
     }
 
@@ -640,7 +685,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 }
                 return Ok(());
             }
-            self.comparisons.insert(key, Comparison::new(set, self.f.time()));
+            self.comparisons.insert(key, Comparison::new(self.keep_left(set), self.f.time()));
             return Ok(());
         }
         let Some(mut c) = self.comparisons.remove(&key) else { return Ok(()) };
@@ -650,7 +695,9 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         let d = self.compare_sets(&mut c, &set, opts.geom_bbox.as_ref(), None, deletions);
         self.comparisons.insert(key, c);
-        self.print_diff(&d?, opts, deletions)
+        let d = d?;
+        self.check_memory(d.approx_bytes())?;
+        self.print_diff(&d, opts, deletions)
     }
 
     /// The `compare` statement.
@@ -659,7 +706,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let key = s as *const Stmt as usize;
         match self.action {
             Action::CollectLhs => {
-                self.comparisons.insert(key, Comparison::new(set, self.f.time()));
+                self.comparisons.insert(key, Comparison::new(self.keep_left(set), self.f.time()));
                 self.set(&s.into, Set::default());
             }
             Action::CollectRhs { deletions } => {
@@ -670,11 +717,14 @@ impl<'s, W: Write> Engine<'s, W> {
                 };
                 self.comparisons.insert(key, c);
                 let d = d?;
-                let (from_set, to_set) = (from_set(&d), to_set(&d));
+                drop(set);
+                let sides = (!body.is_empty()).then(|| [from_set(&d), to_set(&d)].map(|s| self.keep(Rc::new(s))));
                 self.set_diff(&s.into, d);
-                if !body.is_empty() {
-                    self.show_side(&s.into, from_set, Action::ShowOld, self.diff_from, body)?;
-                    self.show_side(&s.into, to_set, Action::ShowNew, self.diff_to, body)?;
+                if let Some([old, new]) = sides {
+                    self.reset_mem_budget();
+                    self.check_memory(0)?;
+                    self.show_side(&s.into, old, Action::ShowOld, self.diff_from, body)?;
+                    self.show_side(&s.into, new, Action::ShowNew, self.diff_to, body)?;
                 }
             }
             _ => self.set(&s.into, Set::default()),
@@ -683,13 +733,14 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// Run the block of `compare` on one side of its difference.
-    fn show_side(&mut self, name: &str, side: Set, action: Action, at: Stamp, body: &[Stmt]) -> Result<()> {
+    fn show_side(&mut self, name: &str, side: Kept, action: Action, at: Stamp, body: &[Stmt]) -> Result<()> {
         let (saved_action, saved_time) = (self.action, self.f.time());
         let keys = self.set_keys.clone();
         self.push_frame();
         self.action = action;
         self.f.set_time(at);
-        self.set(name, side);
+        drop(side.held);
+        self.set_rc(name, side.set);
         let r = self.exec_block(body);
         self.action = saved_action;
         self.f.set_time(saved_time);

@@ -41,6 +41,28 @@ struct Slot {
     diff: Option<Rc<diff::DiffSet>>,
 }
 
+/// Bytes counted against the memory limit until this is dropped.
+struct Held {
+    bytes: u64,
+    mem: Option<std::sync::Arc<fetch::MemBudget>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(m) = &self.mem {
+            m.kept.fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// A set that a statement keeps while other statements run. `Slot::bytes`
+/// has 8 bytes for a node, this counts what the elements take.
+#[derive(Clone)]
+struct Kept {
+    set: Rc<Set>,
+    held: Rc<Held>,
+}
+
 fn derived_bytes(s: &Set) -> u64 {
     s.derived.iter().map(set::Derived::approx_bytes).sum()
 }
@@ -153,6 +175,7 @@ pub fn stmt_name(k: &StmtKind) -> &'static str {
 
 #[cfg(test)]
 thread_local! {
+    static MEMORY_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Members of unions read the elements the union holds again.
     static KNOWN_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Ids that members of unions did not read (`recurse::split_known`).
@@ -642,6 +665,10 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
 
 /// C++ runs queries under an address-space limit of 2 * maxsize + 1 GiB.
 fn memory_limit(maxsize: u64) -> u64 {
+    #[cfg(test)]
+    if let Some(n) = MEMORY_LIMIT.get() {
+        return n;
+    }
     maxsize.saturating_mul(2).saturating_add(1 << 30)
 }
 
@@ -687,7 +714,8 @@ impl<'s, W: Write> Engine<'s, W> {
     /// Store the result of `compare`.
     fn set_diff(&mut self, name: &str, d: diff::DiffSet) {
         self.set_keys.remove(name);
-        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: Rc::default(), size: 0, bytes: 0, diff: Some(Rc::new(d)) });
+        let bytes = d.approx_bytes();
+        self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: Rc::default(), size: 0, bytes, diff: Some(Rc::new(d)) });
     }
 
     pub fn get(&self, name: &str) -> Rc<Set> {
@@ -710,6 +738,23 @@ impl<'s, W: Write> Engine<'s, W> {
         let size = s.counted_size();
         let bytes = size + derived_bytes(&s);
         self.frames.last_mut().unwrap().insert(name.to_string(), Slot { set: s, size, bytes, diff: None });
+    }
+
+    fn hold(&self, bytes: u64) -> Held {
+        let mem = self.f.limits.mem.clone();
+        if let Some(m) = &mem {
+            m.kept.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+        Held { bytes, mem }
+    }
+
+    fn keep(&self, set: Rc<Set>) -> Kept {
+        fn sum<T: fetch::MemSize>(v: &[T]) -> u64 {
+            v.iter().map(|e| e.mem_size().1).sum()
+        }
+        let bytes = sum(&set.nodes) + sum(&set.ways) + sum(&set.rels) + sum(&set.areas) + derived_bytes(&set);
+        let held = Rc::new(self.hold(bytes));
+        Kept { set, held }
     }
 
     /// Store a set that is already stored under another name (or in another
@@ -775,7 +820,8 @@ impl<'s, W: Write> Engine<'s, W> {
     /// exceed the memory limit.
     pub fn check_memory(&self, extra: u64) -> Result<()> {
         let bytes: u64 = self.frames.iter().flat_map(|f| f.values()).map(|s| s.bytes).sum();
-        if bytes.saturating_add(self.held_bytes).saturating_add(self.area_kept_bytes).saturating_add(extra) > self.memory_limit() {
+        let kept = self.f.limits.mem.as_ref().map_or(0, |m| m.kept.load(std::sync::atomic::Ordering::Relaxed));
+        if bytes.saturating_add(kept).saturating_add(self.held_bytes).saturating_add(self.area_kept_bytes).saturating_add(extra) > self.memory_limit() {
             return Err(Abort(format!("Query run out of memory using about {} MB of RAM.", self.memory_limit() >> 20)).into());
         }
         Ok(())
@@ -952,7 +998,7 @@ impl<'s, W: Write> Engine<'s, W> {
             let done = self.exec(st);
             self.known.clear();
             done?;
-            let Some((set, bytes, size)) = self.frames.iter().rev().find_map(|f| f.get(&st.into)).map(|s| (s.set.clone(), s.bytes, s.size)) else { continue };
+            let Some((set, bytes, size)) = self.lookup_slot(&st.into).filter(|s| s.diff.is_none()).map(|s| (s.set.clone(), s.bytes, s.size)) else { continue };
             if last.as_ref().is_some_and(|l| Rc::ptr_eq(l, &set)) {
                 continue;
             }
@@ -1024,49 +1070,25 @@ impl<'s, W: Write> Engine<'s, W> {
     fn difference(&mut self, a: &Stmt, b: &Stmt, into: &str) -> Result<()> {
         self.frames.push(HashMap::new());
         self.exec(a)?;
-        let acc = self.get(&a.into);
+        let left = self.keep(self.get(&a.into));
         self.exec(b)?;
-        let acc = acc.minus(&self.get(&b.into));
+        let acc = left.set.minus(&self.get(&b.into));
         self.pop_and_leak(Some(into));
         self.set(into, acc);
         Ok(())
     }
 
-    /// Elements of a set in internal iteration order, as singleton sets.
-    pub fn singletons(&self, src: &Set) -> Vec<Set> {
-        let mut out = Vec::with_capacity(src.len());
-        let mut nodes: Vec<&crate::model::Node> = src.nodes.iter().collect();
-        nodes.sort_by_key(|n| (n.expires != crate::model::NOW, crate::geo::tile_of(n.pos), n.id));
-        for n in nodes {
-            out.push(Set { nodes: vec![n.clone()], ..Default::default() });
-        }
-        let mut ways: Vec<&crate::model::Way> = src.ways.iter().collect();
-        ways.sort_by_key(|w| (w.expires != crate::model::NOW, crate::geo::cpp_index_order(w.idx), w.id));
-        for w in ways {
-            out.push(Set { ways: vec![w.clone()], ..Default::default() });
-        }
-        let mut rels: Vec<&crate::model::Relation> = src.rels.iter().collect();
-        rels.sort_by_key(|r| (r.expires != crate::model::NOW, crate::geo::cpp_index_order(r.idx), r.id));
-        for r in rels {
-            out.push(Set { rels: vec![r.clone()], ..Default::default() });
-        }
-        let mut areas: Vec<&crate::model::Area> = src.areas.iter().collect();
-        areas.sort_by_key(|a| (crate::geo::cpp_index_order(a.idx), a.id));
-        for a in areas {
-            out.push(Set { areas: vec![a.clone()], ..Default::default() });
-        }
-        for d in &src.derived {
-            out.push(Set { derived: vec![d.clone()], ..Default::default() });
-        }
-        out
-    }
-
     fn foreach(&mut self, input: &str, var: &str, body: &[Stmt]) -> Result<()> {
-        let saved = self.get(var);
+        let src = self.keep(self.get(input));
         self.set_rc(var, Rc::default());
         self.frames.push(HashMap::new());
-        let src = if input == var { saved } else { self.get(input) };
-        for item in self.singletons(&src) {
+        self.reset_mem_budget();
+        let elems = eval::ordered(&src.set);
+        let _list = self.hold(std::mem::size_of_val(&*elems) as u64);
+        self.check_memory(0)?;
+        for el in elems {
+            let mut item = Set::default();
+            el.add_to(&mut item);
             self.set(var, item);
             self.exec_block(body)?;
             self.check()?;

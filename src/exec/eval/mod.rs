@@ -52,6 +52,16 @@ pub enum El<'a> {
 }
 
 impl<'a> El<'a> {
+    pub fn add_to(self, s: &mut Set) {
+        match self {
+            El::N(n) => s.nodes.push(n.clone()),
+            El::W(w) => s.ways.push(w.clone()),
+            El::R(r) => s.rels.push(r.clone()),
+            El::A(a) => s.areas.push(a.clone()),
+            El::D(d) => s.derived.push(d.clone()),
+        }
+    }
+
     /// `key` with the state of the element.
     fn state_key(&self) -> (u8, Id, Stamp) {
         let (kind, id) = self.key();
@@ -1393,6 +1403,7 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn for_loop(&mut self, input: &str, var: &str, key: &Expr, body: &[Stmt]) -> Result<()> {
         let src = self.get(input);
         let mut groups: BTreeMap<Vec<u8>, Set> = BTreeMap::new();
+        let per_group = std::mem::size_of::<(Vec<u8>, super::Kept, Set)>();
         {
             let ev = Evaluator::new(self);
             // In the order of the set (by id): the groups are sorted by id
@@ -1418,25 +1429,33 @@ impl<'s, W: Write> Engine<'s, W> {
                 };
                 ev.hold(copy * vals.len() as u64)?;
                 for v in vals {
-                    let g = groups.entry(v.into_bytes()).or_default();
-                    match el {
-                        El::N(n) => g.nodes.push(n.clone()),
-                        El::W(w) => g.ways.push(w.clone()),
-                        El::R(r) => g.rels.push(r.clone()),
-                        El::A(a) => g.areas.push(a.clone()),
-                        El::D(d) => g.derived.push(d.clone()),
+                    let (n, len) = (groups.len(), v.len());
+                    el.add_to(groups.entry(v.into_bytes()).or_default());
+                    if groups.len() > n {
+                        ev.hold((len + per_group) as u64)?;
                     }
                 }
             }
         }
+        drop(src);
         self.set(var, Set::default());
-        self.push_frame();
+        // the groups count as kept from here on
+        self.reset_mem_budget();
+        let mut kept = Vec::with_capacity(groups.len());
         for (val, mut set) in groups {
             super::set::sort_dedup(&mut set.nodes);
             super::set::sort_dedup(&mut set.ways);
             super::set::sort_dedup(&mut set.rels);
             super::set::sort_dedup(&mut set.areas);
-            self.set(var, set);
+            let list = self.hold((val.len() + per_group) as u64);
+            kept.push((val, self.keep(Rc::new(set)), list));
+            self.check()?;
+        }
+        self.check_memory(0)?;
+        self.push_frame();
+        for (val, super::Kept { set, held }, _list) in kept {
+            drop(held);
+            self.set_rc(var, set);
             self.set_keys.entry(var.to_string()).or_default().insert("val".into(), String::from_utf8_lossy(&val).into_owned());
             self.exec_block(body)?;
             self.check()?;

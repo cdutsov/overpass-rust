@@ -104,6 +104,8 @@ impl std::error::Error for OutOfMemory {}
 pub struct MemBudget {
     pub counted: std::sync::atomic::AtomicU64,
     pub bytes: std::sync::atomic::AtomicU64,
+    /// What statements keep outside the frames while others run.
+    pub kept: std::sync::atomic::AtomicU64,
     pub max_counted: std::sync::atomic::AtomicU64,
     pub max_bytes: std::sync::atomic::AtomicU64,
 }
@@ -130,7 +132,7 @@ impl MemBudget {
         use std::sync::atomic::Ordering::Relaxed;
         let c = self.counted.fetch_add(counted, Relaxed) + counted;
         let b = self.bytes.fetch_add(bytes, Relaxed) + bytes;
-        if b > self.max_bytes.load(Relaxed) {
+        if b + self.kept.load(Relaxed) > self.max_bytes.load(Relaxed) {
             return Err(OutOfMemory { counted: false, counted_size: c }.into());
         }
         Ok(())
@@ -277,7 +279,7 @@ impl Limits {
     fn pairs_room(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         match &self.mem {
-            Some(m) => (m.max_bytes.load(Relaxed).saturating_sub(m.bytes.load(Relaxed)) / PAIR_BYTES) as usize,
+            Some(m) => (m.max_bytes.load(Relaxed).saturating_sub(m.bytes.load(Relaxed)).saturating_sub(m.kept.load(Relaxed)) / PAIR_BYTES) as usize,
             None => usize::MAX,
         }
     }
