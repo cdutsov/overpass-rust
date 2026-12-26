@@ -870,10 +870,10 @@ const LOOKUP_GROUP: usize = 64;
 /// Fewer buckets than this are picked on the calling thread.
 const LOOKUP_PAR_MIN: usize = 512;
 
-/// `cells_of` first times the lookup of this many ids, spread over all of
+/// `look_up` first times the lookups of this many ids, spread over all of
 /// them, when they lie in more than twice as many buckets. It reads on several
-/// threads when that took `LOOKUP_COLD` per id: a lookup in memory takes about
-/// a microsecond, a read from an SSD 50 or more.
+/// threads when more than one took longer than `LOOKUP_COLD`: a lookup in
+/// memory takes about a microsecond, a read from an SSD 50 or more.
 const LOOKUP_PROBE: usize = 8;
 const LOOKUP_COLD: std::time::Duration = std::time::Duration::from_micros(20);
 
@@ -1062,41 +1062,52 @@ impl<'e> Snapshot<'e> {
         sorted.sort_unstable();
         sorted.dedup();
         let db = self.db.k(kind).ids;
-        let buckets = 1 + sorted.windows(2).filter(|w| w[0] >> codec::ID_BUCKET_BITS != w[1] >> codec::ID_BUCKET_BITS).take(LOOKUP_PROBE * 2).count();
-        if buckets > LOOKUP_PROBE * 2 {
-            let probe: Vec<Id> = sorted.iter().step_by(sorted.len() / LOOKUP_PROBE).take(LOOKUP_PROBE).copied().collect();
-            let start = std::time::Instant::now();
-            lookup_cells(db, &self.txn, &probe)?;
-            if start.elapsed() > LOOKUP_COLD * LOOKUP_PROBE as u32 {
-                return self.lookup_cells_par(kind, &sorted);
-            }
-        }
-        lookup_cells(db, &self.txn, &sorted)
+        self.look_up(&sorted, codec::ID_BUCKET_BITS, |snap, ids| lookup_cells(db, &snap.txn, ids))
     }
 
-    /// `lookup_cells` on several threads: the pages of the id index are read
-    /// from disk one at a time per thread, and the nodes of a large relation
-    /// lie on hundreds of them.
-    fn lookup_cells_par(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell)>> {
+    /// `f` over the ids (sorted and unique) of an index with buckets of
+    /// 2^`bits` ids: on this thread, or in groups on several threads when the
+    /// index has to be read from disk (`LOOKUP_PROBE`). The results are in
+    /// the order of the ids.
+    fn look_up<T: Send>(&self, sorted: &[Id], bits: u32, f: impl Fn(&Snapshot<'e>, &[Id]) -> Result<Vec<T>> + Sync) -> Result<Vec<T>> {
+        let buckets = 1 + sorted.windows(2).filter(|w| w[0] >> bits != w[1] >> bits).take(LOOKUP_PROBE * 2).count();
+        if buckets > LOOKUP_PROBE * 2 {
+            let mut slow = 0;
+            for id in sorted.iter().step_by(sorted.len() / LOOKUP_PROBE).take(LOOKUP_PROBE) {
+                let start = std::time::Instant::now();
+                f(self, std::slice::from_ref(id))?;
+                slow += usize::from(start.elapsed() > LOOKUP_COLD);
+            }
+            // one alone can be a thread that had to wait for its turn
+            if slow > 1 {
+                return self.look_up_par(sorted, f);
+            }
+        }
+        f(self, sorted)
+    }
+
+    /// `look_up` on several threads: the pages of an index are read from disk
+    /// one at a time per thread, and the nodes of a large relation lie on
+    /// hundreds of them.
+    fn look_up_par<T: Send>(&self, sorted: &[Id], f: impl Fn(&Snapshot<'e>, &[Id]) -> Result<Vec<T>> + Sync) -> Result<Vec<T>> {
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-        let db = self.db.k(kind).ids;
-        let Some((snaps, _release)) = self.siblings(LOOKUP_THREADS - 1)? else { return lookup_cells(db, &self.txn, sorted) };
+        let Some((snaps, _release)) = self.siblings(LOOKUP_THREADS - 1)? else { return f(self, sorted) };
         let groups: Vec<&[Id]> = sorted.chunks(sorted.len().div_ceil(LOOKUP_THREADS * 4).max(1)).collect();
         let next = AtomicUsize::new(0);
-        let work = |snap: &Snapshot<'e>| -> Result<Vec<(usize, Vec<(Id, Cell)>)>> {
+        let work = |snap: &Snapshot<'e>| -> Result<Vec<(usize, Vec<T>)>> {
             let mut out = Vec::new();
             loop {
                 let i = next.fetch_add(1, Relaxed);
                 let Some(ids) = groups.get(i) else { return Ok(out) };
-                out.push((i, lookup_cells(db, &snap.txn, ids)?));
+                out.push((i, f(snap, ids)?));
             }
         };
-        let results: Vec<Result<Vec<(usize, Vec<(Id, Cell)>)>>> = std::thread::scope(|s| {
+        let results: Vec<Result<Vec<(usize, Vec<T>)>>> = std::thread::scope(|s| {
             let work = &work;
             // A thread the system refuses leaves the groups to the others.
             let handles: Vec<_> = snaps.into_iter().filter_map(|snap| std::thread::Builder::new().spawn_scoped(s, move || work(&snap)).ok()).collect();
             let mut res = vec![work(self)];
-            res.extend(handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("id index lookup thread failed")))));
+            res.extend(handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("index lookup thread failed")))));
             res
         });
         let mut parts = Vec::with_capacity(groups.len());
@@ -1557,20 +1568,23 @@ impl<'e> Snapshot<'e> {
         let mut sorted = ids.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < sorted.len() {
-            let bucket = sorted[i] >> 8;
-            let j = i + sorted[i..].partition_point(|id| id >> 8 == bucket);
-            if let Some(v) = db.get(&self.txn, &member_key(mtype, bucket))? {
-                for (lo, rel) in codec::decode_member_bucket(v)? {
-                    if sorted[i..j].binary_search(&(bucket << 8 | lo as u64)).is_ok() {
-                        out.push(rel);
+        let mut out = self.look_up(&sorted, 8, |snap, ids| {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < ids.len() {
+                let bucket = ids[i] >> 8;
+                let j = i + ids[i..].partition_point(|id| id >> 8 == bucket);
+                if let Some(v) = db.get(&snap.txn, &member_key(mtype, bucket))? {
+                    for (lo, rel) in codec::decode_member_bucket(v)? {
+                        if ids[i..j].binary_search(&(bucket << 8 | lo as u64)).is_ok() {
+                            out.push(rel);
+                        }
                     }
                 }
+                i = j;
             }
-            i = j;
-        }
+            Ok(out)
+        })?;
         out.sort_unstable();
         out.dedup();
         Ok(out)
@@ -2514,7 +2528,7 @@ mod tests {
         assert_eq!(snap.cells_of(Kind::Node, &half).unwrap(), plain(&half));
         // the same on several threads, also for fewer ids than threads
         for want in [&ids[..], &half, &half[..3], &[]] {
-            assert_eq!(snap.lookup_cells_par(Kind::Node, want).unwrap(), plain(want));
+            assert_eq!(snap.look_up_par(want, |s, ids| lookup_cells(s.db.k(Kind::Node).ids, &s.txn, ids)).unwrap(), plain(want));
         }
         assert!(found_some > 100_000, "{found_some}");
         drop(snap);
