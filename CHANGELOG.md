@@ -127,6 +127,9 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
+- `out geom` for large relations waits less for the disk when the database is
+  larger than the memory. The server looks up where the members and their nodes
+  are stored with up to 8 reads at a time, not one after the other.
 - Queries without a region whose filters all match many elements take less
   time and memory. `way[building][name][highway]` ran out of memory and now
   takes 3 seconds on the planet, and `way[natural=water][name]` takes 4
