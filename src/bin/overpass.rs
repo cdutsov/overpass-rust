@@ -132,6 +132,9 @@ enum Cmd {
         /// read slower than the query writes, over all queries. The query does
         /// not wait for such a client; when this is used up, it does, until its
         /// [timeout:] + 30 s. 0: queries always wait for their clients.
+        /// Before that, up to 16 MiB of each answer wait in memory. Without the
+        /// first 1 MiB of each, all answers together take at most a quarter of
+        /// `--spool-max` there.
         #[arg(long, default_value_t = 4 << 30)]
         spool_max: u64,
     },

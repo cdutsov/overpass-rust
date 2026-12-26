@@ -17,6 +17,11 @@
 //! when there was no spool. A client that takes nothing for a while, or does
 //! not finish reading in time, loses its answer; its memory, file and budget
 //! are freed (`Spool::watch`).
+//!
+//! The first `MEM_OWN` bytes that a query has in memory are free. What it has
+//! there beyond them counts against a second budget over all queries, a
+//! quarter of `--spool-max`. When that is used up, the file takes the rest
+//! sooner.
 
 use axum::body::Bytes;
 use std::collections::VecDeque;
@@ -29,12 +34,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-/// Bytes of a query that wait in memory before the file takes the rest.
-pub const MEM_LIMIT: usize = 1 << 20;
+/// Bytes of a query that wait in memory without counting against the budget.
+const MEM_OWN: usize = 1 << 20;
+/// Bytes of a query that wait in memory at most, before the file takes the rest.
+const MEM_LIMIT: usize = 16 << 20;
 /// Largest piece the client takes at a time.
 pub const READ_CHUNK: usize = 256 << 10;
 /// Bytes read from the file before their disk space is given back.
 const FREE_STEP: u64 = 1 << 20;
+/// How often a query that waits for its client looks whether another one has
+/// freed some of the budget: only its own client wakes it.
+const RETRY: Duration = Duration::from_millis(100);
 
 /// Gives the disk space of `len` bytes at `offset` of the file back to the
 /// file system (a hole; the file keeps its length). False when the file
@@ -44,15 +54,15 @@ pub(crate) fn punch_hole(f: &File, offset: u64, len: u64) -> bool {
     fallocate(f, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, offset, len).is_ok()
 }
 
-/// Bytes that spool files take on disk over all queries, against a maximum.
-pub struct Budget {
+/// Bytes in use over all queries, against a maximum.
+struct Counter {
     used: AtomicU64,
     max: u64,
 }
 
-impl Budget {
-    pub fn new(max: u64) -> Arc<Budget> {
-        Arc::new(Budget { used: AtomicU64::new(0), max })
+impl Counter {
+    fn new(max: u64) -> Counter {
+        Counter { used: AtomicU64::new(0), max }
     }
 
     fn reserve(&self, n: u64) -> bool {
@@ -62,11 +72,30 @@ impl Budget {
     fn release(&self, n: u64) {
         self.used.fetch_sub(n, Ordering::AcqRel);
     }
+}
+
+/// What the waiting answers of all queries take.
+pub struct Budget {
+    disk: Counter,
+    /// Without the first `MEM_OWN` bytes of each query.
+    mem: Counter,
+}
+
+impl Budget {
+    /// `max` bytes on disk, and a quarter as much in memory.
+    pub fn new(max: u64) -> Arc<Budget> {
+        Arc::new(Budget { disk: Counter::new(max), mem: Counter::new(max / 4) })
+    }
 
     /// Bytes spool files take on disk now.
     pub fn used(&self) -> u64 {
-        self.used.load(Ordering::Acquire)
+        self.disk.used.load(Ordering::Acquire)
     }
+}
+
+/// The part of a query's `bytes` in memory that counts against the budget.
+fn shared(bytes: usize) -> u64 {
+    bytes.saturating_sub(MEM_OWN) as u64
 }
 
 struct State {
@@ -123,10 +152,11 @@ impl Spool {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Hands a chunk to the client (query thread). Waits only when the
-    /// budget is used up, until `deadline`.
+    /// Hands a chunk of at most `MEM_OWN` bytes to the client (query thread).
+    /// Waits only when the budget is used up, until `deadline`.
     pub fn push(&self, chunk: Bytes, deadline: Instant) -> io::Result<()> {
         let len = chunk.len();
+        debug_assert!(len <= MEM_OWN);
         let mut st = self.lock();
         loop {
             if let Some(why) = &st.failed {
@@ -136,15 +166,16 @@ impl Spool {
                 st.last_take = Instant::now();
             }
             let file_empty = st.file_pos == st.file_len;
-            if file_empty && (st.mem.is_empty() || st.mem_bytes + len <= MEM_LIMIT) {
-                st.mem_bytes += len;
+            let mem_bytes = st.mem_bytes + len;
+            if file_empty && mem_bytes <= MEM_LIMIT && self.budget.mem.reserve(shared(mem_bytes) - shared(st.mem_bytes)) {
+                st.mem_bytes = mem_bytes;
                 st.mem.push_back(chunk);
                 st.wake();
                 return Ok(());
             }
-            if self.budget.reserve(len as u64) {
+            if self.budget.disk.reserve(len as u64) {
                 if let Err(e) = self.append(&mut st, &chunk) {
-                    self.budget.release(len as u64);
+                    self.budget.disk.release(len as u64);
                     self.fail(&mut st, format!("spool file: {e}"));
                     return Err(e);
                 }
@@ -155,7 +186,7 @@ impl Spool {
             if now >= deadline {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "client too slow"));
             }
-            st = self.room.wait_timeout(st, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            st = self.room.wait_timeout(st, RETRY.min(deadline - now)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -186,7 +217,9 @@ impl Spool {
             return Poll::Ready(Some(Err(io::Error::other(why.clone()))));
         }
         if let Some(c) = st.mem.pop_front() {
-            st.mem_bytes -= c.len();
+            let mem_bytes = st.mem_bytes - c.len();
+            self.budget.mem.release(shared(st.mem_bytes) - shared(mem_bytes));
+            st.mem_bytes = mem_bytes;
             st.last_take = Instant::now();
             self.room.notify_all();
             return Poll::Ready(Some(Ok(c)));
@@ -201,7 +234,7 @@ impl Spool {
             st.file_pos += n;
             if st.file_pos == st.file_len {
                 // all read: give the disk space back
-                self.budget.release(st.file_len - st.file_freed);
+                self.budget.disk.release(st.file_len - st.file_freed);
                 if st.file.as_ref().unwrap().set_len(0).is_err() {
                     st.file = None;
                 }
@@ -213,7 +246,7 @@ impl Spool {
                 // them, the budget keeps them until the file is read.
                 let upto = st.file_pos & !4095;
                 if punch_hole(st.file.as_ref().unwrap(), st.file_freed, upto - st.file_freed) {
-                    self.budget.release(upto - st.file_freed);
+                    self.budget.disk.release(upto - st.file_freed);
                     st.file_freed = upto;
                 }
             }
@@ -235,8 +268,9 @@ impl Spool {
             st.failed = Some(why);
         }
         st.mem.clear();
+        self.budget.mem.release(shared(st.mem_bytes));
         st.mem_bytes = 0;
-        self.budget.release(st.file_len - st.file_freed);
+        self.budget.disk.release(st.file_len - st.file_freed);
         st.file = None;
         st.file_pos = 0;
         st.file_len = 0;
@@ -308,7 +342,8 @@ impl Spool {
 impl Drop for Spool {
     fn drop(&mut self) {
         let st = self.st.get_mut().unwrap_or_else(|e| e.into_inner());
-        self.budget.release(st.file_len - st.file_freed);
+        self.budget.mem.release(shared(st.mem_bytes));
+        self.budget.disk.release(st.file_len - st.file_freed);
     }
 }
 
@@ -331,6 +366,14 @@ mod tests {
 
     fn chunk(i: u32, len: usize) -> Bytes {
         Bytes::from((0..len).map(|j| (i as usize * 31 + j) as u8).collect::<Vec<_>>())
+    }
+
+    fn budget(disk: u64, mem: u64) -> Arc<Budget> {
+        Arc::new(Budget { disk: Counter::new(disk), mem: Counter::new(mem) })
+    }
+
+    fn mem_used(b: &Budget) -> u64 {
+        b.mem.used.load(Ordering::Acquire)
     }
 
     fn far() -> Instant {
@@ -362,7 +405,7 @@ mod tests {
 
     #[test]
     fn order_kept_through_memory_and_file() {
-        let b = Budget::new(1 << 30);
+        let b = budget(1 << 30, 0);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         let mut want = Vec::new();
         for i in 0..100 {
@@ -370,7 +413,7 @@ mod tests {
             want.extend_from_slice(&c);
             s.push(c, far()).unwrap();
         }
-        assert!(s.in_file() > 0, "past MEM_LIMIT the chunks go to the file");
+        assert!(s.in_file() > 0, "past MEM_OWN the chunks go to the file");
         assert_eq!(b.used(), s.in_file());
         // the client takes part, the query writes more, then finishes
         let mut cx = Context::from_waker(Waker::noop());
@@ -396,7 +439,7 @@ mod tests {
 
     #[test]
     fn memory_again_after_the_file_is_read() {
-        let b = Budget::new(1 << 30);
+        let b = budget(1 << 30, 0);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         let mut want = Vec::new();
         for i in 0..40 {
@@ -417,6 +460,40 @@ mod tests {
         let (rest, complete) = take_all(&s);
         got.extend_from_slice(&rest);
         assert!(complete && got == want);
+    }
+
+    #[test]
+    fn queries_share_the_memory() {
+        const MIB: u64 = 1 << 20;
+        let b = Budget::new(80 * MIB);
+        let fill = || {
+            let s = Spool::new(b.clone(), std::env::temp_dir());
+            (0..25 * 16).for_each(|i| s.push(chunk(i, 64 << 10), far()).unwrap());
+            s
+        };
+        let first = fill();
+        assert_eq!((first.in_file(), mem_used(&b)), (9 * MIB, 15 * MIB), "16 of 25 MiB in memory, 1 of them its own");
+        let second = fill();
+        assert_eq!((second.in_file(), mem_used(&b)), (19 * MIB, 20 * MIB), "its own 1 MiB and the 5 left");
+        assert_eq!(take_all(&first).0.len() as u64, 25 * MIB);
+        assert_eq!(mem_used(&b), 5 * MIB, "read");
+        let third = fill();
+        second.close();
+        assert_eq!(mem_used(&b), 15 * MIB, "closed");
+        drop(third);
+        assert_eq!((mem_used(&b), b.used()), (0, 0), "dropped");
+    }
+
+    #[test]
+    fn threads_at_once_reserve_what_there_is() {
+        for _ in 0..20 {
+            let c = Counter::new(50_000);
+            let reserved: usize = std::thread::scope(|t| {
+                let threads: Vec<_> = (0..8).map(|_| t.spawn(|| (0..50_000).filter(|_| c.reserve(1)).count())).collect();
+                threads.into_iter().map(|t| t.join().unwrap()).sum()
+            });
+            assert_eq!(reserved, 50_000);
+        }
     }
 
     #[test]
@@ -445,17 +522,36 @@ mod tests {
     }
 
     #[test]
+    fn budget_freed_by_another_query_is_used() {
+        let b = budget(1 << 20, 0);
+        let fill = || {
+            let s = Spool::new(b.clone(), std::env::temp_dir());
+            (0..16).for_each(|i| s.push(chunk(i, 64 << 10), far()).unwrap());
+            s
+        };
+        let (first, second) = (fill(), fill());
+        (0..16).for_each(|i| first.push(chunk(i, 64 << 10), far()).unwrap());
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| second.push(chunk(16, 64 << 10), far()).unwrap());
+            std::thread::sleep(Duration::from_millis(50));
+            take_all(&first);
+        });
+        assert!(t.elapsed() < Duration::from_secs(10), "waited for its own client");
+    }
+
+    #[test]
     fn stalled_or_late_client_frees_everything() {
-        let b = Budget::new(1 << 30);
+        let b = budget(1 << 30, 1 << 20);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         for i in 0..40 {
             s.push(chunk(i, 64 << 10), far()).unwrap();
         }
-        assert!(b.used() > 0);
+        assert!(b.used() > 0 && mem_used(&b) > 0);
         let stall = Duration::from_secs(60);
         assert!(!s.check(Instant::now(), stall, stall));
         assert!(s.check(Instant::now() + Duration::from_secs(61), stall, stall));
-        assert_eq!(b.used(), 0);
+        assert_eq!((b.used(), mem_used(&b)), (0, 0));
         assert!(s.push(chunk(0, 10), far()).is_err(), "the query thread stops");
         let (_, complete) = take_all(&s);
         assert!(!complete, "the client gets an error, not a cut answer that looks complete");
@@ -469,7 +565,7 @@ mod tests {
         let max = Duration::from_secs(600);
         assert!(!s.check(Instant::now() + Duration::from_secs(30), stall, max));
         assert!(s.check(Instant::now() + Duration::from_secs(601), Duration::from_secs(3600), max));
-        assert_eq!(b.used(), 0);
+        assert_eq!((b.used(), mem_used(&b)), (0, 0));
     }
 
     #[test]
@@ -484,13 +580,13 @@ mod tests {
 
     #[test]
     fn closed_by_the_client() {
-        let b = Budget::new(1 << 30);
+        let b = budget(1 << 30, 1 << 20);
         let s = Spool::new(b.clone(), std::env::temp_dir());
         for i in 0..40 {
             s.push(chunk(i, 64 << 10), far()).unwrap();
         }
         s.close();
-        assert_eq!(b.used(), 0);
+        assert_eq!((b.used(), mem_used(&b)), (0, 0));
         assert_eq!(s.push(chunk(0, 10), far()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
