@@ -4,6 +4,16 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62, whose answers overpass-rust
 reproduces.
 
+## 0.4.1 (2026-12-27)
+
+### Fixes
+
+- The memory limit counts every set that a query keeps while other statements
+  run: the elements that `foreach` and `for` still have to go through, the left
+  side of a difference, and what `[diff:]`, `[adiff:]` and `compare()` keep until
+  the end. Before, a short query with nested `foreach` could take many times its
+  limit. It now stops with the error "Query run out of memory".
+
 ## 0.4.0 (2026-12-23)
 
 ### New
