@@ -561,6 +561,15 @@ impl TagFilter {
         }
     }
 
+    /// The key and the test of its value, one of which has to pass.
+    pub fn value_test(&self) -> Option<crate::store::codec::ValueTest<'_>> {
+        match self {
+            TagFilter::Eq(k, vs) => Some((k, Box::new(|v| listed(vs, v)))),
+            TagFilter::Regex { key, re, neg: false, .. } => Some((key, Box::new(|v| re.is_match(v)))),
+            _ => None,
+        }
+    }
+
     /// Byte strings one of which the value of every element that passes
     /// the filter contains (at least 3 bytes each), or None.
     pub fn value_literals(&self) -> Option<Vec<&[u8]>> {

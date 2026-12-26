@@ -339,6 +339,11 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
         .collect()
 }
 
+/// The tests of a value that an element passes when it passes the filters.
+pub fn value_tests<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Vec<codec::ValueTest<'a>> {
+    filters.into_iter().filter_map(|f| f.value_test()).collect()
+}
+
 /// Entries kept in the node position cache before it is reset.
 const POS_CACHE_LIMIT: usize = 8_000_000;
 
@@ -1021,7 +1026,7 @@ impl<'s> Fetch<'s> {
         // table of a way chunk every way has to be stepped over).
         let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
-        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests };
+        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests, value_tests: &value_tests(filters) };
         let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());

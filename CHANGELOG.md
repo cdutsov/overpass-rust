@@ -149,6 +149,9 @@ work with overpass-rust; the README lists where the answers differ.
   filter, take less time, and less memory when few elements pass. The server
   reads the meta data first and loads only the elements that pass, not every
   element of the region.
+- Queries with a value filter in a region, such as
+  `way[highway~"^(primary|secondary)$"]({{bbox}})`, take less CPU time. The
+  server tests each value once per chunk, not once per element.
 
 ### Fixed
 

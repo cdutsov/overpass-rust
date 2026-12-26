@@ -702,6 +702,21 @@ pub struct TagTest<'a> {
     /// without such a key is not read further, and the tags of an element
     /// are built only when its keys serve them all.
     pub key_tests: &'a [&'a (dyn Fn(&str) -> bool + Sync)],
+    /// Tests of the value of a key: every element passing `keep` has, for
+    /// each of them, the key with a value that passes (may be empty). Each
+    /// is asked once per value of a chunk, and the tags of an element are
+    /// built only when it passes them all.
+    pub value_tests: &'a [ValueTest<'a>],
+}
+
+/// A key and the test of its value (`TagTest::value_tests`).
+pub type ValueTest<'a> = (&'a str, Box<dyn Fn(&str) -> bool + Sync + 'a>);
+
+impl TagTest<'_> {
+    /// How many needs `key_bits` has a bit for.
+    fn needs(&self) -> usize {
+        self.keys.len() + self.key_tests.len() + self.value_tests.len()
+    }
 }
 
 /// Step over the head of a chunk (`read_head` without its list); the
@@ -717,14 +732,15 @@ fn skip_head(r: &mut Reader) -> Result<usize> {
 /// What the keys of the key table at `pos` (the start of a tag section)
 /// serve of the needs of `test`: per key a bit for each required key it is
 /// (`TagTest::keys`) and for each key test it passes
-/// (`TagTest::key_tests`). None when a need is served by no key: no element
+/// (`TagTest::key_tests`) or whose value has a test
+/// (`TagTest::value_tests`). None when a need is served by no key: no element
 /// of the chunk passes. Empty when there are no needs (or more than 32:
 /// then they are left to `keep`). A region scan asks this before it reads
 /// the head of a chunk and picks its elements: most chunks of a region lack
 /// a key that is not a common one, and reading the head and picking was
 /// half of the time spent on them.
 fn key_bits(buf: &[u8], pos: usize, test: &TagTest) -> Result<Option<Vec<u32>>> {
-    let needs = test.keys.len() + test.key_tests.len();
+    let needs = test.needs();
     if needs == 0 || needs > 32 {
         return Ok(Some(Vec::new()));
     }
@@ -746,6 +762,11 @@ fn key_bits(buf: &[u8], pos: usize, test: &TagTest) -> Result<Option<Vec<u32>>> 
                 if t(key) {
                     b |= 1 << (test.keys.len() + j);
                 }
+            }
+        }
+        for (j, (want, _)) in test.value_tests.iter().enumerate() {
+            if want.as_bytes() == k {
+                b |= 1 << (test.keys.len() + test.key_tests.len() + j);
             }
         }
         seen |= b;
@@ -771,8 +792,11 @@ fn tags_passing(r: &mut Reader, n: usize, picked: &[usize], test: TagTest, bits:
             None => return Ok(out),
         },
     };
-    let all = if bits.is_empty() { 0 } else { u32::MAX >> (32 - (test.keys.len() + test.key_tests.len())) };
+    let all = if bits.is_empty() { 0 } else { u32::MAX >> (32 - test.needs()) };
     let (mut keys, mut vals) = tag_strings(r)?;
+    // the results of each value test by value, once it was asked
+    let first = test.keys.len() + test.key_tests.len();
+    let mut passes: Vec<Vec<Option<bool>>> = if all == 0 { Vec::new() } else { test.value_tests.iter().map(|_| vec![None; vals.len()]).collect() };
     let mut counts = TagCounts::new(r, n)?;
     let mut t = Tags::new();
     let mut empty: Option<bool> = None;
@@ -788,9 +812,18 @@ fn tags_passing(r: &mut Reader, n: usize, picked: &[usize], test: TagTest, bits:
             let mut have = 0;
             if all != 0 {
                 for _ in 0..c {
-                    let ki = r.varint()? as usize;
-                    r.varint()?;
-                    have |= bits.get(ki).copied().unwrap_or(0);
+                    let (ki, vi) = (r.varint()? as usize, r.varint()? as usize);
+                    let mut b = bits.get(ki).copied().unwrap_or(0);
+                    for (j, (known, (_, value))) in passes.iter_mut().zip(test.value_tests).enumerate() {
+                        let bit = 1 << (first + j);
+                        if b & bit != 0 {
+                            let (Some(known), Some(v)) = (known.get_mut(vi), vals.get_mut(vi)) else { bail!("corrupt tag reference") };
+                            if !*known.get_or_insert_with(|| value(v.get())) {
+                                b &= !bit;
+                            }
+                        }
+                    }
+                    have |= b;
                 }
             }
             if have == all {
@@ -870,7 +903,7 @@ pub fn decode_nodes_where(value: &[u8], pick: Pick, test: TagTest) -> Result<Vec
     }
     let mut r = Reader::new(&data);
     let mut bits = Vec::new();
-    if !test.keys.is_empty() || !test.key_tests.is_empty() {
+    if test.needs() > 0 {
         let n = skip_head(&mut r)?;
         r.take(4 * n)?;
         match key_bits(&data, r.pos, &test)? {
@@ -2998,11 +3031,11 @@ mod tests {
                     5 => &[kb, k1],
                     _ => &[],
                 };
-                let all = TagTest { chunk: &|_| true, keep: *keep, keys, key_tests };
-                let no_such = TagTest { chunk: &|_| true, keep: *keep, keys: &[], key_tests: &[no_key] };
+                let all = TagTest { chunk: &|_| true, keep: *keep, keys, key_tests, value_tests: &[] };
+                let no_such = TagTest { chunk: &|_| true, keep: *keep, keys: &[], key_tests: &[no_key], value_tests: &[] };
                 assert!(decode_ways_where(&enc_w, Pick::All, no_such).unwrap().is_empty() && decode_nodes_where(&enc_n, Pick::All, no_such).unwrap().is_empty() && decode_relations_where(&enc_r, Pick::All, no_such).unwrap().is_empty() && decode_areas_where(&enc_a, Pick::All, no_such).unwrap().is_empty());
-                let none = TagTest { chunk: &|_| false, keep: *keep, keys: &[], key_tests: &[] };
-                let absent = TagTest { chunk: &|_| true, keep: *keep, keys: &["no such key"], key_tests: &[] };
+                let none = TagTest { chunk: &|_| false, keep: *keep, keys: &[], key_tests: &[], value_tests: &[] };
+                let absent = TagTest { chunk: &|_| true, keep: *keep, keys: &["no such key"], key_tests: &[], value_tests: &[] };
                 assert!(decode_ways_where(&enc_w, Pick::All, absent).unwrap().is_empty() && decode_nodes_where(&enc_n, Pick::All, absent).unwrap().is_empty());
                 let at = format!("case {case} keep {k}");
                 for (pw, pr, pa, pn) in [(Pick::All, Pick::All, Pick::All, Pick::All), (Pick::Ids(&iw), Pick::Ids(&ir), Pick::Ids(&ia), Pick::Ids(&inn)), (Pick::Cells(&cells), Pick::Cells(&cells), Pick::Cells(&cells), Pick::Cells(&cells))] {
@@ -3120,5 +3153,36 @@ mod tests {
         let v = vec![(1, a, 100), (1, b, 90), (7, a, u64::MAX), (500, b, 1)];
         assert_eq!(decode_attic_ids(&encode_attic_ids(&v)).unwrap(), v);
         assert_eq!(decode_ids(&encode_ids(&[1, 5, 5_000_000_000])).unwrap(), vec![1, 5, 5_000_000_000]);
+    }
+
+    /// Value tests on the references leave the elements that the same test
+    /// on the tags leaves, also where a key has two values, and each value
+    /// of the chunk is tested once.
+    #[test]
+    fn values_are_tested_once_per_chunk() {
+        let nodes: Vec<Node> = (0..300u32)
+            .map(|i| {
+                let mut tags = vec![("name".to_string(), format!("n{}", i % 7))];
+                if i % 3 > 0 {
+                    tags.push(("shop".to_string(), format!("s{}", i % 5)));
+                }
+                if i % 10 == 0 {
+                    tags.push(("shop".to_string(), "s1".to_string()));
+                }
+                Node { expires: crate::model::NOW, id: i as u64 + 1, pos: Pt { y: 0x6000_0000 + i, x: 0x7000_0000 }, tags: Tags::from_pairs(tags) }
+            })
+            .collect();
+        let chunk = encode_nodes(&nodes.iter().collect::<Vec<_>>());
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let keep = |t: &Tags| t.values("shop").any(|v| v == "s1") && t.values("name").any(|v| v > "n2");
+        let shop = |v: &str| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            v == "s1"
+        };
+        let values: [ValueTest; 2] = [("shop", Box::new(shop)), ("name", Box::new(|v| v > "n2"))];
+        let got = decode_nodes_where(&chunk, Pick::All, TagTest { chunk: &|_| true, keep: &keep, keys: &[], key_tests: &[], value_tests: &values }).unwrap();
+        let want: Vec<Node> = nodes.into_iter().filter(|n| keep(&n.tags)).collect();
+        assert!(!want.is_empty() && got == want);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 5);
     }
 }
