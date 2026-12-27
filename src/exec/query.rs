@@ -3835,7 +3835,7 @@ mod tests {
         let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
         let run = |sets: f64, q: &str| {
             MEMORY_LIMIT.set(Some((sets * set as f64) as u64));
-            let r = crate::exec::run(&db, &format!("[out:csv(::count;false)];{q}out count;"), Vec::new(), &crate::exec::RunOptions::default());
+            let r = crate::exec::run(&db, &format!("[out:csv(::count;false)][timeout:30];{q}out count;"), Vec::new(), &crate::exec::RunOptions::default());
             MEMORY_LIMIT.set(None);
             match r {
                 Ok(p) => String::from_utf8(p.w).unwrap(),
@@ -3857,10 +3857,53 @@ mod tests {
         for q in [format!("({all};{all};);"), format!("({});", format!("{all};").repeat(9)), format!("{all}->.a;(.a;node(1);.a;);"), format!("{all}->.a;(.a;node(1);.a;)->.a;.a;")] {
             assert_eq!(run(3.2, &q), full, "{q}");
         }
+        // sets that a statement keeps while others run
+        assert_eq!(run(2.9, &format!("{all};{}{}", format!("foreach{{{all};").repeat(3), "}".repeat(3))), over);
+        assert_eq!(run(2.9, &format!("{all};{}{}", format!("for(lat()<48.85){{{all};").repeat(5), "}".repeat(5))), over);
+        assert_eq!(run(2.9, &format!("{}{all};{}", format!("({all};-(node(1);").repeat(3), "););".repeat(3))), over);
+        assert_eq!(run(1.5, &format!("{all};foreach{{.x->.y;}}{all};")), full);
+        assert_eq!(run(5.0, &format!("{all}->.a;for.a(id()){{.x->.y;}}.a;")), full);
+        assert_eq!(run(2.1, &format!("({all};-node(id:1,2,3););{all};")), full);
         // [maxsize:] and 10%
         let ends = |maxsize: u64| crate::exec::run(&db, &format!("[maxsize:{maxsize}];{all};out count;"), Vec::new(), &crate::exec::RunOptions::default()).map(|_| ()).map_err(|(_, e)| e.to_string());
         assert_eq!(ends(set), Ok(()));
         assert_eq!(ends(set * 9 / 10), Err(format!("runtime error: Query run out of memory using about {} MB of RAM.", (set * 99 / 100) >> 20)));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sets_kept_for_a_diff_count_as_memory() {
+        use crate::exec::{MEMORY_LIMIT, RunError, RunOptions, run};
+        let dir = std::env::temp_dir().join(format!("overpass-diff-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let osm = dir.join("grid.osm");
+        std::fs::write(&osm, grid_osm("")).unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        let mut report = crate::import::ImportReport::default();
+        crate::import::import_file_with(&db, &osm, &crate::import::ImportOptions { attic: true, ..Default::default() }, &mut report).unwrap();
+        crate::import::set_base_timestamp(&db, Some("2021-06-01T00:00:00Z"), &report).unwrap();
+        let all = "node(48.8,2.3,48.9,2.4)";
+        let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
+        let from = |date: &str, sets: u64, q: &str| {
+            MEMORY_LIMIT.set(Some(sets * set));
+            let r = run(&db, &format!("[diff:\"{date}T00:00:00Z\",\"2021-01-01T00:00:00Z\"];{q}"), Vec::new(), &RunOptions::default());
+            MEMORY_LIMIT.set(None);
+            match r {
+                Ok(_) => true,
+                Err((_, RunError::Runtime(e))) if e.contains("Query run out of memory") => false,
+                Err((_, e)) => panic!("{q}: {e}"),
+            }
+        };
+        let passes = |sets, q: &str| from("2020-06-01", sets, q);
+        assert!(passes(6, &format!("{all};out;")));
+        assert!(!passes(6, &format!("{all};out;").repeat(8)));
+        assert!(!passes(6, &format!("{all};compare();").repeat(8)));
+        assert!(passes(30, &format!("{all};out;").repeat(8)));
+        assert!(passes(17, &format!("{all};{}", "out;".repeat(8))));
+        // the count of the difference does not pass to the result of a union
+        assert!(from("2019-06-01", 30, &format!("{all};(compare();node(1););out;")));
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
