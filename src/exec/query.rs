@@ -1636,13 +1636,14 @@ impl<'s, W: Write> Engine<'s, W> {
         let needs = rest.iter().filter_map(|t| t.value_literals()).map(|lits| literal_search(&lits)).collect::<Result<Vec<_>>>()?;
         let chunk = |data: &[u8]| needs.iter().all(|re| re.is_match(data));
         let keep = |tags: &Tags| rest.iter().all(|t| t.matches(tags));
-        self.f.at_where::<T>(pairs, Some(TagTest { chunk: &chunk, keep: &keep, keys: &super::fetch::required_keys(rest.iter().copied()), key_tests: &[], value_tests: &super::fetch::value_tests(rest.iter().copied()) }))
+        let tags: Vec<codec::Need> = rest.iter().filter_map(|t| t.need()).collect();
+        self.f.at_where::<T>(pairs, Some(TagTest { chunk: &chunk, keep: &keep, needs: &tags }))
     }
 
     /// The elements stored in the ranges that pass the tag filters of the
     /// plan. The tags are tested before an element is decoded whole
     /// (`Fetch::in_ranges_tagged`): a chunk without a key the filters need
-    /// in its key table (`TagTest::keys`), or where a value they need does
+    /// in its key table (`TagTest::needs`), or where a value they need does
     /// not occur (`TagFilter::value_literals`, as for index candidates in
     /// `at_tagged`), is not read further. `nwr(area.a)[name][name~"x"]`
     /// builds the few elements with such a name, not every element of the

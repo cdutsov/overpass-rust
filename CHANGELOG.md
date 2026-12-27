@@ -139,6 +139,11 @@ work with overpass-rust; the README lists where the answers differ.
   all the filters in the tag index and loads only the elements that are in
   each of them. This also applies to key and regular expression filters in a
   region the size of a continent, but not to queries with `[date:]`.
+- Queries with a regular expression that is not tied to the start of the
+  value, such as `nwr[name~"apotheke",i]({{bbox}})`, take 10 to 30% less CPU
+  time when few elements match. A filter on keys and values, such as
+  `nwr[~"^addr:"~"^7$"]({{bbox}})`, takes about half. The server tests each
+  value once per chunk, not once per element.
 - Queries that need a few elements from many places, such as a list of ids or
   the ways of some nodes, take up to 15% less time. The server now reads the
   wanted elements of a chunk without decoding the elements in between.
@@ -149,9 +154,6 @@ work with overpass-rust; the README lists where the answers differ.
   filter, take less time, and less memory when few elements pass. The server
   reads the meta data first and loads only the elements that pass, not every
   element of the region.
-- Queries with a value filter in a region, such as
-  `way[highway~"^(primary|secondary)$"]({{bbox}})`, take less CPU time. The
-  server tests each value once per chunk, not once per element.
 
 ### Fixed
 

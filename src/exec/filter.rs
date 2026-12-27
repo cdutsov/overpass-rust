@@ -3,6 +3,7 @@
 use super::accents;
 use crate::model::Tags;
 use crate::ql::ast::{Filter, Flags};
+use crate::store::codec::{KeyTest, Need};
 use anyhow::{Result, anyhow};
 use regex::{Regex, RegexBuilder};
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
@@ -561,13 +562,16 @@ impl TagFilter {
         }
     }
 
-    /// The key and the test of its value, one of which has to pass.
-    pub fn value_test(&self) -> Option<crate::store::codec::ValueTest<'_>> {
-        match self {
-            TagFilter::Eq(k, vs) => Some((k, Box::new(|v| listed(vs, v)))),
-            TagFilter::Regex { key, re, neg: false, .. } => Some((key, Box::new(|v| re.is_match(v)))),
-            _ => None,
-        }
+    /// The tag an element has when it passes the filter; None for a filter
+    /// that rules a tag out.
+    pub fn need(&self) -> Option<Need<'_>> {
+        Some(match self {
+            TagFilter::HasKey(k) => Need { key: KeyTest::Is(k), value: None },
+            TagFilter::Eq(k, vs) => Need { key: KeyTest::Is(k), value: Some(Box::new(|v| listed(vs, v))) },
+            TagFilter::Regex { key, re, neg: false, .. } => Need { key: KeyTest::Is(key), value: Some(Box::new(|v| re.is_match(v))) },
+            TagFilter::KeyRegex { key, value, .. } => Need { key: KeyTest::Passes(Box::new(|k| key.is_match(k))), value: Some(Box::new(|v| value.is_match(v))) },
+            _ => return None,
+        })
     }
 
     /// Byte strings one of which the value of every element that passes

@@ -339,11 +339,6 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
         .collect()
 }
 
-/// The tests of a value that an element passes when it passes the filters.
-pub fn value_tests<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Vec<codec::ValueTest<'a>> {
-    filters.into_iter().filter_map(|f| f.value_test()).collect()
-}
-
 /// Entries kept in the node position cache before it is reset.
 const POS_CACHE_LIMIT: usize = 8_000_000;
 
@@ -1016,17 +1011,14 @@ impl<'s> Fetch<'s> {
         }
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
         let keys = required_keys(filters);
-        // the key regex of a `[~"k"~"v"]` filter, asked once per key of a chunk
-        let key_res: Vec<&crate::exec::filter::Ere> = filters.iter().filter_map(|f| match f { TagFilter::KeyRegex { key, .. } => Some(key), _ => None }).collect();
-        let key_fns: Vec<Box<dyn Fn(&str) -> bool + Sync + '_>> = key_res.iter().map(|re| Box::new(move |k: &str| re.is_match(k)) as Box<dyn Fn(&str) -> bool + Sync + '_>).collect();
-        let key_tests: Vec<&(dyn Fn(&str) -> bool + Sync)> = key_fns.iter().map(|b| &**b).collect();
         // A required key lies in the key table of a chunk as its bytes: where
         // they do not occur in the payload at all, no element has the key, and
         // the chunk is dropped before anything of it is read (to reach the key
         // table of a way chunk every way has to be stepped over).
         let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
-        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests, value_tests: &value_tests(filters) };
+        let needs: Vec<codec::Need> = filters.iter().filter_map(TagFilter::need).collect();
+        let test = codec::TagTest { chunk, keep, needs: &needs };
         let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
