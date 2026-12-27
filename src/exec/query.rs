@@ -103,6 +103,11 @@ impl Plan {
         Ok(p)
     }
 
+    /// Whether a filter needs the meta data (`Engine::meta_test`).
+    fn tests_meta(&self) -> bool {
+        !self.newer.is_empty() || !self.users.is_empty() || !self.uids.is_empty()
+    }
+
     fn has_spatial(&self) -> bool {
         !self.bboxes.is_empty() || !self.arounds.is_empty() || !self.polys.is_empty() || !self.areas.is_empty()
     }
@@ -723,6 +728,7 @@ impl<'s, W: Write> Engine<'s, W> {
 
     fn query_type<T: QElem>(&mut self, plan: &Plan, (area_ctxs, arounds): (&[std::rc::Rc<super::area::AreaCtx>], &[(AroundSource, f64)])) -> Result<Vec<T>> {
         let kind = T::KIND;
+        let mut meta_tested = false;
         let collected = self.collected::<T>(plan)?;
         let mut cands: Vec<T> = match collected {
             Some(c) => c,
@@ -790,6 +796,11 @@ impl<'s, W: Write> Engine<'s, W> {
                         Some((pairs, read)) => {
                             self.check()?;
                             self.at_tagged::<T>(plan, pairs, &read)?
+                        }
+                        None if plan.tags.is_empty() && plan.tests_meta() && !self.f.in_attic::<T>()? => {
+                            meta_tested = true;
+                            let inside: Vec<_> = plan.bboxes.iter().map(node_test).collect();
+                            self.f.in_ranges_by_meta::<T>(r, self.meta_test(plan)?, |e| e.point().is_none_or(|p| inside.iter().all(|t| t(p))))?
                         }
                         None => self.in_ranges_tagged::<T>(plan, r)?,
                     }
@@ -1026,16 +1037,10 @@ impl<'s, W: Write> Engine<'s, W> {
             });
         }
         // Meta clauses.
-        if !plan.newer.is_empty() || !plan.users.is_empty() || !plan.uids.is_empty() {
+        if plan.tests_meta() && !meta_tested {
             let metas = self.f.metas_of(&cands.iter().collect::<Vec<_>>())?;
-            let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
-            for names in &plan.users {
-                uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
-            }
-            cands.retain(|e| match metas.get(&e.set_key()) {
-                None => false,
-                Some(m) => plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)),
-            });
+            let test = self.meta_test(plan)?;
+            cands.retain(|e| metas.get(&e.set_key()).is_some_and(&test));
         }
         if !plan.touched_users.is_empty() || !plan.touched_uids.is_empty() {
             cands = self.filter_touched::<T>(cands, plan)?;
@@ -1663,6 +1668,15 @@ impl<'s, W: Write> Engine<'s, W> {
         let chunk = |data: &[u8]| needs.iter().all(|re| re.is_match(data));
         let keep = |t: &Tags| plan.tags.iter().all(|f| f.matches(t));
         self.f.in_ranges_tagged::<T>(ranges, &plan.tags, &chunk, &keep)
+    }
+
+    /// The test of `newer`, `user` and `uid`.
+    fn meta_test<'p>(&self, plan: &'p Plan) -> Result<impl Fn(&Meta) -> bool + Sync + Send + use<'p, 's, W>> {
+        let mut uid_sets: Vec<HashSet<u32>> = plan.uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
+        for names in &plan.users {
+            uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
+        }
+        Ok(move |m: &Meta| plan.newer.iter().all(|t| m.timestamp >= *t) && uid_sets.iter().all(|s| s.contains(&m.uid)))
     }
 
     fn negated_tags_exist(&self, kind: Kind, plan: &Plan) -> Result<bool> {
@@ -3821,7 +3835,7 @@ mod tests {
         let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
         let run = |sets: f64, q: &str| {
             MEMORY_LIMIT.set(Some((sets * set as f64) as u64));
-            let r = crate::exec::run(&db, &format!("[out:csv(::count;false)];{q}out count;"), Vec::new(), &crate::exec::RunOptions::default());
+            let r = crate::exec::run(&db, &format!("[out:csv(::count;false)][timeout:30];{q}out count;"), Vec::new(), &crate::exec::RunOptions::default());
             MEMORY_LIMIT.set(None);
             match r {
                 Ok(p) => String::from_utf8(p.w).unwrap(),
@@ -3843,10 +3857,53 @@ mod tests {
         for q in [format!("({all};{all};);"), format!("({});", format!("{all};").repeat(9)), format!("{all}->.a;(.a;node(1);.a;);"), format!("{all}->.a;(.a;node(1);.a;)->.a;.a;")] {
             assert_eq!(run(3.2, &q), full, "{q}");
         }
+        // sets that a statement keeps while others run
+        assert_eq!(run(2.9, &format!("{all};{}{}", format!("foreach{{{all};").repeat(3), "}".repeat(3))), over);
+        assert_eq!(run(2.9, &format!("{all};{}{}", format!("for(lat()<48.85){{{all};").repeat(5), "}".repeat(5))), over);
+        assert_eq!(run(2.9, &format!("{}{all};{}", format!("({all};-(node(1);").repeat(3), "););".repeat(3))), over);
+        assert_eq!(run(1.5, &format!("{all};foreach{{.x->.y;}}{all};")), full);
+        assert_eq!(run(5.0, &format!("{all}->.a;for.a(id()){{.x->.y;}}.a;")), full);
+        assert_eq!(run(2.1, &format!("({all};-node(id:1,2,3););{all};")), full);
         // [maxsize:] and 10%
         let ends = |maxsize: u64| crate::exec::run(&db, &format!("[maxsize:{maxsize}];{all};out count;"), Vec::new(), &crate::exec::RunOptions::default()).map(|_| ()).map_err(|(_, e)| e.to_string());
         assert_eq!(ends(set), Ok(()));
         assert_eq!(ends(set * 9 / 10), Err(format!("runtime error: Query run out of memory using about {} MB of RAM.", (set * 99 / 100) >> 20)));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sets_kept_for_a_diff_count_as_memory() {
+        use crate::exec::{MEMORY_LIMIT, RunError, RunOptions, run};
+        let dir = std::env::temp_dir().join(format!("overpass-diff-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let osm = dir.join("grid.osm");
+        std::fs::write(&osm, grid_osm("")).unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        let mut report = crate::import::ImportReport::default();
+        crate::import::import_file_with(&db, &osm, &crate::import::ImportOptions { attic: true, ..Default::default() }, &mut report).unwrap();
+        crate::import::set_base_timestamp(&db, Some("2021-06-01T00:00:00Z"), &report).unwrap();
+        let all = "node(48.8,2.3,48.9,2.4)";
+        let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
+        let from = |date: &str, sets: u64, q: &str| {
+            MEMORY_LIMIT.set(Some(sets * set));
+            let r = run(&db, &format!("[diff:\"{date}T00:00:00Z\",\"2021-01-01T00:00:00Z\"];{q}"), Vec::new(), &RunOptions::default());
+            MEMORY_LIMIT.set(None);
+            match r {
+                Ok(_) => true,
+                Err((_, RunError::Runtime(e))) if e.contains("Query run out of memory") => false,
+                Err((_, e)) => panic!("{q}: {e}"),
+            }
+        };
+        let passes = |sets, q: &str| from("2020-06-01", sets, q);
+        assert!(passes(6, &format!("{all};out;")));
+        assert!(!passes(6, &format!("{all};out;").repeat(8)));
+        assert!(!passes(6, &format!("{all};compare();").repeat(8)));
+        assert!(passes(30, &format!("{all};out;").repeat(8)));
+        assert!(passes(17, &format!("{all};{}", "out;".repeat(8))));
+        // the count of the difference does not pass to the result of a union
+        assert!(from("2019-06-01", 30, &format!("{all};(compare();node(1););out;")));
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4156,6 +4213,56 @@ mod tests {
             assert_eq!(["HasKey(", "Eq(", "Regex {"].iter().map(|t| read.matches(t).count()).sum::<usize>(), lists, "{q}: {read}");
             assert_eq!(out.lines().count(), n, "{q}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `newer`, `user` and `uid` over a region read the meta data first: the
+    /// elements that fail do not count against the memory, and the answers
+    /// are those of the same tests on every element of the region.
+    #[test]
+    fn meta_filters_do_not_load_the_region() {
+        let dir = std::env::temp_dir().join(format!("query-meta-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = |i: u64| format!("version=\"1\" changeset=\"{i}\" timestamp=\"20{:02}-01-01T00:00:00Z\" uid=\"{}\" user=\"u{}\"", if i % 1000 == 0 { 25 } else { 10 }, 1 + i % 500, 1 + i % 500);
+        let mut osm = String::from("<osm version=\"0.6\">\n");
+        for i in 1..=20_000u64 {
+            osm += &format!("<node id=\"{i}\" lat=\"{:.4}\" lon=\"{:.4}\" {}/>\n", 10.0 + (i % 140) as f64 * 0.01, 20.0 + (i / 140) as f64 * 0.01, meta(i));
+        }
+        for i in 1..=2000u64 {
+            osm += &format!("<way id=\"{i}\" {}><nd ref=\"{i}\"/><nd ref=\"{}\"/></way>\n", meta(i), i + 1);
+        }
+        let file = dir.join("in.osm");
+        std::fs::write(&file, osm + "</osm>\n").unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        crate::import::import_file(&db, &file, &mut Default::default()).unwrap();
+        for (new, old) in [
+            ("(newer:\"2020-01-01T00:00:00Z\")", "(if:timestamp()>=\"2020-01-01T00:00:00Z\")"),
+            ("(uid:7,8)", "(if:uid()==7||uid()==8)"),
+            ("(user:\"u3\")", "(if:user()==\"u3\")"),
+            ("(newer:\"2020-01-01T00:00:00Z\")(user:\"u1\")", "(if:timestamp()>=\"2020-01-01T00:00:00Z\"&&user()==\"u1\")"),
+        ] {
+            for area in ["(10.2,20.1,10.9,21.3)", "(0,0,60,60)", "(poly:\"10 20 11 20 11 21\")"] {
+                let ask = |f: &str| output(&db, &format!("[out:csv(::type,::id,::timestamp,::uid;false)];nwr{f}{area};out meta;"));
+                let got = ask(new);
+                assert_eq!(got, ask(old), "{new}{area}");
+                assert!(!got.is_empty(), "{new}{area}");
+            }
+        }
+        let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
+        let end = crate::exec::run(&db, "[maxsize:200000];node(uid:7)(0,0,60,60);out ids;", Vec::new(), &opts);
+        assert!(end.is_ok(), "{}", end.err().unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meta_filters_drop_the_nodes_outside_a_box() {
+        let nodes: String = (0..10_000u64)
+            .map(|i| format!("<node id=\"{}\" lat=\"{:.5}\" lon=\"{:.5}\" version=\"1\" changeset=\"1\" timestamp=\"2010-01-01T00:00:00Z\" uid=\"1\" user=\"u\"/>\n", i + 1, 10.0 + (i % 100) as f64 * 1e-5, 20.0 + (i / 100) as f64 * 1e-5))
+            .collect();
+        let (db, dir) = osm_db("meta-box", &format!("<osm version=\"0.6\">\n{nodes}</osm>\n"));
+        let got = output(&db, "[out:csv(::count;false)][maxsize:400000];node(newer:\"2005-01-01T00:00:00Z\")(10.0004,20.0004,10.0005,20.0005);out count;");
+        assert_eq!(got.trim(), "121");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

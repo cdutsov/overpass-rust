@@ -127,6 +127,10 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
+- Queries that need the geometry of ways and relations (`out geom`, `around`,
+  relations in a box) or the parents of elements (`<`) wait less for the disk
+  when the database is larger than the memory. The server looks up where the
+  elements are stored with up to 8 reads at a time, not one after the other.
 - Queries without a region whose filters all match many elements take less
   time and memory. `way[building][name][highway]` ran out of memory and now
   takes 3 seconds on the planet, and `way[natural=water][name]` takes 4
@@ -141,6 +145,10 @@ work with overpass-rust; the README lists where the answers differ.
 - Imports larger than the memory for sorting take less time. Their temporary
   files are compressed with zstd instead of deflate, and the import does not
   wait until they are on the disk.
+- Queries with `(newer:)`, `(user:)` or `(uid:)` in a region, but without a tag
+  filter, take less time, and less memory when few elements pass. The server
+  reads the meta data first and loads only the elements that pass, not every
+  element of the region.
 
 ### Fixed
 
@@ -161,6 +169,16 @@ work with overpass-rust; the README lists where the answers differ.
   Before, they reported that the import did not finish and told you to delete
   the database. `import`, `update`, `replicate` and `check-ways --repair` now
   exit at once with an error, where they used to wait for the import.
+
+## 0.4.1 (2026-12-26)
+
+### Fixes
+
+- The memory limit counts every set that a query keeps while other statements
+  run: the elements that `foreach` and `for` still have to go through, the left
+  side of a difference, and what `[diff:]`, `[adiff:]` and `compare()` keep until
+  the end. Before, a short query with nested `foreach` could take many times its
+  limit. It now stops with the error "Query run out of memory".
 
 ## 0.4.0 (2026-12-23)
 

@@ -189,6 +189,12 @@ impl MemSize for Relation {
     }
 }
 
+impl MemSize for (Cell, Id) {
+    fn mem_size(&self) -> u64 {
+        PAIR_BYTES
+    }
+}
+
 /// Deadline, cancellation flag and memory budget, checked inside long loops.
 #[derive(Clone, Default)]
 pub struct Limits {
@@ -756,7 +762,7 @@ impl<'s> Fetch<'s> {
     }
 
     /// Whether reads of `T` have to go through attic data.
-    fn in_attic<T: Stored>(&self) -> Result<bool> {
+    pub(super) fn in_attic<T: Stored>(&self) -> Result<bool> {
         if self.time() == NOW || !T::has_history() {
             return Ok(false);
         }
@@ -932,6 +938,41 @@ impl<'s> Fetch<'s> {
                 Ok(es)
             })?;
             out.extend(self.note_states(states));
+        }
+        sort_by_id(&mut out);
+        out.dedup_by_key(|e| e.id());
+        Ok(out)
+    }
+
+    /// The current elements in the given cell ranges whose meta data pass
+    /// `keep` and that pass `inside`. The meta data are read first and only
+    /// these elements are decoded.
+    pub fn in_ranges_by_meta<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&Meta) -> bool + Sync + Send, inside: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+        const BATCH: usize = 1 << 20;
+        let chunks = self.snap.meta_chunks_in_ranges(T::KIND, ranges)?;
+        let mut pairs = decode_chunks(&self.limits, &chunks, |v| *v, |v| {
+            let mut out: Vec<(Cell, Id)> = codec::decode_meta(v, Pick::Cells(ranges))?.into_iter().filter(|m| keep(&m.meta)).map(|m| (m.cell, m.id)).collect();
+            // `collect` keeps the allocation of the whole chunk
+            out.shrink_to_fit();
+            Ok(out)
+        })?;
+        let held = pairs.len() as u64 * PAIR_BYTES;
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut out = Vec::new();
+        for part in pairs.chunks(BATCH) {
+            self.limits.check()?;
+            let work = self.snap.chunks_at(T::KIND, part.to_vec())?;
+            out.extend(decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, want)| {
+                let mut es = T::decode(v, Pick::Ids(want))?;
+                es.retain(|e| inside(e));
+                es.shrink_to_fit();
+                Ok(es)
+            })?);
+        }
+        drop(pairs);
+        if let Some(m) = &self.limits.mem {
+            m.release(held);
         }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
