@@ -162,7 +162,7 @@ work with overpass-rust; the README lists where the answers differ.
   the database. `import`, `update`, `replicate` and `check-ways --repair` now
   exit at once with an error, where they used to wait for the import.
 
-## 0.4.1 (2026-12-27)
+## 0.4.1 (2026-12-26)
 
 ### Fixes
 
