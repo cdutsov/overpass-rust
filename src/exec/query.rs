@@ -728,6 +728,7 @@ impl<'s, W: Write> Engine<'s, W> {
 
     fn query_type<T: QElem>(&mut self, plan: &Plan, (area_ctxs, arounds): (&[std::rc::Rc<super::area::AreaCtx>], &[(AroundSource, f64)])) -> Result<Vec<T>> {
         let kind = T::KIND;
+        let mut meta_tested = false;
         let collected = self.collected::<T>(plan)?;
         let mut cands: Vec<T> = match collected {
             Some(c) => c,
@@ -796,7 +797,11 @@ impl<'s, W: Write> Engine<'s, W> {
                             self.check()?;
                             self.at_tagged::<T>(plan, pairs, &read)?
                         }
-                        None if plan.tags.is_empty() && plan.tests_meta() && !self.f.in_attic::<T>()? => self.f.in_ranges_by_meta::<T>(r, self.meta_test(plan)?)?,
+                        None if plan.tags.is_empty() && plan.tests_meta() && !self.f.in_attic::<T>()? => {
+                            meta_tested = true;
+                            let inside: Vec<_> = plan.bboxes.iter().map(node_test).collect();
+                            self.f.in_ranges_by_meta::<T>(r, self.meta_test(plan)?, |e| e.point().is_none_or(|p| inside.iter().all(|t| t(p))))?
+                        }
                         None => self.in_ranges_tagged::<T>(plan, r)?,
                     }
                 } else if let Some((pairs, read)) = self.index_candidates(kind, plan, None)? {
@@ -1032,7 +1037,7 @@ impl<'s, W: Write> Engine<'s, W> {
             });
         }
         // Meta clauses.
-        if plan.tests_meta() {
+        if plan.tests_meta() && !meta_tested {
             let metas = self.f.metas_of(&cands.iter().collect::<Vec<_>>())?;
             let test = self.meta_test(plan)?;
             cands.retain(|e| metas.get(&e.set_key()).is_some_and(&test));
@@ -4204,6 +4209,17 @@ mod tests {
         let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
         let end = crate::exec::run(&db, "[maxsize:200000];node(uid:7)(0,0,60,60);out ids;", Vec::new(), &opts);
         assert!(end.is_ok(), "{}", end.err().unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meta_filters_drop_the_nodes_outside_a_box() {
+        let nodes: String = (0..10_000u64)
+            .map(|i| format!("<node id=\"{}\" lat=\"{:.5}\" lon=\"{:.5}\" version=\"1\" changeset=\"1\" timestamp=\"2010-01-01T00:00:00Z\" uid=\"1\" user=\"u\"/>\n", i + 1, 10.0 + (i % 100) as f64 * 1e-5, 20.0 + (i / 100) as f64 * 1e-5))
+            .collect();
+        let (db, dir) = osm_db("meta-box", &format!("<osm version=\"0.6\">\n{nodes}</osm>\n"));
+        let got = output(&db, "[out:csv(::count;false)][maxsize:400000];node(newer:\"2005-01-01T00:00:00Z\")(10.0004,20.0004,10.0005,20.0005);out count;");
+        assert_eq!(got.trim(), "121");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
