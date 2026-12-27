@@ -21,20 +21,20 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-/// Bytes appended before a transaction is committed and a new one begun.
-const CHECKPOINT_BYTES: usize = 1 << 30;
-
-fn checkpoint_bytes() -> usize {
+/// Bytes appended before a transaction is committed and a new one begun, for
+/// an import with so many bytes for sorting. LMDB holds the pages of a
+/// transaction in memory until then.
+fn checkpoint_bytes(memory: usize) -> usize {
     #[cfg(test)]
     if let Some(n) = CHECKPOINT_BYTES_TEST.get() {
         return n;
     }
-    CHECKPOINT_BYTES
+    (memory / 4).clamp(16 << 20, 1 << 30)
 }
 
 #[cfg(test)]
 thread_local! {
-    /// `CHECKPOINT_BYTES` of the appenders of this thread, for tests.
+    /// `checkpoint_bytes` of the appenders of this thread, for tests.
     pub static CHECKPOINT_BYTES_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -59,14 +59,14 @@ pub struct BulkOptions {
 pub struct Appender<'d> {
     txn: Option<WriteTxn<'d>>,
     written: usize,
-    /// Commit every `CHECKPOINT_BYTES` (the bulk import, whose database
-    /// is marked as incomplete meanwhile).
-    checkpoints: bool,
+    /// Commit after so many bytes (the bulk import, whose database is
+    /// marked as incomplete meanwhile).
+    checkpoint: Option<usize>,
 }
 
 impl<'d> Appender<'d> {
-    pub fn new(txn: WriteTxn<'d>) -> Self {
-        Appender { txn: Some(txn), written: 0, checkpoints: true }
+    pub fn new(txn: WriteTxn<'d>, memory: usize) -> Self {
+        Appender { txn: Some(txn), written: 0, checkpoint: Some(checkpoint_bytes(memory)) }
     }
 
     /// An appender that writes everything in the transaction it got: readers
@@ -74,7 +74,7 @@ impl<'d> Appender<'d> {
     /// (a rebuild of tables that queries read). LMDB writes the pages of a
     /// large transaction to the file as it goes.
     pub fn one_transaction(txn: WriteTxn<'d>) -> Self {
-        Appender { txn: Some(txn), written: 0, checkpoints: false }
+        Appender { txn: Some(txn), written: 0, checkpoint: None }
     }
 
     pub fn txn(&mut self) -> &mut WriteTxn<'d> {
@@ -84,7 +84,7 @@ impl<'d> Appender<'d> {
     pub fn append(&mut self, t: Raw, key: &[u8], value: &[u8]) -> Result<()> {
         self.txn().append(t, key, value)?;
         self.written += key.len() + value.len();
-        if self.checkpoints && self.written >= checkpoint_bytes() {
+        if self.checkpoint.is_some_and(|n| self.written >= n) {
             self.checkpoint()?;
         }
         Ok(())
@@ -780,7 +780,7 @@ impl<'d> Loader<'d> {
         if opts.attic {
             txn.enable_attic()?;
         }
-        let mut app = Appender::new(txn);
+        let mut app = Appender::new(txn, opts.memory);
         // A crash from here on leaves a database marked as incomplete.
         app.checkpoint()?;
         let small = opts.memory / 20;
@@ -1041,4 +1041,25 @@ fn elem_name(e: &Elem) -> &'static str {
 /// Default directory for temporary import files: next to the database.
 pub fn default_tmp(db_path: &Path) -> PathBuf {
     db_path.join("import-tmp")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An import with little memory commits early: LMDB holds what is not
+    /// committed in memory, on top of the memory for sorting.
+    #[test]
+    fn little_memory_commits_early() {
+        let dir = std::env::temp_dir().join(format!("bulk-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir).unwrap();
+        let mut app = Appender::new(db.write().unwrap(), 64 << 20);
+        for i in 0..1100u64 {
+            app.append(Raw::Ids(Kind::Node), &i.to_be_bytes(), &[7; 16 << 10]).unwrap();
+        }
+        assert!(app.written < 2 << 20, "{} bytes are not committed", app.written);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

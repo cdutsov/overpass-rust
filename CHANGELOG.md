@@ -157,6 +157,10 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Fixed
 
+- An import with a small `--memory` takes less memory. It held up to 1 GiB of the
+  new database in memory, whatever `--memory` said, and could be stopped by the
+  system on a small machine. The limit is now a quarter of `--memory`, between
+  16 MiB and 1 GiB.
 - `[adiff:]` no longer reports an element as created when it existed at the
   first date and only entered the result later, for example a road that got a
   `surface` tag. It is now always a `modify` action whose `<old>` part has the
