@@ -7,7 +7,7 @@
 
 use crate::import::{ImportReport, apply_reader};
 use crate::model::{format_timestamp, parse_timestamp};
-use crate::store::Db;
+use crate::store::{Db, WriteTxn};
 use crate::update::areas;
 use anyhow::{Context, Result, bail};
 use std::io::{BufReader, Read};
@@ -210,77 +210,16 @@ pub fn sequence_for(agent: &ureq::Agent, url: &str, ts: i64) -> Result<u64> {
 /// Apply available diffs; returns the number applied.
 pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     let agent = agent(opts.timeout);
-    let (url, current) = {
-        let snap = db.snapshot()?;
-        let url = match &opts.url {
-            Some(u) => u.clone(),
-            None => snap.info("replication_url")?.context(
-                "no replication URL: pass --url (it is taken from the header of .osm.pbf imports)",
-            )?,
-        };
-        // A sequence number belongs to its feed: with another URL (an
-        // extract imported with the Geofabrik header, then the planet
-        // minutely feed) the recorded number would select diffs years old.
-        let recorded_url = snap.info("replication_url")?;
-        let same_feed = recorded_url
-            .as_deref()
-            .is_none_or(|r| r.trim_end_matches('/') == url.trim_end_matches('/'));
-        if !same_feed {
-            eprintln!(
-                "replicate: {url} is not the recorded feed {}; finding the start from the data timestamp",
-                recorded_url.as_deref().unwrap_or("")
-            );
-        }
-        let current = match snap
-            .info("replication_sequence")?
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|_| same_feed)
-        {
-            Some(s) => s,
-            None => {
-                let base = snap
-                    .info("osm_base")?
-                    .and_then(|t| parse_timestamp(&t))
-                    .context("unknown data timestamp: pass --sequence")?;
-                // An hour of overlap: replaying older changes is harmless.
-                let s = sequence_for(&agent, &url, base - 3600)?;
-                eprintln!(
-                    "replicate: starting after sequence {s} (data timestamp {})",
-                    format_timestamp(base)
-                );
-                s
-            }
-        };
-        (url, current)
-    };
+    let (url, current) = replication_start(db, &agent, opts.url.as_deref())?;
     areas::make_areas_if_outdated(db)?;
-    let latest = fetch_state(&agent, &url, None)?
-        .context("the replication server does not have a state.txt")?;
-    if latest.sequence < current {
-        bail!(
-            "{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one",
-            latest.sequence
-        );
-    }
+    let latest = latest_state(&agent, &url, current)?;
     if latest.sequence == current {
         return Ok(0);
     }
-    let mut last = latest.sequence.min(current + opts.batch.max(1) as u64);
     let start = Instant::now();
-    // Download first, so the write lock is held only while applying; at
-    // most 256 MB of compressed diffs per transaction.
-    let mut diffs = Vec::new();
-    let mut bytes = 0;
-    for seq in current + 1..=last {
-        let diff = fetch_diff(&agent, &url, seq)?;
-        beat();
-        bytes += diff.len();
-        diffs.push(diff);
-        if bytes >= 256 << 20 {
-            last = seq;
-            break;
-        }
-    }
+    let limit = latest.sequence.min(current + opts.batch.max(1) as u64);
+    let diffs = download_batch(&agent, &url, current + 1..=limit)?;
+    let last = current + diffs.len() as u64;
     // Only the timestamp of the last diff is stored. Without its state file
     // (a gap in the feed), the newest element timestamp of the diffs stands
     // for it, so that a missing state file does not hold up the updates.
@@ -289,13 +228,129 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     } else {
         fetch_state(&agent, &url, Some(last))?
     };
+    let (elements, ts) = commit_batch(db, &url, current, &diffs, state)?;
+    eprintln!(
+        "replicate: applied sequences {}..={} ({} elements) in {:.1?}, data now at {ts}",
+        current + 1,
+        last,
+        elements,
+        start.elapsed()
+    );
+    Ok(diffs.len())
+}
+
+// The data, area updates and replication position must commit together.
+fn commit_batch(
+    db: &Db,
+    url: &str,
+    current: u64,
+    diffs: &[Vec<u8>],
+    state: Option<State>,
+) -> Result<(usize, String)> {
+    let last = current + diffs.len() as u64;
+    let mut txn = db.write()?;
+    let (report, skipped) = apply_batch(&mut txn, current, diffs)?;
+    let ts = batch_timestamp(&txn, url, last, state, report.max_timestamp)?;
+    save_progress(&mut txn, url, last, &ts, &skipped)?;
+    areas::update(&mut txn, &report.touched_relations)?;
+    areas::set_base(&mut txn, &ts)?;
+    txn.commit()?;
+    for s in &skipped {
+        eprintln!("replicate: left out {s}");
+    }
+    Ok((report.elements, ts))
+}
+
+fn replication_start(
+    db: &Db,
+    agent: &ureq::Agent,
+    requested: Option<&str>,
+) -> Result<(String, u64)> {
+    let snap = db.snapshot()?;
+    let recorded = snap.info("replication_url")?;
+    let url = requested.or(recorded.as_deref()).context(
+        "no replication URL: pass --url (it is taken from the header of .osm.pbf imports)",
+    )?;
+    // Sequence numbers belong to a feed. Switching feeds can otherwise
+    // select diffs years older than the data.
+    if let Some(old) = recorded.as_deref()
+        && old.trim_end_matches('/') != url.trim_end_matches('/')
+    {
+        eprintln!(
+            "replicate: {url} is not the recorded feed {old}; finding the start from the data timestamp"
+        );
+    } else if let Some(seq) = snap
+        .info("replication_sequence")?
+        .and_then(|s| s.parse().ok())
+    {
+        return Ok((url.to_owned(), seq));
+    }
+    let seq = start_from_timestamp(&snap, agent, url)?;
+    Ok((url.to_owned(), seq))
+}
+
+fn start_from_timestamp(
+    snap: &crate::store::Snapshot,
+    agent: &ureq::Agent,
+    url: &str,
+) -> Result<u64> {
+    let base = snap
+        .info("osm_base")?
+        .and_then(|t| parse_timestamp(&t))
+        .context("unknown data timestamp: pass --sequence")?;
+    // An hour of overlap: replaying older changes is harmless.
+    let seq = sequence_for(agent, url, base - 3600)?;
+    eprintln!(
+        "replicate: starting after sequence {seq} (data timestamp {})",
+        format_timestamp(base)
+    );
+    Ok(seq)
+}
+
+fn latest_state(agent: &ureq::Agent, url: &str, current: u64) -> Result<State> {
+    let latest = fetch_state(agent, url, None)?
+        .context("the replication server does not have a state.txt")?;
+    if latest.sequence < current {
+        bail!(
+            "{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one",
+            latest.sequence
+        );
+    }
+    Ok(latest)
+}
+
+// Download before acquiring the write lock. Stop after the diff that
+// brings the batch to 256 MB of compressed data.
+fn download_batch(
+    agent: &ureq::Agent,
+    url: &str,
+    sequences: std::ops::RangeInclusive<u64>,
+) -> Result<Vec<Vec<u8>>> {
+    let mut diffs = Vec::new();
+    let mut bytes = 0;
+    for seq in sequences {
+        let diff = fetch_diff(agent, url, seq)?;
+        beat();
+        bytes += diff.len();
+        diffs.push(diff);
+        if bytes >= 256 << 20 {
+            break;
+        }
+    }
+    Ok(diffs)
+}
+
+fn apply_batch(
+    txn: &mut WriteTxn,
+    current: u64,
+    diffs: &[Vec<u8>],
+) -> Result<(ImportReport, Vec<String>)> {
     let mut report = ImportReport::default();
     let mut skipped = Vec::new();
-    let mut txn = db.write()?;
     for (i, gz) in diffs.iter().enumerate() {
         let seq = current + 1 + i as u64;
         apply_reader(
-            &mut txn,
+            txn,
             BufReader::new(Beating(flate2::read::MultiGzDecoder::new(&gz[..]))),
             &mut report,
         )
@@ -308,6 +363,16 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
                 .map(|s| format!("sequence {seq}: {s}")),
         );
     }
+    Ok((report, skipped))
+}
+
+fn batch_timestamp(
+    txn: &WriteTxn,
+    url: &str,
+    last: u64,
+    state: Option<State>,
+    newest: i64,
+) -> Result<String> {
     let ts = match state {
         Some(st) => format_timestamp(st.timestamp),
         None => {
@@ -318,34 +383,31 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
                 .info("osm_base")?
                 .and_then(|t| parse_timestamp(&t))
                 .unwrap_or(0);
-            format_timestamp(report.max_timestamp.max(base))
+            format_timestamp(newest.max(base))
         }
     };
-    if !skipped.is_empty() {
+    Ok(ts)
+}
+
+fn save_progress(
+    txn: &mut WriteTxn,
+    url: &str,
+    last: u64,
+    ts: &str,
+    skipped: &[String],
+) -> Result<()> {
+    if let Some(message) = skipped.last() {
         let n: u64 = txn
             .info("replicate_skipped")?
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         txn.set_info("replicate_skipped", &(n + skipped.len() as u64).to_string())?;
-        txn.set_info("replicate_last_skipped", skipped.last().unwrap())?;
+        txn.set_info("replicate_last_skipped", message)?;
     }
     txn.set_info("replication_sequence", &last.to_string())?;
-    txn.set_info("replication_timestamp", &ts)?;
-    txn.set_info("replication_url", &url)?;
-    areas::update(&mut txn, &report.touched_relations)?;
-    areas::set_base(&mut txn, &ts)?;
-    txn.commit()?;
-    for s in &skipped {
-        eprintln!("replicate: left out {s}");
-    }
-    eprintln!(
-        "replicate: applied sequences {}..={} ({} elements) in {:.1?}, data now at {ts}",
-        current + 1,
-        last,
-        report.elements,
-        start.elapsed()
-    );
-    Ok(diffs.len())
+    txn.set_info("replication_timestamp", ts)?;
+    txn.set_info("replication_url", url)?;
+    Ok(())
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
