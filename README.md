@@ -167,11 +167,12 @@ clients written for it get the same elements, number formatting and error messag
 differences named below. `docs/spec/` describes the behaviour of Overpass API, extracted from its
 source code. Details of that code that queries and clients do not depend on can differ.
 
-Of 1,103 test queries over 13 datasets, 899 give byte-identical output and 142 return nothing in
-either program, including 80 rejected by both with the same error. 12 depend on timing (Overpass
-API reached the timeout of the query when its answers were recorded). The other 50 differ on
+Of 1,854 test queries over 20 datasets, 1,465 give byte-identical output and 193 return nothing in
+either program, including 146 rejected by both with an error. 12 depend on timing (Overpass
+API reached the timeout of the query when its answers were recorded). The other 184 differ on
 purpose. For example, Overpass API can keep outdated geometry for ways and relations after one of
-their nodes changes, or return nothing with `around` at a pole.
+their nodes changes, or leave out the geometry of a way when one of its nodes is missing from the
+data.
 
 On the Germany extract, both programs applied 36 hours of diffs. The answers stayed identical
 except where the Overpass API database itself became inconsistent.

@@ -4,7 +4,7 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62. Queries and clients written for it
 work with overpass-rust; the README lists where the answers differ.
 
-## Unreleased
+## 0.5.0 (2026-12-28)
 
 ### New
 
