@@ -67,138 +67,101 @@ pub fn int(s: &str) -> Option<i64> {
     })
 }
 
+fn trim_c_space(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c.is_ascii() && is_c_space(c as u8))
+}
+
 /// Longest prefix accepted by `strtod`: (value, bytes consumed, range error).
 fn strtod_prefix(s: &str) -> Option<(f64, usize, bool)> {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() && is_c_space(b[i]) {
-        i += 1;
-    }
-    let num_start = i;
-    let mut neg = false;
-    if matches!(b.get(i), Some(b'+' | b'-')) {
-        neg = b[i] == b'-';
-        i += 1;
-    }
-    let rest = &s[i..];
-    let lower: String = rest
-        .chars()
-        .take(8)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if lower.starts_with("inf") {
-        let n = if lower.starts_with("infinity") { 8 } else { 3 };
-        return Some((
-            if neg {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            },
-            i + n,
-            false,
-        ));
-    }
-    if lower.starts_with("nan") {
-        let mut n = i + 3;
-        if b.get(n) == Some(&b'(') {
-            let mut k = n + 1;
-            while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') {
-                k += 1;
-            }
-            if b.get(k) == Some(&b')') {
-                n = k + 1;
-            }
-        }
-        let v = if neg { -f64::NAN } else { f64::NAN };
-        return Some((v, n, false));
-    }
-    if b.get(i) == Some(&b'0') && matches!(b.get(i + 1), Some(b'x' | b'X')) {
-        let mut k = i + 2;
-        let mut mant: f64 = 0.0;
-        let mut digits = 0;
-        let mut exp: i32 = 0;
-        while k < b.len() && b[k].is_ascii_hexdigit() {
-            mant = mant * 16.0 + (b[k] as char).to_digit(16).unwrap() as f64;
-            k += 1;
-            digits += 1;
-        }
-        if b.get(k) == Some(&b'.') {
-            k += 1;
-            while k < b.len() && b[k].is_ascii_hexdigit() {
-                mant = mant * 16.0 + (b[k] as char).to_digit(16).unwrap() as f64;
-                exp -= 4;
-                k += 1;
-                digits += 1;
-            }
-        }
-        if digits > 0 {
-            if matches!(b.get(k), Some(b'p' | b'P')) {
-                let mut m = k + 1;
-                let eneg = match b.get(m) {
-                    Some(b'-') => {
-                        m += 1;
-                        true
-                    }
-                    Some(b'+') => {
-                        m += 1;
-                        false
-                    }
-                    _ => false,
-                };
-                let es = m;
-                let mut e: i32 = 0;
-                while m < b.len() && b[m].is_ascii_digit() {
-                    e = e.saturating_mul(10).saturating_add((b[m] - b'0') as i32);
-                    m += 1;
-                }
-                if m > es {
-                    exp += if eneg { -e } else { e };
-                    k = m;
-                }
-            }
-            let v = mant * 2f64.powi(exp);
-            return Some((if neg { -v } else { v }, k, v.is_infinite()));
-        }
-        // "0x" without digits: only the "0" is consumed.
-        return Some((if neg { -0.0 } else { 0.0 }, i + 1, false));
-    }
-    let mut k = i;
-    let mut digits = 0;
-    let mut nonzero = false;
-    while k < b.len() && b[k].is_ascii_digit() {
-        nonzero |= b[k] != b'0';
-        k += 1;
-        digits += 1;
-    }
-    if b.get(k) == Some(&b'.') {
-        k += 1;
-        while k < b.len() && b[k].is_ascii_digit() {
-            nonzero |= b[k] != b'0';
-            k += 1;
-            digits += 1;
-        }
-    }
-    if digits == 0 {
+    let t = trim_c_space(s);
+    let neg = t.starts_with('-');
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let (v, len, erange) = infinity(t)
+        .or_else(|| nan(t))
+        .or_else(|| hex(t))
+        .or_else(|| decimal(t))?;
+    Some((if neg { -v } else { v }, s.len() - t.len() + len, erange))
+}
+
+fn has_prefix(s: &str, word: &str) -> bool {
+    s.get(..word.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(word))
+}
+
+fn infinity(s: &str) -> Option<(f64, usize, bool)> {
+    let word = ["infinity", "inf"].into_iter().find(|w| has_prefix(s, w))?;
+    Some((f64::INFINITY, word.len(), false))
+}
+
+/// `nan` or `nan(letters_and_digits)`.
+fn nan(s: &str) -> Option<(f64, usize, bool)> {
+    if !has_prefix(s, "nan") {
         return None;
     }
-    if matches!(b.get(k), Some(b'e' | b'E')) {
-        let mut m = k + 1;
-        if matches!(b.get(m), Some(b'+' | b'-')) {
-            m += 1;
-        }
-        let es = m;
-        while m < b.len() && b[m].is_ascii_digit() {
-            m += 1;
-        }
-        if m > es {
-            k = m;
-        }
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let rest = s[3..]
+        .strip_prefix('(')
+        .and_then(|t| t.trim_start_matches(word).strip_prefix(')'));
+    Some((f64::NAN, rest.map_or(3, |t| s.len() - t.len()), false))
+}
+
+fn hex(s: &str) -> Option<(f64, usize, bool)> {
+    let t = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    let len = mantissa(t, 16);
+    if len == 0 {
+        // "0x" without digits: only the "0" is consumed.
+        return Some((0.0, 1, false));
     }
-    let text = &s[num_start..k];
-    let t = text.trim_start_matches('+');
-    let v: f64 = t.parse().ok()?;
-    let erange = v.is_infinite() || (nonzero && (v == 0.0 || v.is_subnormal()));
-    Some((v, k, erange))
+    let (mant, t) = t.split_at(len);
+    let exp = &t[..exponent(t, ['p', 'P'])];
+    let e = exp.bytes().filter(u8::is_ascii_digit).fold(0i32, |e, c| {
+        e.saturating_mul(10).saturating_add((c - b'0') as i32)
+    });
+    let e = if exp.contains('-') { -e } else { e };
+    let fraction = mant.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+    let mant = mant
+        .chars()
+        .filter_map(|c| c.to_digit(16))
+        .fold(0.0, |v, d| v * 16.0 + d as f64);
+    let v = mant * 2f64.powi(e.saturating_sub(4 * fraction));
+    Some((v, 2 + len + exp.len(), v.is_infinite()))
+}
+
+fn decimal(s: &str) -> Option<(f64, usize, bool)> {
+    let mant = mantissa(s, 10);
+    if mant == 0 {
+        return None;
+    }
+    let len = mant + exponent(&s[mant..], ['e', 'E']);
+    let v: f64 = s[..len].parse().ok()?;
+    let tiny = v == 0.0 || v.is_subnormal();
+    let erange = v.is_infinite() || (tiny && s[..mant].contains(|c: char| matches!(c, '1'..='9')));
+    Some((v, len, erange))
+}
+
+/// Length of the digits at the start of `s`, with a point before, between or after them. 0 without a digit.
+fn mantissa(s: &str, radix: u32) -> usize {
+    let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_digit(radix)).len();
+    let int = digits(s);
+    match s[int..].strip_prefix('.').map(digits) {
+        Some(0) if int == 0 => 0,
+        Some(n) => int + 1 + n,
+        None => int,
+    }
+}
+
+/// Length of the exponent at the start of `s`: a letter, a sign and digits. 0 without a digit.
+fn exponent(s: &str, letter: [char; 2]) -> usize {
+    let Some(t) = s.strip_prefix(letter) else {
+        return 0;
+    };
+    let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let rest = t.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == t.len() {
+        0
+    } else {
+        s.len() - rest.len()
+    }
 }
 
 /// `strtod` consuming the whole string (range errors ignored).
@@ -222,9 +185,7 @@ pub fn pdbl(s: &str) -> Option<f64> {
 /// Text after a leading number, without the whitespace that follows it.
 pub fn suffix(s: &str) -> String {
     match strtod_prefix(s) {
-        Some((_, n, false)) if n > 0 => s[n..]
-            .trim_start_matches(|c: char| c.is_ascii() && is_c_space(c as u8))
-            .to_string(),
+        Some((_, n, false)) if n > 0 => trim_c_space(&s[n..]).to_string(),
         _ => String::new(),
     }
 }
@@ -355,6 +316,13 @@ mod tests {
         assert_eq!(dbl("1."), Some(1.0));
         assert_eq!(dbl(".5"), Some(0.5));
         assert_eq!(dbl("0x1p3"), Some(8.0));
+        assert_eq!(dbl("0x1.8P+1"), Some(3.0));
+        assert_eq!(dbl("-0x.8p-1"), Some(-0.25));
+        assert_eq!(dbl("0x.1p-2147483648"), Some(0.0));
+        assert_eq!(dbl("0x1p"), None);
+        assert_eq!(pdbl("0xg"), Some(0.0));
+        assert!(dbl("-nan(a_1)").unwrap().is_nan());
+        assert_eq!(dbl("nan(a-1)"), None);
         assert_eq!(dbl("NaD"), None);
         assert_eq!(dbl("7 "), None);
         assert_eq!(pdbl("information"), Some(f64::INFINITY));

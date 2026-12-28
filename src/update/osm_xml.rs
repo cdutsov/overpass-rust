@@ -117,106 +117,108 @@ fn read_mode<R: BufRead>(
     input: R,
     osc: bool,
     history: bool,
-    mut sink: impl FnMut(Change) -> Result<()>,
-    mut skip: Option<&mut dyn FnMut(String)>,
+    sink: impl FnMut(Change) -> Result<()>,
+    skip: Option<&mut dyn FnMut(String)>,
 ) -> Result<()> {
-    let mut emit =
-        |p: &mut Pending, delete: bool, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
-            let c = finish(p, delete, history);
-            match (c, skip.as_mut()) {
-                (Ok(Some(c)), _) => sink(c),
-                (Ok(None), _) => Ok(()),
-                (Err(e), Some(s)) => {
-                    s(format!("{e:#}"));
-                    Ok(())
-                }
-                (Err(e), None) => Err(e),
-            }
-        };
-    let mut root: Option<Vec<u8>> = None;
-    let mut closed = false;
+    let mut doc = Doc {
+        history,
+        sink,
+        skip,
+        root: None,
+        closed: false,
+        delete: false,
+        p: Pending::default(),
+    };
     let mut reader = quick_xml::Reader::from_reader(input);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
-    let mut p = Pending::default();
-    let mut delete = false;
     loop {
         let ev = reader
             .read_event_into(&mut buf)
             .with_context(|| format!("XML error at byte {}", reader.buffer_position()))?;
         match ev {
             Event::Start(ref e) | Event::Empty(ref e) => {
-                let empty = matches!(ev, Event::Empty(_));
-                if root.is_none() {
-                    root = Some(e.name().as_ref().to_vec());
-                    closed = empty;
-                }
-                match e.name().as_ref() {
-                    b"delete" => delete = true,
-                    b"create" | b"modify" => delete = false,
-                    b"node" | b"way" | b"relation" => {
-                        p = Pending::default();
-                        p.kind = match e.name().as_ref() {
-                            b"node" => 1,
-                            b"way" => 2,
-                            _ => 3,
-                        };
-                        parse_head(e, &mut p)?;
-                        if empty {
-                            emit(&mut p, delete, &mut sink)?;
-                        }
-                    }
-                    b"tag" if p.kind != 0 => {
-                        let k = attr_str(e, b"k")?.unwrap_or_default();
-                        let v = attr_str(e, b"v")?.unwrap_or_default();
-                        p.tags.push((k, v));
-                    }
-                    b"nd" if p.kind == 2 => {
-                        if let Some(r) = attr_str(e, b"ref")? {
-                            match r.parse() {
-                                Ok(n) => p.nodes.push(n),
-                                Err(_) => p.bad = Some(format!("bad nd ref {r}")),
-                            }
-                        }
-                    }
-                    b"member" if p.kind == 3 => {
-                        let t = attr_str(e, b"type")?.unwrap_or_default();
-                        let r = attr_str(e, b"ref")?.unwrap_or_default();
-                        let role = attr_str(e, b"role")?.unwrap_or_default();
-                        match (ElemType::from_name(&t), r.parse()) {
-                            (Some(mtype), Ok(id)) if mtype != ElemType::Area => {
-                                p.members.push(Member {
-                                    mtype,
-                                    id,
-                                    role: role.into(),
-                                })
-                            }
-                            _ => p.bad = Some(format!("bad member {t} {r}")),
-                        }
-                    }
-                    _ => {}
-                }
+                doc.start(e, matches!(ev, Event::Empty(_)))?
             }
-            Event::End(ref e) => {
-                if root.as_deref() == Some(e.name().as_ref()) {
-                    closed = true;
-                }
-                match e.name().as_ref() {
-                    b"node" | b"way" | b"relation" if p.kind != 0 => {
-                        emit(&mut p, delete, &mut sink)?
-                    }
-                    b"delete" => delete = false,
-                    _ => {}
-                }
-            }
-            Event::Eof => break,
+            Event::End(ref e) => doc.end(e.name().as_ref())?,
+            Event::Eof => return doc.check_root(osc),
             _ => {}
         }
         buf.clear();
     }
-    if osc {
-        match root.as_deref() {
-            Some(b"osmChange") if closed => {}
+}
+
+/// A file while it is read.
+struct Doc<'a, S> {
+    history: bool,
+    sink: S,
+    skip: Option<&'a mut dyn FnMut(String)>,
+    root: Option<Vec<u8>>,
+    /// The root element has ended.
+    closed: bool,
+    /// Inside `<delete>`.
+    delete: bool,
+    p: Pending,
+}
+
+impl<S: FnMut(Change) -> Result<()>> Doc<'_, S> {
+    fn start(&mut self, e: &BytesStart, empty: bool) -> Result<()> {
+        if self.root.is_none() {
+            self.root = Some(e.name().as_ref().to_vec());
+            self.closed = empty;
+        }
+        match e.name().as_ref() {
+            b"node" => self.element(1, e, empty),
+            b"way" => self.element(2, e, empty),
+            b"relation" => self.element(3, e, empty),
+            b"create" | b"modify" | b"delete" => {
+                self.delete = e.name().as_ref() == b"delete";
+                Ok(())
+            }
+            _ => self.p.add(e),
+        }
+    }
+
+    fn element(&mut self, kind: u8, e: &BytesStart, empty: bool) -> Result<()> {
+        self.p = Pending {
+            kind,
+            ..Default::default()
+        };
+        parse_head(e, &mut self.p)?;
+        if empty { self.emit() } else { Ok(()) }
+    }
+
+    fn end(&mut self, name: &[u8]) -> Result<()> {
+        if self.root.as_deref() == Some(name) {
+            self.closed = true;
+        }
+        match name {
+            b"node" | b"way" | b"relation" if self.p.kind != 0 => self.emit()?,
+            b"delete" => self.delete = false,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self) -> Result<()> {
+        match (
+            finish(&mut self.p, self.delete, self.history),
+            &mut self.skip,
+        ) {
+            (Ok(Some(c)), _) => (self.sink)(c),
+            (Ok(None), _) => Ok(()),
+            (Err(e), Some(skip)) => {
+                skip(format!("{e:#}"));
+                Ok(())
+            }
+            (Err(e), None) => Err(e),
+        }
+    }
+
+    fn check_root(&self, osc: bool) -> Result<()> {
+        match self.root.as_deref() {
+            _ if !osc => Ok(()),
+            Some(b"osmChange") if self.closed => Ok(()),
             Some(b"osmChange") => bail!("the diff ends before </osmChange>"),
             Some(r) => bail!(
                 "not an OsmChange file (root element <{}>)",
@@ -225,7 +227,45 @@ fn read_mode<R: BufRead>(
             None => bail!("empty diff"),
         }
     }
-    Ok(())
+}
+
+impl Pending {
+    /// Adds a tag, a node of a way or a member of a relation.
+    fn add(&mut self, e: &BytesStart) -> Result<()> {
+        match (e.name().as_ref(), self.kind) {
+            (b"tag", 1..=3) => {
+                let k = attr_str(e, b"k")?.unwrap_or_default();
+                let v = attr_str(e, b"v")?.unwrap_or_default();
+                self.tags.push((k, v));
+            }
+            (b"nd", 2) => {
+                if let Some(r) = attr_str(e, b"ref")? {
+                    match r.parse() {
+                        Ok(n) => self.nodes.push(n),
+                        Err(_) => self.bad = Some(format!("bad nd ref {r}")),
+                    }
+                }
+            }
+            (b"member", 3) => self.add_member(e)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn add_member(&mut self, e: &BytesStart) -> Result<()> {
+        let t = attr_str(e, b"type")?.unwrap_or_default();
+        let r = attr_str(e, b"ref")?.unwrap_or_default();
+        let role = attr_str(e, b"role")?.unwrap_or_default();
+        match (ElemType::from_name(&t), r.parse()) {
+            (Some(mtype), Ok(id)) if mtype != ElemType::Area => self.members.push(Member {
+                mtype,
+                id,
+                role: role.into(),
+            }),
+            _ => self.bad = Some(format!("bad member {t} {r}")),
+        }
+        Ok(())
+    }
 }
 
 /// None for a node version of a history file with invalid coordinates.

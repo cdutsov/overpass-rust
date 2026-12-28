@@ -1047,97 +1047,106 @@ fn northern_sw_is_inside(b: &TBlock) -> bool {
 /// C++ free function `rel_pos_ilat_ilon` for one way's block.
 pub fn rel_pos(lat_p: u32, lon_p: i32, b: &TBlock, south: u32, west: i32) -> RelPos {
     let mut inside = b.sw;
-    let fw = west as f64;
     for s in &b.segs {
-        let northern = |inside: &mut bool, vertical_case: bool| -> Option<RelPos> {
-            if s.lon_w == lon_p {
-                if s.lat_w == lat_p {
-                    return Some(RelPos::Border);
-                }
-                if vertical_case && s.lon_w == s.lon_e {
-                    if s.lat_w.min(s.lat_e) <= lat_p && lat_p <= s.lat_w.max(s.lat_e) {
-                        return Some(RelPos::Border);
-                    }
-                } else {
-                    *inside ^= s.lat_w < lat_p;
-                }
-            } else if s.lon_e == lon_p {
-                if s.lat_e == lat_p {
-                    return Some(RelPos::Border);
-                }
-            } else if s.lon_w < lon_p && lon_p < s.lon_e {
-                let y = isect_lat(s, lon_p);
-                if y - 0.5 < lat_p as f64 {
-                    if (lat_p as f64) < y + 0.5 {
-                        return Some(RelPos::Border);
-                    }
-                    *inside = !*inside;
-                }
-            }
-            None
-        };
-        if s.lat_w > south && s.lat_e > south {
-            if let Some(r) = northern(&mut inside, true) {
-                return r;
-            }
-        } else if (s.lat_w <= south) ^ (s.lat_e <= south) {
-            let x = isect_lon(s, south);
-            if fw <= x && x < fw + 65536.0 {
-                if s.lat_w <= south {
-                    if s.lon_e <= lon_p {
-                        if s.lon_e == lon_p {
-                            if s.lat_e == lat_p {
-                                return RelPos::Border;
-                            }
-                            if s.lon_w == s.lon_e && lat_p <= s.lat_e {
-                                return RelPos::Border;
-                            }
-                        }
-                        inside = !inside;
-                    } else if x < lon_p as f64 {
-                        let y = isect_lat(s, lon_p);
-                        if (lat_p as f64) < y + 0.5 {
-                            if y - 0.5 < lat_p as f64 {
-                                return RelPos::Border;
-                            }
-                            inside = !inside;
-                        }
-                    }
-                } else if x <= lon_p as f64 {
-                    if x == lon_p as f64 {
-                        if lat_p == south {
-                            return RelPos::Border;
-                        }
-                        if x == s.lon_w as f64 && lat_p <= s.lat_w {
-                            return RelPos::Border;
-                        }
-                    }
-                    inside = !inside;
-                } else if s.lon_w <= lon_p {
-                    let y = isect_lat(s, lon_p);
-                    if y - 0.5 < lat_p as f64 {
-                        if (lat_p as f64) < y + 0.5 {
-                            return RelPos::Border;
-                        }
-                        inside = !inside;
-                    }
-                }
-            } else if let Some(r) = northern(&mut inside, false) {
-                return r;
-            }
-        } else if s.lat_w == south && s.lat_e == south {
-            if lat_p == south && s.lon_w <= lon_p && lon_p <= s.lon_e {
-                return RelPos::Border;
-            }
-            if s.lon_w == -1_800_000_000 {
-                inside = !inside;
-            }
+        match crosses(s, lat_p, lon_p, south, west) {
+            Some(crosses) => inside ^= crosses,
+            None => return RelPos::Border,
         }
     }
     if inside {
         RelPos::Inside
     } else {
         RelPos::Outside
+    }
+}
+
+/// Whether a segment crosses the path from the south-west corner of the tile to the point: east along the
+/// south edge, then north. None when the point is on the segment. The same goes for the functions below.
+fn crosses(s: &TSeg, lat_p: u32, lon_p: i32, south: u32, west: i32) -> Option<bool> {
+    match (s.lat_w > south, s.lat_e > south) {
+        (true, true) => crosses_north(s, lat_p, lon_p, true),
+        (false, false) => along_south_edge(s, lat_p, lon_p, south),
+        (_, rising) => {
+            let x = isect_lon(s, south);
+            if !(west as f64..west as f64 + 65536.0).contains(&x) {
+                crosses_north(s, lat_p, lon_p, false)
+            } else if rising {
+                rising_from_south_edge(s, x, lat_p, lon_p)
+            } else {
+                falling_to_south_edge(s, x, lat_p, lon_p, south)
+            }
+        }
+    }
+}
+
+/// A segment that does not meet the south edge of the tile can only cross the way north.
+fn crosses_north(s: &TSeg, lat_p: u32, lon_p: i32, vertical_case: bool) -> Option<bool> {
+    if s.lon_w == lon_p {
+        let on_segment = vertical_case && s.lon_w == s.lon_e;
+        if s.lat_w == lat_p
+            || (on_segment && (s.lat_w.min(s.lat_e)..=s.lat_w.max(s.lat_e)).contains(&lat_p))
+        {
+            return None;
+        }
+        return Some(!on_segment && s.lat_w < lat_p);
+    }
+    if s.lon_e == lon_p {
+        return (s.lat_e != lat_p).then_some(false);
+    }
+    if (s.lon_w..s.lon_e).contains(&lon_p) {
+        passes_south(s, lat_p, lon_p)
+    } else {
+        Some(false)
+    }
+}
+
+/// Whether the segment passes south of the point, at the longitude of the point.
+fn passes_south(s: &TSeg, lat_p: u32, lon_p: i32) -> Option<bool> {
+    let y = isect_lat(s, lon_p);
+    let south = y - 0.5 < lat_p as f64;
+    if south && (lat_p as f64) < y + 0.5 {
+        None
+    } else {
+        Some(south)
+    }
+}
+
+/// A segment from `x` on the south edge to the north-east.
+fn rising_from_south_edge(s: &TSeg, x: f64, lat_p: u32, lon_p: i32) -> Option<bool> {
+    if s.lon_e > lon_p {
+        return if x < lon_p as f64 {
+            passes_south(s, lat_p, lon_p).map(|south| !south)
+        } else {
+            Some(false)
+        };
+    }
+    let on_segment =
+        s.lon_e == lon_p && (s.lat_e == lat_p || (s.lon_w == s.lon_e && lat_p <= s.lat_e));
+    (!on_segment).then_some(true)
+}
+
+/// A segment from the north-west to `x` on the south edge.
+fn falling_to_south_edge(s: &TSeg, x: f64, lat_p: u32, lon_p: i32, south: u32) -> Option<bool> {
+    if x > lon_p as f64 {
+        return if s.lon_w <= lon_p {
+            passes_south(s, lat_p, lon_p)
+        } else {
+            Some(false)
+        };
+    }
+    let on_segment =
+        x == lon_p as f64 && (lat_p == south || (x == s.lon_w as f64 && lat_p <= s.lat_w));
+    (!on_segment).then_some(true)
+}
+
+fn along_south_edge(s: &TSeg, lat_p: u32, lon_p: i32, south: u32) -> Option<bool> {
+    if s.lat_w != south || s.lat_e != south {
+        return Some(false);
+    }
+    if lat_p == south && (s.lon_w..=s.lon_e).contains(&lon_p) {
+        None
+    } else {
+        Some(s.lon_w == -1_800_000_000)
     }
 }
 
