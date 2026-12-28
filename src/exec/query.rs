@@ -1144,7 +1144,7 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         // The member tests of the clauses, in their order, with their rectangles.
         let mut next_around = arounds.iter();
-        let member_tests: Vec<(MemberTest, Cow<'_, [Rect]>)> = clauses
+        let member_tests: Vec<SpatialClause> = clauses
             .iter()
             .map(|f| match f {
                 Filter::Poly(pts) => {
@@ -1166,12 +1166,9 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(test)]
         let try_candidates = !tests::CANDIDATES_OFF.get();
         if try_candidates {
-            if let Some(rels) = self.rel_spatial_by_candidates(filters, &member_tests)? {
+            if let Some(plan) = self.rel_spatial_by_candidates(filters, &member_tests)? {
                 #[cfg(test)]
                 tests::CANDIDATES.set(Some("answered"));
-                let rest: Vec<Filter> = filters.iter().filter(|f| !matches!(f, Filter::Around { .. } | Filter::Poly(_))).cloned().collect();
-                let mut plan = Plan::new(&rest)?;
-                plan.given = std::sync::Mutex::new(Some(Set { rels, ..Default::default() }));
                 return Ok(Some(plan));
             }
         }
@@ -1201,10 +1198,9 @@ impl<'s, W: Write> Engine<'s, W> {
                     let rects = poly.bbox().rects();
                     // ids and positions only: the tags are not tested
                     let nodes = self.f.in_ranges_by::<Node>(&ranges_for(Kind::Node, &rects), |v, p| codec::decode_nodes(v, p, false), |n| test.contains_member(n.pos))?;
-                    let grow = |r: &Rect| Rect { y0: r.y0.saturating_sub(1), x0: r.x0.saturating_sub(1), y1: r.y1.saturating_add(1), x1: r.x1.saturating_add(1) };
                     // ways apart from the polygon fail without their vertices
                     let boxes = way_boxes_on();
-                    let mut ways = self.f.in_ranges_by::<Way>(&ranges_for(Kind::Way, &rects), |v, p| codec::decode_ways(v, p, false), |w| (w.bbox.may_cross() || rects.iter().any(|r| grow(r).intersects(&w.bbox))) && !(boxes && test.rect_pos(&w.bbox) == RectPos::Apart))?;
+                    let mut ways = self.f.in_ranges_by::<Way>(&ranges_for(Kind::Way, &rects), |v, p| codec::decode_ways(v, p, false), |w| meets_region(&w.bbox, &rects) && !(boxes && test.rect_pos(&w.bbox) == RectPos::Apart))?;
                     self.check()?;
                     let pass = poly_member_ways(&self.f, &test, &ways.iter().collect::<Vec<_>>())?;
                     let mut i = 0;
@@ -1269,7 +1265,7 @@ impl<'s, W: Write> Engine<'s, W> {
         drop(nodes);
         self.check()?;
         // an edge across the antimeridian leaves the box
-        let mut close = self.f.in_ranges_by::<Way>(&arc_ranges(Kind::Way, &rects), |v, p| codec::decode_ways(v, p, false), |w| !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(&rects, &w.bbox.arc_box())))?;
+        let mut close = self.f.in_ranges_by::<Way>(&arc_ranges(Kind::Way, &rects), |v, p| codec::decode_ways(v, p, false), |w| around_way(w, src, &rects))?;
         if close.len() > geom_batch() {
             close.sort_by_cached_key(|w| crate::geo::morton(w.bbox.y0 >> 16, w.bbox.x0 >> 16));
         }
@@ -1307,215 +1303,158 @@ impl<'s, W: Write> Engine<'s, W> {
     /// are looked up by id when they cost less than the nodes of the
     /// region, else picked out of the nodes and ways of the region (polygons
     /// only). Of the 2 x 10^4 relations of a polygon over a city centre, 10^3
-    /// cross its border, with 4 x 10^5 members. The relations that pass
-    /// every clause (sorted by id), or None when the candidates or their
+    /// cross its border, with 4 x 10^5 members. The plan with matching
+    /// relations (sorted by id), or None when the candidates or their
     /// members would cost more than the member path.
-    fn rel_spatial_by_candidates(&mut self, filters: &[Filter], member_tests: &[(MemberTest, Cow<'_, [Rect]>)]) -> Result<Option<Vec<Relation>>> {
-        const MAX_CANDIDATES: usize = 20_000;
-        const NODES_PER_CHUNK: usize = 500;
-        const MEMBER_COST: usize = 4;
-        const MEMBERS_PER_RELATION: usize = 50;
-        let Some((_, rects0)) = member_tests.first() else { return Ok(None) };
+    fn rel_spatial_by_candidates(&self, filters: &[Filter], tests: &[SpatialClause]) -> Result<Option<Plan>> {
+        let Some((first, rects)) = tests.first() else { return Ok(None) };
         let rest: Vec<Filter> = filters.iter().filter(|f| !matches!(f, Filter::Around { .. } | Filter::Poly(_))).cloned().collect();
-        let plan = Plan::new(&rest)?;
-        let region_cost0 = match member_tests.first() {
-            Some((MemberTest::Around(src, _), _)) => around_cost(src, rects0),
-            _ => region_cost(rects0),
+        let mut plan = Plan::new(&rest)?;
+        let (ranges, bbox) = first.candidate_ranges(rects, &plan);
+        let budget = self.candidate_budget(rects, tests)?;
+        let Some(mut rels) = self.relation_candidates(&plan, tests, &ranges, bbox.as_deref(), &budget)? else {
+            #[cfg(test)]
+            tests::CANDIDATES.set(Some("too_many_candidates"));
+            return Ok(None);
         };
-        let bbox = plan.bboxes.iter().map(|b| (region_cost(&b.rects()), b.rects())).filter(|(n, _)| *n < region_cost0).min_by_key(|(n, _)| *n).map(|(_, rs)| rs);
-        let ranges = match (&bbox, member_tests.first()) {
-            (Some(rs), _) => ranges_for(Kind::Relation, rs),
-            (None, Some((MemberTest::Around(..), _))) => arc_ranges(Kind::Relation, rects0),
-            (None, _) => ranges_for(Kind::Relation, rects0),
+        let Some(members) = self.candidate_members(&rels, tests, &budget)? else {
+            #[cfg(test)]
+            tests::CANDIDATES.set(Some("too_many_members"));
+            return Ok(None);
         };
-        // An unanchored regex or a key filter would walk every value of its
-        // key (every name on the planet): those are tested on the relations
-        // stored in the cells of the region instead.
-        // A statement on sets (`nwr.a(around:…)`) takes the relations of
-        // its input sets as the candidates: the region may hold many more
-        // (600 relations within 2.5 km of a town centre, 70 hiking routes
-        // in the set).
-        let on_sets = !plan.inputs.is_empty();
-        let probe = if on_sets {
-            None
-        } else {
-            match self.most_selective(Kind::Relation, &plan, Some(&ranges))? {
-                Some(eq) => Some(eq),
-                None => plan.tags.iter().find(|t| anchored(t)),
+        self.filter_candidates(&mut rels, tests, &members)?;
+        plan.given = std::sync::Mutex::new(Some(Set { rels, ..Default::default() }));
+        Ok(Some(plan))
+    }
+
+    fn filter_candidates(&self, rels: &mut Vec<Relation>, tests: &[SpatialClause], members: &CandidateMembers) -> Result<()> {
+        self.check()?;
+        let mut pass = vec![true; rels.len()];
+        for (test, rs) in tests {
+            let decided: Vec<_> = rels.iter().map(|r| test.by_box(&r.bbox)).collect();
+            // The candidate filter already dropped boxes that fail.
+            if decided.iter().all(Option::is_some) {
+                continue;
             }
-        };
+            let matches = self.match_members(members, test, rs)?;
+            self.check()?;
+            for ((p, rel), d) in pass.iter_mut().zip(rels.iter()).zip(decided) {
+                *p &= d.unwrap_or_else(|| matches.any_in(rel));
+            }
+        }
+        let mut pass = pass.into_iter();
+        rels.retain(|_| pass.next().unwrap());
+        Ok(())
+    }
+
+    fn candidate_budget(&self, rects: &[Rect], tests: &[SpatialClause]) -> Result<CandidateBudget> {
+        const NODES_PER_CHUNK: usize = 500;
+        const MEMBERS_PER_RELATION: usize = 50;
         // Cost: a member is a lookup by id, a node of the region a part of
         // a chunk read in order (about 500 per chunk), and the region path
         // also reads its ways. Long routes near a small region (100 m) have
         // more members than the region has nodes: keep the region path.
-        let region_nodes = self.f.snap.chunks_in_ranges(Kind::Node, &ranges_for(Kind::Node, rects0))?.len() * NODES_PER_CHUNK;
+        let region_nodes = self.f.snap.chunks_in_ranges(Kind::Node, &ranges_for(Kind::Node, rects))?.len() * NODES_PER_CHUNK;
         // Candidates as many as their members (about 50 each) would cost.
         // The index scan may take as many steps (values, cell groups);
         // past that, as without a probe.
         let cap = (region_nodes / (MEMBER_COST * MEMBERS_PER_RELATION)).min(MAX_CANDIDATES);
-        let pairs = match probe {
-            Some(_) if cap == 0 => None,
-            Some(t) => self.f.tag_candidates_bounded(Kind::Relation, t, Some(&ranges), cap)?,
-            None => None,
-        };
-        #[cfg(test)]
-        tests::CANDIDATES_FROM.set(Some(if on_sets { "sets" } else if pairs.is_some() { "tags" } else if bbox.is_some() { "bbox" } else { "cells" }));
-        if pairs.as_ref().is_some_and(|p| p.len() > MAX_CANDIDATES) {
+        let scan_ok = tests.iter().all(|(test, _)| matches!(test, MemberTest::Poly(_)));
+        Ok(CandidateBudget { region_nodes, cap, scan_ok })
+    }
+
+    fn relation_candidates(&self, plan: &Plan, tests: &[SpatialClause], ranges: &[CodeRange], bbox: Option<&[Rect]>, budget: &CandidateBudget) -> Result<Option<Vec<Relation>>> {
+        let keep = |r: &Relation| keep_relation(r, &plan.tags, tests, bbox);
+        // A statement on sets (`nwr.a(around:…)`) takes the relations of
+        // its input sets as the candidates: the region may hold many more
+        // (600 relations within 2.5 km of a town centre, 70 hiking routes
+        // in the set).
+        if !plan.inputs.is_empty() {
             #[cfg(test)]
-            tests::CANDIDATES.set(Some("too_many_candidates"));
-            return Ok(None);
+            tests::CANDIDATES_FROM.set(Some("sets"));
+            self.check()?;
+            return Ok(Some(self.input_rels(&plan.inputs, keep)));
         }
-        // as the stored-bbox test of query_type: an edge across the
-        // antimeridian leaves the box, which goes to the geometry test
-        let wide = |b: &Rect| b.may_cross();
-        let grow = |r: &Rect| Rect { y0: r.y0.saturating_sub(1), x0: r.x0.saturating_sub(1), y1: r.y1.saturating_add(1), x1: r.x1.saturating_add(1) };
-        let meets = |b: &Rect, rs: &[Rect]| rs.iter().any(|x| grow(x).intersects(b));
-        // `around` follows great-circle edges (`Rect::arc_box`)
-        let near = |b: &Rect, test: &MemberTest, rs: &[Rect]| {
-            wide(b)
-                || match test {
-                    MemberTest::Around(src, _) => src.near_box(rs, &b.arc_box()),
-                    MemberTest::Poly(_) => meets(b, rs),
-                }
-        };
-        // A clause the box of the relation decides: passed or failed.
-        let by_box = |r: &Relation, test: &MemberTest| -> Option<bool> {
-            match test {
-                MemberTest::Poly(p) if rel_boxes_on() && !wide(&r.bbox) => match p.rect_pos(&r.bbox) {
-                    RectPos::Inside => Some(true),
-                    RectPos::Apart => Some(false),
-                    RectPos::Border => None,
-                },
-                _ => None,
-            }
-        };
-        let open = |r: &Relation| member_tests.iter().any(|(test, _)| by_box(r, test).is_none());
-        let keep = |r: &Relation| {
-            r.spatial
-                && !r.bbox.is_empty()
-                && plan.tags.iter().all(|t| t.matches(&r.tags))
-                && member_tests.iter().all(|(test, rs)| near(&r.bbox, test, rs) && by_box(r, test) != Some(false))
-                && bbox.as_ref().is_none_or(|rs| wide(&r.bbox) || meets(&r.bbox, rs))
-        };
-        // Up to the estimate the candidates are kept whatever their
-        // members. More are kept while they and the members they need cost
-        // less than the nodes of the region, a candidate costing as a
-        // member (the buildings or multipolygons of a city: 10^4 relations
-        // with a few ways each); the reading stops once they cost more (the
-        // thousands of routes near a city centre, 10^6 members). With
-        // polygons only, members past that are picked out of the region,
-        // and the reading stops at twice as many members as the region has
-        // nodes: decoding a member costs a fraction of reading a node.
-        let scan_ok = member_tests.iter().all(|(test, _)| matches!(test, MemberTest::Poly(_)));
-        let over = |n: usize, members: usize| {
-            n > MAX_CANDIDATES || if scan_ok { members > 2 * region_nodes } else { n > cap && (n + members) * MEMBER_COST > region_nodes }
+        let pairs = self.relation_probe(plan, ranges, budget.cap)?;
+        #[cfg(test)]
+        tests::note_candidate_source(pairs.is_some(), bbox.is_some());
+        let source = match pairs {
+            Some(pairs) if pairs.len() > MAX_CANDIDATES => return Ok(None),
+            Some(pairs) => Source::At(pairs),
+            None => Source::Ranges(ranges),
         };
         self.check()?;
-        // The relations of the sets are in memory: all of them are
-        // candidates. With too many members the member path answers, as
-        // for the other sources.
-        let cands = if on_sets {
-            self.input_rels(&plan.inputs, keep)
-        } else {
-            let source = match pairs {
-                Some(pairs) => Source::At(pairs),
-                None => Source::Ranges(&ranges),
-            };
-            let Some(cands) = self.f.bounded::<Relation>(source, keep, |r| if open(r) { r.members.len() } else { 0 }, over)? else {
-                #[cfg(test)]
-                tests::CANDIDATES.set(Some("too_many_candidates"));
-                return Ok(None);
-            };
-            cands
-        };
-        let (mut nids, mut wids) = (Vec::new(), Vec::new());
-        for r in cands.iter().filter(|r| open(r)) {
-            for m in &r.members {
-                match m.mtype {
-                    ElemType::Node => nids.push(m.id),
-                    ElemType::Way => wids.push(m.id),
-                    _ => {}
-                }
-            }
+        let weight = |r: &Relation| if needs_members(r, tests) { r.members.len() } else { 0 };
+        self.f.bounded::<Relation>(source, keep, weight, |n, members| budget.over(n, members))
+    }
+
+    /// An unanchored regex or a key filter would walk every value of its
+    /// key (every name on the planet): those are tested on the relations
+    /// stored in the cells of the region instead.
+    fn relation_probe(&self, plan: &Plan, ranges: &[CodeRange], cap: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+        let probe = self.most_selective(Kind::Relation, plan, Some(ranges))?.or_else(|| plan.tags.iter().find(|t| anchored(t)));
+        match probe {
+            Some(t) if cap > 0 => self.f.tag_candidates_bounded(Kind::Relation, t, Some(ranges), cap),
+            _ => Ok(None),
         }
-        nids.sort_unstable();
-        nids.dedup();
-        wids.sort_unstable();
-        wids.dedup();
-        let lookups = (nids.len() + wids.len()) * MEMBER_COST <= region_nodes;
+    }
+
+    fn candidate_members(&self, rels: &[Relation], tests: &[SpatialClause], budget: &CandidateBudget) -> Result<Option<CandidateMembers>> {
+        let (nids, wids) = member_ids(rels.iter().filter(|r| needs_members(r, tests)));
+        let count = nids.len() + wids.len();
+        let lookups = count * MEMBER_COST <= budget.region_nodes;
         #[cfg(test)]
         let lookups = lookups && !tests::MEMBER_SCAN.get();
-        if !lookups && !scan_ok {
-            #[cfg(test)]
-            tests::CANDIDATES.set(Some("too_many_members"));
+        if !lookups && !budget.scan_ok {
             return Ok(None);
         }
         #[cfg(test)]
-        tests::MEMBERS_FROM.set(if nids.is_empty() && wids.is_empty() { None } else if lookups { Some("ids") } else { Some("region") });
-        let (positions, ways) = if lookups && !(nids.is_empty() && wids.is_empty()) { (self.f.node_positions(&nids)?, self.f.ways_untagged(&wids)?) } else { Default::default() };
-        self.check()?;
-        let mut pass = vec![true; cands.len()];
-        for (test, rs) in member_tests {
-            let decided: Vec<Option<bool>> = cands.iter().map(|r| by_box(r, test)).collect();
-            if decided.iter().all(|d| d.is_some()) {
-                for (p, d) in pass.iter_mut().zip(&decided) {
-                    *p &= d.unwrap();
-                }
-                continue;
+        tests::MEMBERS_FROM.set(if count == 0 { None } else if lookups { Some("ids") } else { Some("region") });
+        Ok(Some(if !lookups {
+            CandidateMembers::Region(MemberIds { nodes: nids.into_iter().collect(), ways: wids.into_iter().collect() })
+        } else if count == 0 {
+            CandidateMembers::ById(Default::default(), Vec::new())
+        } else {
+            CandidateMembers::ById(self.f.node_positions(&nids)?, self.f.ways_untagged(&wids)?)
+        }))
+    }
+
+    fn match_members(&self, members: &CandidateMembers, test: &MemberTest, rs: &[Rect]) -> Result<MemberIds> {
+        match (test, members) {
+            (MemberTest::Around(src, r), CandidateMembers::ById(positions, ways)) => {
+                let nodes = self.around_nodes(src, *r, positions)?;
+                let close: Vec<_> = ways.iter().filter(|w| around_way(w, src, rs)).collect();
+                let pass = self.around_pass(src, *r, &way_geoms(&self.f, &close)?)?;
+                Ok(MemberIds::matching(nodes, &close, pass))
             }
-            let (pass_nodes, pass_ways): (HashSet<Id>, HashSet<Id>) = match test {
-                MemberTest::Around(src, r) => {
-                    let nodes = if src.has_lazy() {
-                        let (ids, geoms): (Vec<Id>, Vec<EGeom>) = positions.iter().map(|(id, p)| (*id, EGeom::Point(*p))).unzip();
-                        let pass = self.around_pass(src, *r, &geoms)?;
-                        ids.into_iter().zip(pass).filter(|(_, p)| *p).map(|(id, _)| id).collect()
-                    } else {
-                        positions.iter().filter(|(_, p)| around_match(src, &EGeom::Point(**p), *r)).map(|(id, _)| *id).collect()
-                    };
-                    let close: Vec<&Way> = ways.iter().filter(|w| !w.bbox.is_empty() && !w.missing && near(&w.bbox, test, rs)).collect();
-                    let geoms = way_geoms(&self.f, &close)?;
-                    let pass = self.around_pass(src, *r, &geoms)?;
-                    (nodes, close.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id).collect())
-                }
-                // the nodes and ways the member path reads: nodes in the
-                // tiles of the rectangles, ways whose box meets them
-                MemberTest::Poly(poly) if lookups => {
-                    let tiles = ranges_for(Kind::Node, rs);
-                    let nodes = positions.iter().filter(|(_, p)| cell_in_ranges(Cell::tile(tile_of(**p)), &tiles) && poly.contains_member(**p)).map(|(id, _)| *id).collect();
-                    let close: Vec<&Way> = ways.iter().filter(|w| wide(&w.bbox) || meets(&w.bbox, rs)).collect();
-                    let pass = poly_member_ways(&self.f, poly, &close)?;
-                    (nodes, close.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id).collect())
-                }
-                MemberTest::Poly(poly) => {
-                    let want_nodes: HashSet<Id> = nids.iter().copied().collect();
-                    let want_ways: HashSet<Id> = wids.iter().copied().collect();
-                    let nodes = self.f.in_ranges_by::<Node>(&ranges_for(Kind::Node, rs), |v, p| codec::decode_nodes(v, p, false), |n| want_nodes.contains(&n.id) && poly.contains_member(n.pos))?;
-                    let close = self.f.in_ranges_by::<Way>(&ranges_for(Kind::Way, rs), |v, p| codec::decode_ways(v, p, false), |w| want_ways.contains(&w.id) && (wide(&w.bbox) || meets(&w.bbox, rs)))?;
-                    self.check()?;
-                    let refs: Vec<&Way> = close.iter().collect();
-                    let pass = poly_member_ways(&self.f, poly, &refs)?;
-                    (nodes.iter().map(|n| n.id).collect(), close.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id).collect())
-                }
-            };
-            self.check()?;
-            for ((p, rel), d) in pass.iter_mut().zip(&cands).zip(&decided) {
-                *p &= match d {
-                    Some(d) => *d,
-                    None => rel.members.iter().any(|m| match m.mtype {
-                        ElemType::Node => pass_nodes.contains(&m.id),
-                        ElemType::Way => pass_ways.contains(&m.id),
-                        _ => false,
-                    }),
-                };
+            (MemberTest::Poly(poly), CandidateMembers::ById(positions, ways)) => {
+                // Match the member path: nodes in the tiles, ways whose box meets the rectangles.
+                let tiles = ranges_for(Kind::Node, rs);
+                let nodes = positions.iter().filter(|(_, p)| cell_in_ranges(Cell::tile(tile_of(**p)), &tiles) && poly.contains_member(**p)).map(|(id, _)| *id).collect();
+                let close: Vec<_> = ways.iter().filter(|w| meets_region(&w.bbox, rs)).collect();
+                Ok(MemberIds::matching(nodes, &close, poly_member_ways(&self.f, poly, &close)?))
             }
+            (MemberTest::Poly(poly), CandidateMembers::Region(want)) => self.poly_members_in_region(poly, rs, want),
+            (MemberTest::Around(..), CandidateMembers::Region(_)) => unreachable!("only polygons can scan the region"),
         }
-        let mut i = 0;
-        let mut cands = cands;
-        cands.retain(|_| {
-            i += 1;
-            pass[i - 1]
-        });
-        Ok(Some(cands))
+    }
+
+    fn around_nodes(&self, src: &AroundSource, r: f64, positions: &Positions) -> Result<HashSet<Id>> {
+        if !src.has_lazy() {
+            return Ok(positions.iter().filter(|(_, p)| around_match(src, &EGeom::Point(**p), r)).map(|(id, _)| *id).collect());
+        }
+        let (ids, geoms): (Vec<Id>, Vec<EGeom>) = positions.iter().map(|(id, p)| (*id, EGeom::Point(*p))).unzip();
+        let pass = self.around_pass(src, r, &geoms)?;
+        Ok(ids.into_iter().zip(pass).filter(|(_, p)| *p).map(|(id, _)| id).collect())
+    }
+
+    fn poly_members_in_region(&self, poly: &PolyTest, rs: &[Rect], want: &MemberIds) -> Result<MemberIds> {
+        let nodes = self.f.in_ranges_by::<Node>(&ranges_for(Kind::Node, rs), |v, p| codec::decode_nodes(v, p, false), |n| want.nodes.contains(&n.id) && poly.contains_member(n.pos))?;
+        let close = self.f.in_ranges_by::<Way>(&ranges_for(Kind::Way, rs), |v, p| codec::decode_ways(v, p, false), |w| want.ways.contains(&w.id) && meets_region(&w.bbox, rs))?;
+        self.check()?;
+        let refs: Vec<_> = close.iter().collect();
+        let pass = poly_member_ways(&self.f, poly, &refs)?;
+        Ok(MemberIds::matching(nodes.iter().map(|n| n.id).collect(), &refs, pass))
     }
 
     /// Candidates from the tag index for a query without `key=value`
@@ -2122,6 +2061,136 @@ enum MemberTest<'a> {
     Poly(PolyTest),
 }
 
+type SpatialClause<'a> = (MemberTest<'a>, Cow<'a, [Rect]>);
+type Positions = rustc_hash::FxHashMap<Id, crate::geo::Pt>;
+
+const MAX_CANDIDATES: usize = 20_000;
+const MEMBER_COST: usize = 4;
+
+struct CandidateBudget {
+    region_nodes: usize,
+    cap: usize,
+    scan_ok: bool,
+}
+
+impl CandidateBudget {
+    /// Up to the estimate the candidates are kept whatever their
+    /// members. More are kept while they and the members they need cost
+    /// less than the nodes of the region, a candidate costing as a
+    /// member (the buildings or multipolygons of a city: 10^4 relations
+    /// with a few ways each); the reading stops once they cost more (the
+    /// thousands of routes near a city centre, 10^6 members). With
+    /// polygons only, members past that are picked out of the region,
+    /// and the reading stops at twice as many members as the region has
+    /// nodes: decoding a member costs a fraction of reading a node.
+    fn over(&self, n: usize, members: usize) -> bool {
+        n > MAX_CANDIDATES || if self.scan_ok {
+            members > 2 * self.region_nodes
+        } else {
+            n > self.cap && (n + members) * MEMBER_COST > self.region_nodes
+        }
+    }
+}
+
+impl MemberTest<'_> {
+    fn candidate_ranges(&self, rects: &[Rect], plan: &Plan) -> (Vec<CodeRange>, Option<Vec<Rect>>) {
+        let cost = match self {
+            Self::Around(src, _) => around_cost(src, rects),
+            Self::Poly(_) => region_cost(rects),
+        };
+        let bbox = plan.bboxes.iter().map(|b| b.rects()).map(|rs| (region_cost(&rs), rs))
+            .filter(|(n, _)| *n < cost).min_by_key(|(n, _)| *n).map(|(_, rs)| rs);
+        let ranges = match (&bbox, self) {
+            (Some(rs), _) => ranges_for(Kind::Relation, rs),
+            (None, Self::Around(..)) => arc_ranges(Kind::Relation, rects),
+            (None, Self::Poly(_)) => ranges_for(Kind::Relation, rects),
+        };
+        (ranges, bbox)
+    }
+
+    fn near(&self, b: &Rect, rs: &[Rect]) -> bool {
+        match self {
+            // Around follows great-circle edges.
+            Self::Around(src, _) => b.may_cross() || src.near_box(rs, &b.arc_box()),
+            Self::Poly(_) => meets_region(b, rs),
+        }
+    }
+
+    fn by_box(&self, b: &Rect) -> Option<bool> {
+        match self {
+            Self::Poly(p) if rel_boxes_on() && !b.may_cross() => match p.rect_pos(b) {
+                RectPos::Inside => Some(true),
+                RectPos::Apart => Some(false),
+                RectPos::Border => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+// An edge across the antimeridian leaves its box and needs a geometry test.
+fn meets_region(b: &Rect, rs: &[Rect]) -> bool {
+    b.may_cross() || rs.iter().any(|r| r.grow(1).intersects(b))
+}
+
+fn keep_relation(r: &Relation, tags: &[TagFilter], tests: &[SpatialClause], bbox: Option<&[Rect]>) -> bool {
+    r.spatial && !r.bbox.is_empty()
+        && tags.iter().all(|t| t.matches(&r.tags))
+        && tests.iter().all(|(test, rs)| test.near(&r.bbox, rs) && test.by_box(&r.bbox) != Some(false))
+        && bbox.is_none_or(|rs| meets_region(&r.bbox, rs))
+}
+
+fn around_way(w: &Way, src: &AroundSource, rs: &[Rect]) -> bool {
+    !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(rs, &w.bbox.arc_box()))
+}
+
+fn needs_members(r: &Relation, tests: &[SpatialClause]) -> bool {
+    tests.iter().any(|(test, _)| test.by_box(&r.bbox).is_none())
+}
+
+enum CandidateMembers {
+    ById(Positions, Vec<Way>),
+    Region(MemberIds),
+}
+
+struct MemberIds {
+    nodes: HashSet<Id>,
+    ways: HashSet<Id>,
+}
+
+impl MemberIds {
+    fn matching(nodes: HashSet<Id>, close: &[&Way], pass: Vec<bool>) -> Self {
+        let ways = close.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id).collect();
+        Self { nodes, ways }
+    }
+
+    fn any_in(&self, rel: &Relation) -> bool {
+        rel.members.iter().any(|m| match m.mtype {
+            ElemType::Node => self.nodes.contains(&m.id),
+            ElemType::Way => self.ways.contains(&m.id),
+            _ => false,
+        })
+    }
+}
+
+fn member_ids<'a>(rels: impl Iterator<Item = &'a Relation>) -> (Vec<Id>, Vec<Id>) {
+    let (mut nids, mut wids) = (Vec::new(), Vec::new());
+    for r in rels {
+        for m in &r.members {
+            match m.mtype {
+                ElemType::Node => nids.push(m.id),
+                ElemType::Way => wids.push(m.id),
+                _ => {}
+            }
+        }
+    }
+    nids.sort_unstable();
+    nids.dedup();
+    wids.sort_unstable();
+    wids.dedup();
+    (nids, wids)
+}
+
 /// The member way test of `poly` on relations (C++ `add_border = false`);
 /// ways with a missing node never match.
 fn poly_member_way(poly: &PolyTest, v: &[Option<crate::geo::Pt>]) -> bool {
@@ -2628,6 +2697,14 @@ mod tests {
             Err((None, e)) => panic!("{q}: {e}"),
         };
         String::from_utf8(out).unwrap()
+    }
+
+    pub(super) fn note_candidate_source(tags: bool, bbox: bool) {
+        CANDIDATES_FROM.set(Some(match (tags, bbox) {
+            (true, _) => "tags",
+            (_, true) => "bbox",
+            _ => "cells",
+        }));
     }
 
     /// Runs the query both ways: the outputs must be equal; returns the
@@ -5361,6 +5438,7 @@ mod tests {
             relation(8, &[("node", 313)], &[("building", "yes")]),
             relation(9, &[("node", 311)], &[("building", "roof")]),
             relation(10, &[("way", 3000)], &[("building", "yes")]),
+            relation(11, &[("node", 102_010), ("way", 1015)], &[("site", "yes")]),
         ]
         .concat();
         let (db, dir) = grid_db("poly", &rels);
@@ -5397,6 +5475,16 @@ mod tests {
                 }
             }
             both_ways(&db, &format!("relation[\"route\"]{p};out geom;"));
+        }
+        // Only the node lies in the first polygon, only the way crosses the second.
+        let q = format!("{c}relation[site](poly:\"{}\")(poly:\"{}\");out ids;", polys[2], polys[3]);
+        for scan in [false, true] {
+            MEMBER_SCAN.set(scan);
+            let (ids, path) = both_ways(&db, &q);
+            MEMBER_SCAN.set(false);
+            assert_eq!(path, Some("answered"));
+            assert_eq!(MEMBERS_FROM.get(), Some(if scan { "region" } else { "ids" }));
+            assert_eq!(ids, ["11"]);
         }
         // The way box tests change nothing: every way by its vertices.
         for poly in polys {

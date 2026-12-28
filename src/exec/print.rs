@@ -2,7 +2,7 @@
 
 use super::{Abort, Engine};
 use super::geom::{way_vertices, way_vertices_by_state};
-use super::set::{Set, sort_by_place};
+use super::set::{HasId, Set, sort_by_place};
 use crate::geo::{BBox, Pt, Rect, ilon_of_x, lat_of, lon_of};
 use crate::model::*;
 use crate::output::flags::*;
@@ -171,192 +171,238 @@ fn meta_out<'a>(mw: &[Option<Meta>], k: usize, users: &'a HashMap<u32, String>) 
     Some(MetaOut { meta: m, user: users.get(&m.uid).map(|s| s.as_str()) })
 }
 
+/// Options shared by all groups of one out statement.
+struct Print<'a> {
+    fl: u32,
+    remaining: u64,
+    window: usize,
+    qt: bool,
+    clip: Option<&'a BBox>,
+    now: bool,
+    history: bool,
+}
+
+impl Print<'_> {
+    fn limit<T>(&mut self, group: &mut Vec<T>) {
+        group.truncate(self.remaining.min(usize::MAX as u64) as usize);
+        self.remaining -= group.len() as u64;
+    }
+
+    fn select<'a, T: HasId>(&mut self, group: &'a [T]) -> Vec<&'a T> {
+        if self.remaining == 0 {
+            return Vec::new();
+        }
+        // At NOW, C++ prints past states left by retro only without tags.
+        let mut elems: Vec<_> = if self.history && self.now && self.fl & TAGS != 0 {
+            group.iter().filter(|e| e.key().1 == NOW).collect()
+        } else {
+            group.iter().collect()
+        };
+        if self.qt {
+            sort_by_place(&mut elems);
+        } else if self.history {
+            elems.sort_by_key(|e| (e.id(), e.key().1 != NOW));
+        }
+        self.limit(&mut elems);
+        elems
+    }
+
+    fn geometry(&self, expires: Stamp) -> Geometry {
+        if self.fl & (GEOMETRY | BOUNDS | CENTER) == 0 || (self.now && expires != NOW) {
+            return Geometry::Skip;
+        }
+        #[cfg(test)]
+        if BOXES_OFF.get() {
+            return Geometry::Read;
+        }
+        if self.fl & GEOMETRY == 0 && expires == NOW { Geometry::Box } else { Geometry::Read }
+    }
+
+    fn relation_geometry(&self, r: &Relation) -> Geometry {
+        match self.geometry(r.expires) {
+            // rel_geom treats a wider box as one across the antimeridian.
+            Geometry::Box if !r.bbox.is_empty() && r.bbox.x1 - r.bbox.x0 >= 1_790_000_000 => Geometry::Read,
+            source => source,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Geometry {
+    Skip,
+    Box,
+    Read,
+}
+
+enum WayPoints {
+    ById(HashMap<Id, Vec<Option<Pt>>>),
+    ByState(HashMap<(Id, Stamp), Vec<Option<Pt>>>),
+}
+
+impl WayPoints {
+    fn take(&mut self, w: &Way) -> Option<Vec<Option<Pt>>> {
+        match self {
+            Self::ById(verts) => verts.remove(&w.id),
+            Self::ByState(verts) => verts.remove(&(w.id, w.expires)),
+        }
+    }
+}
+
+/// PBF cannot represent areas or derived elements. Fail before writing
+/// anything if the limit reaches them.
+fn window_size(format: &OutFormat, s: &Set, remaining: u64) -> Result<usize> {
+    if *format != OutFormat::Pbf {
+        return Ok(WINDOW);
+    }
+    if ((s.nodes.len() + s.ways.len() + s.rels.len()) as u64) < remaining {
+        for (found, what) in [(!s.areas.is_empty(), "areas"), (!s.derived.is_empty(), "derived elements")] {
+            if found {
+                return Err(Abort(pbf::no_place_for(what)).into());
+            }
+        }
+    }
+    Ok(PBF_WINDOW)
+}
+
 impl<'s, W: Write> Engine<'s, W> {
     pub fn print(&mut self, s: &Set, o: &OutOpts) -> Result<()> {
-        let fl = out_flags(o);
-        let mut remaining = o.limit.unwrap_or(u64::MAX);
-        if o.count {
-            if remaining == 0 {
-                return Ok(());
-            }
-            let mut tags = vec![
-                ("nodes".to_string(), s.nodes.len().to_string()),
-                ("ways".to_string(), s.ways.len().to_string()),
-                ("relations".to_string(), s.rels.len().to_string()),
-            ];
-            let mut total = s.nodes.len() + s.ways.len() + s.rels.len();
-            if self.area_level {
-                tags.push(("areas".to_string(), s.areas.len().to_string()));
-                total += s.areas.len();
-            }
-            tags.push(("total".to_string(), total.to_string()));
-            self.p.item(&Item::Derived { tname: "count", id: 0, tags: TagList::Pairs(&tags) }, fl, &GeomOut::default(), None)?;
+        let remaining = o.limit.unwrap_or(u64::MAX);
+        if remaining == 0 {
             return Ok(());
         }
-        let mut window = WINDOW;
-        if *self.p.format() == OutFormat::Pbf {
-            window = PBF_WINDOW;
-            // fail before the other elements go out
-            if ((s.nodes.len() + s.ways.len() + s.rels.len()) as u64) < remaining {
-                for (found, what) in [(!s.areas.is_empty(), "areas"), (!s.derived.is_empty(), "derived elements")] {
-                    if found {
-                        return Err(Abort(pbf::no_place_for(what)).into());
-                    }
-                }
-            }
+        let fl = out_flags(o);
+        if o.count {
+            return self.print_count(s, fl);
         }
-        let qt = o.order == Order::Quadtile;
-        let clip = o.geom_bbox.as_ref();
-        let want_meta = fl & META != 0;
-        // At `NOW`, C++ prints attic elements of a set (left by `retro`)
-        // only without tags, and without geometry.
-        let now = self.f.time() == NOW;
-        let history = self.f.has_read_history();
-        let shown = |expires: Stamp| expires == NOW || !now || fl & TAGS == 0;
-
-        // Nodes
-        let mut nodes: Vec<&Node> = if history {
-            s.nodes.iter().filter(|n| shown(n.expires)).collect()
-        } else {
-            s.nodes.iter().collect()
+        let mut out = Print {
+            fl, remaining,
+            window: window_size(self.p.format(), s, remaining)?,
+            qt: o.order == Order::Quadtile,
+            clip: o.geom_bbox.as_ref(),
+            now: self.f.time() == NOW,
+            history: self.f.has_read_history(),
         };
-        if qt {
-            sort_by_place(&mut nodes);
-        } else if history {
-            nodes.sort_by_key(|n| (n.id, n.expires != NOW));
-        }
-        let nodes: Vec<&Node> = nodes.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
-        remaining -= nodes.len() as u64;
-        let no_geom = GeomOut::default();
-        // Elements are prepared and printed in windows to bound memory.
-        let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in nodes.chunks(window).enumerate() {
-            if want_meta && i % meta_windows(window) == 0 {
-                metas = self.print_meta(meta_span(&nodes, i, window))?;
-            }
-            let mw = meta_window(&metas, i, win.len(), window);
-            let users = self.users_for(mw.iter().flatten())?;
-            let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
-                .iter()
-                .enumerate()
-                .map(|(k, n)| (Item::Node(n), GeomOut::default(), meta_out(mw, k, &users)))
-                .collect();
-            self.p.items(&list, fl)?;
-            self.check()?;
-        }
+        self.print_nodes(&s.nodes, &mut out)?;
+        self.print_ways(&s.ways, &mut out)?;
+        self.print_relations(&s.rels, &mut out)?;
+        self.print_areas_and_derived(s, &mut out)
+    }
 
-        // Ways
-        let mut ways: Vec<&Way> = if history {
-            s.ways.iter().filter(|w| shown(w.expires)).collect()
-        } else {
-            s.ways.iter().collect()
-        };
-        if qt {
-            sort_by_place(&mut ways);
-        } else if history {
-            ways.sort_by_key(|w| (w.id, w.expires != NOW));
-        }
-        let ways: Vec<&Way> = ways.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
-        remaining -= ways.len() as u64;
-        let need_geom = fl & (GEOMETRY | BOUNDS | CENTER) != 0;
-        // `bb` and `center` come from the stored box
-        let boxes = fl & GEOMETRY == 0;
-        #[cfg(test)]
-        let boxes = boxes && !BOXES_OFF.get();
-        let by_box = |w: &Way| boxes && w.expires == NOW;
-        let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in ways.chunks(window).enumerate() {
-            // the vertices of a window are dropped with it
-            let _scope = self.f.limits.mem_scope();
-            let needs_vertices: Vec<_> = if need_geom {
-                win.iter().copied().filter(|w| !by_box(w) && !(now && w.expires != NOW)).collect()
-            } else {
-                Vec::new()
-            };
-            let historical = history && needs_vertices.iter().any(|w| w.expires != NOW);
-            let mut attic_verts = if historical { way_vertices_by_state(&self.f, &needs_vertices)? } else { HashMap::default() };
-            let mut verts = if historical || needs_vertices.is_empty() { HashMap::default() } else { way_vertices(&self.f, &needs_vertices)? };
-            if want_meta && i % meta_windows(window) == 0 {
-                metas = self.print_meta(meta_span(&ways, i, window))?;
-            }
-            let mw = meta_window(&metas, i, win.len(), window);
-            let users = self.users_for(mw.iter().flatten())?;
-            let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
-                .iter()
-                .enumerate()
-                .map(|(k, w)| {
-                    let g = match if historical { attic_verts.remove(&(w.id, w.expires)) } else { verts.remove(&w.id) } {
-                        Some(v) => way_geom(&v, fl, clip),
-                        None if need_geom && by_box(w) => box_geom(&w.bbox, fl),
-                        None => GeomOut::default(),
-                    };
-                    (Item::Way(w), g, meta_out(mw, k, &users))
-                })
-                .collect();
-            self.p.items(&list, fl)?;
-            self.check()?;
-        }
-
-        // Relations
-        let mut rels: Vec<&Relation> = if history {
-            s.rels.iter().filter(|r| shown(r.expires)).collect()
-        } else {
-            s.rels.iter().collect()
-        };
-        if qt {
-            sort_by_place(&mut rels);
-        } else if history {
-            rels.sort_by_key(|r| (r.id, r.expires != NOW));
-        }
-        let rels: Vec<&Relation> = rels.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
-        remaining -= rels.len() as u64;
-        let mut metas: Vec<Option<Meta>> = Vec::new();
-        for (i, win) in rels.chunks(window).enumerate() {
-            let _scope = self.f.limits.mem_scope();
-            if want_meta && i % meta_windows(window) == 0 {
-                metas = self.print_meta(meta_span(&rels, i, window))?;
-            }
-            let mw = meta_window(&metas, i, win.len(), window);
-            let users = self.users_for(mw.iter().flatten())?;
-            // `rel_geom` treats a wider box as one across the antimeridian
-            let by_box = |r: &Relation| boxes && r.expires == NOW && (r.bbox.is_empty() || r.bbox.x1 - r.bbox.x0 < 1_790_000_000);
-            let open: Vec<&Relation> = win.iter().copied().filter(|r| !by_box(r) && !(now && r.expires != NOW)).collect();
-            let (npos, wverts) = if need_geom { self.member_geometry(&open)? } else { (HashMap::default(), HashMap::default()) };
-            let list: Vec<(Item, GeomOut, Option<MetaOut>)> = win
-                .iter()
-                .enumerate()
-                .map(|(k, r)| {
-                    let g = if !need_geom || (now && r.expires != NOW) {
-                        GeomOut::default()
-                    } else if by_box(r) {
-                        box_geom(&r.bbox, fl)
-                    } else {
-                        rel_geom(r, fl, clip, &npos, &wverts)
-                    };
-                    (Item::Relation(r), g, meta_out(mw, k, &users))
-                })
-                .collect();
-            self.p.items(&list, fl)?;
-            self.check()?;
-        }
-
-        // Areas (only when the query uses areas)
+    fn print_count(&mut self, s: &Set, fl: u32) -> Result<()> {
+        let mut tags = vec![
+            ("nodes".to_string(), s.nodes.len().to_string()),
+            ("ways".to_string(), s.ways.len().to_string()),
+            ("relations".to_string(), s.rels.len().to_string()),
+        ];
+        let mut total = s.nodes.len() + s.ways.len() + s.rels.len();
         if self.area_level {
+            tags.push(("areas".to_string(), s.areas.len().to_string()));
+            total += s.areas.len();
+        }
+        tags.push(("total".to_string(), total.to_string()));
+        self.p.item(&Item::Derived { tname: "count", id: 0, tags: TagList::Pairs(&tags) }, fl, &GeomOut::default(), None)?;
+        Ok(())
+    }
+
+    fn window_meta<'a, T: crate::update::Stored>(
+        &self, out: &Print, all: &[&T], i: usize, len: usize, metas: &'a mut Vec<Option<Meta>>,
+    ) -> Result<(&'a [Option<Meta>], HashMap<u32, String>)> {
+        if out.fl & META != 0 && i % meta_windows(out.window) == 0 {
+            *metas = self.print_meta(meta_span(all, i, out.window))?;
+        }
+        let mw = meta_window(metas, i, len, out.window);
+        Ok((mw, self.users_for(mw.iter().flatten())?))
+    }
+
+    fn write_window<'a>(&mut self, items: impl Iterator<Item = (Item<'a>, GeomOut)>, fl: u32, mw: &[Option<Meta>], users: &HashMap<u32, String>) -> Result<()> {
+        let list: Vec<_> = items.enumerate().map(|(k, (item, geom))| (item, geom, meta_out(mw, k, users))).collect();
+        self.p.items(&list, fl)?;
+        self.check()
+    }
+
+    fn print_nodes(&mut self, nodes: &[Node], out: &mut Print) -> Result<()> {
+        let nodes = out.select(nodes);
+        let mut metas = Vec::new();
+        for (i, win) in nodes.chunks(out.window).enumerate() {
+            let (mw, users) = self.window_meta(out, &nodes, i, win.len(), &mut metas)?;
+            let items = win.iter().map(|n| (Item::Node(n), GeomOut::default()));
+            self.write_window(items, out.fl, mw, &users)?;
+        }
+        Ok(())
+    }
+
+    fn print_ways(&mut self, ways: &[Way], out: &mut Print) -> Result<()> {
+        let ways = out.select(ways);
+        let mut metas = Vec::new();
+        for (i, win) in ways.chunks(out.window).enumerate() {
+            let _scope = self.f.limits.mem_scope();
+            let mut points = self.print_way_points(win, out)?;
+            let (mw, users) = self.window_meta(out, &ways, i, win.len(), &mut metas)?;
+            let items = win.iter().map(|w| {
+                let g = match out.geometry(w.expires) {
+                    Geometry::Skip => GeomOut::default(),
+                    Geometry::Box => box_geom(&w.bbox, out.fl),
+                    Geometry::Read => points.take(w).map(|v| way_geom(&v, out.fl, out.clip)).unwrap_or_default(),
+                };
+                (Item::Way(w), g)
+            });
+            self.write_window(items, out.fl, mw, &users)?;
+        }
+        Ok(())
+    }
+
+    fn print_way_points(&self, win: &[&Way], out: &Print) -> Result<WayPoints> {
+        let open: Vec<_> = win.iter().copied().filter(|w| out.geometry(w.expires) == Geometry::Read).collect();
+        if open.is_empty() {
+            return Ok(WayPoints::ById(HashMap::default()));
+        }
+        if out.history && open.iter().any(|w| w.expires != NOW) {
+            return Ok(WayPoints::ByState(way_vertices_by_state(&self.f, &open)?));
+        }
+        Ok(WayPoints::ById(way_vertices(&self.f, &open)?))
+    }
+
+    fn print_relations(&mut self, rels: &[Relation], out: &mut Print) -> Result<()> {
+        let rels = out.select(rels);
+        let mut metas = Vec::new();
+        for (i, win) in rels.chunks(out.window).enumerate() {
+            let _scope = self.f.limits.mem_scope();
+            let (mw, users) = self.window_meta(out, &rels, i, win.len(), &mut metas)?;
+            let open: Vec<_> = win.iter().copied().filter(|r| out.relation_geometry(r) == Geometry::Read).collect();
+            let (npos, wverts) = if open.is_empty() { Default::default() } else { self.member_geometry(&open)? };
+            let items = win.iter().map(|r| {
+                let g = match out.relation_geometry(r) {
+                    Geometry::Skip => GeomOut::default(),
+                    Geometry::Box => box_geom(&r.bbox, out.fl),
+                    Geometry::Read => rel_geom(r, out.fl, out.clip, &npos, &wverts),
+                };
+                (Item::Relation(r), g)
+            });
+            self.write_window(items, out.fl, mw, &users)?;
+        }
+        Ok(())
+    }
+
+    fn print_areas_and_derived(&mut self, s: &Set, out: &mut Print) -> Result<()> {
+        let fl = out.fl;
+        if self.area_level && out.remaining > 0 {
             let mut areas: Vec<&Area> = s.areas.iter().collect();
-            if qt {
+            if out.qt {
                 sort_by_place(&mut areas);
             }
-            let areas: Vec<&Area> = areas.into_iter().take(remaining.min(usize::MAX as u64) as usize).collect();
-            remaining -= areas.len() as u64;
+            out.limit(&mut areas);
             for a in areas {
-                self.p.item(&Item::Derived { tname: "area", id: a.id, tags: TagList::Sorted(&a.tags) }, fl, &no_geom, None)?;
+                self.p.item(&Item::Derived { tname: "area", id: a.id, tags: TagList::Sorted(&a.tags) }, fl, &GeomOut::default(), None)?;
             }
         }
 
-        // Derived elements
+        if out.remaining == 0 {
+            return Ok(());
+        }
         let mut derived: Vec<&super::set::Derived> = s.derived.iter().collect();
         derived.sort_by_key(|d| d.id);
-        for d in derived.into_iter().take(remaining.min(usize::MAX as u64) as usize) {
+        out.limit(&mut derived);
+        for d in derived {
             let g = GeomOut { derived: d.geom.clone(), ..Default::default() };
             self.p.item(&Item::Derived { tname: &d.tname, id: d.id, tags: TagList::Pairs(&d.tags) }, fl, &g, None)?;
         }
