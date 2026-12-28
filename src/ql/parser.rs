@@ -436,98 +436,108 @@ impl Parser {
         let key = self.ident("Keyword")?;
         // C++ checks the syntax first: a colon, then the value(s), then ']';
         // an unknown name is a static error afterwards.
-        if !self.eat_p(":") {
-            return self.expected(":");
-        }
+        self.expect_p(":")?;
         match key.as_str() {
-            "out" => {
-                let f = self.text("Value")?;
-                s.out = match f.as_str() {
-                    "xml" => OutFormat::Xml,
-                    "json" => OutFormat::Json,
-                    "pbf" => OutFormat::Pbf,
-                    "csv" => OutFormat::Csv(self.csv_spec()?),
-                    "custom" | "popup" => return self.err(format!("Unknown output format: {f}")),
-                    _ => return self.err(format!("Unknown output format: {f}")),
-                };
-            }
-            "timeout" | "maxsize" => {
-                // Every token up to ']' is the value; a malformed one is the
-                // C++ static error below.
-                let mut v = self.text("Value")?;
-                while !self.is_p("]") && !matches!(self.peek(), Tok::Eof) {
-                    v.push(' ');
-                    v.push_str(&self.found());
-                    self.next();
-                }
-                let attr = if key == "timeout" {
-                    "timeout"
-                } else {
-                    "element-limit"
-                };
-                let Some(n) = parse_size(&v) else {
-                    return self.static_err(
-                        line,
-                        format!("For the attribute \"{attr}\" of the element \"osm-script\" the only allowed values are positive integers optionally with suffix \"ki\", \"Mi\", or \"Gi\"."),
-                    );
-                };
-                if key == "timeout" {
-                    s.timeout = n.min(u32::MAX as u64) as u32;
-                } else {
-                    s.maxsize = Some(n);
-                }
-            }
-            "bbox" => {
-                let mut nums = vec![self.number("Number")?];
-                while self.eat_p(",") {
-                    nums.push(self.number("Number")?);
-                }
-                if nums.len() != 4 {
-                    return self
-                        .static_err(line, "A bounding box needs four comma-separated values.");
-                }
-                let b = BBox {
-                    south: nums[0],
-                    west: nums[1],
-                    north: nums[2],
-                    east: nums[3],
-                };
-                if !(-90.0..=90.0).contains(&b.south) || !(-90.0..=90.0).contains(&b.north) {
-                    return self.static_err(
-                        line,
-                        "Latitudes in bounding boxes must be between -90.0 and 90.0.",
-                    );
-                }
-                if !(-180.0..=180.0).contains(&b.west) || !(-180.0..=180.0).contains(&b.east) {
-                    return self.static_err(
-                        line,
-                        "Longitudes in bounding boxes must be between -180.0 and 180.0.",
-                    );
-                }
-                s.bbox = Some(b);
-            }
-            "date" => {
-                dates.date = Some(self.text("Value")?);
-            }
-            "diff" | "adiff" => {
-                dates.from = Some(self.text("Value")?);
-                dates.augmented |= key == "adiff";
-                if self.eat_p(",") {
-                    dates.date = Some(self.text("Value")?);
-                } else if !self.is_p("]") {
-                    return self.expected_either(",", "]");
-                }
-            }
-            _ => {
-                self.text("Value")?;
-                self.expect_p("]")?;
-                return self.static_err(
-                    line,
-                    format!("Unknown attribute \"{key}\" in element \"osm-script\"."),
-                );
-            }
+            "date" | "diff" | "adiff" => self.date_setting(&key, dates)?,
+            _ => self.script_setting(&key, line, s)?,
         }
         self.expect_p("]")
+    }
+
+    fn script_setting(&mut self, key: &str, line: usize, s: &mut Settings) -> Result<()> {
+        match key {
+            "out" => s.out = self.output_format()?,
+            "timeout" => {
+                s.timeout = self.size_setting(line, "timeout")?.min(u32::MAX as u64) as u32
+            }
+            "maxsize" => s.maxsize = Some(self.size_setting(line, "element-limit")?),
+            "bbox" => s.bbox = Some(self.bbox_setting(line)?),
+            _ => return self.unknown_setting(key, line),
+        }
+        Ok(())
+    }
+
+    fn unknown_setting(&mut self, key: &str, line: usize) -> Result<()> {
+        self.text("Value")?;
+        self.expect_p("]")?;
+        self.static_err(
+            line,
+            format!("Unknown attribute \"{key}\" in element \"osm-script\"."),
+        )
+    }
+
+    fn output_format(&mut self) -> Result<OutFormat> {
+        let f = self.text("Value")?;
+        match f.as_str() {
+            "xml" => Ok(OutFormat::Xml),
+            "json" => Ok(OutFormat::Json),
+            "pbf" => Ok(OutFormat::Pbf),
+            "csv" => Ok(OutFormat::Csv(self.csv_spec()?)),
+            _ => self.err(format!("Unknown output format: {f}")),
+        }
+    }
+
+    fn size_setting(&mut self, line: usize, attr: &str) -> Result<u64> {
+        // Every token up to ']' is the value; a malformed one is the
+        // C++ static error below.
+        let mut v = self.text("Value")?;
+        while !self.is_p("]") && !matches!(self.peek(), Tok::Eof) {
+            v.push(' ');
+            v.push_str(&self.found());
+            self.next();
+        }
+        let Some(n) = parse_size(&v) else {
+            return self.static_err(
+                line,
+                format!("For the attribute \"{attr}\" of the element \"osm-script\" the only allowed values are positive integers optionally with suffix \"ki\", \"Mi\", or \"Gi\"."),
+            );
+        };
+        Ok(n)
+    }
+
+    fn bbox_setting(&mut self, line: usize) -> Result<BBox> {
+        let mut nums = vec![self.number("Number")?];
+        while self.eat_p(",") {
+            nums.push(self.number("Number")?);
+        }
+        if nums.len() != 4 {
+            return self.static_err(line, "A bounding box needs four comma-separated values.");
+        }
+        let b = BBox {
+            south: nums[0],
+            west: nums[1],
+            north: nums[2],
+            east: nums[3],
+        };
+        if !(-90.0..=90.0).contains(&b.south) || !(-90.0..=90.0).contains(&b.north) {
+            return self.static_err(
+                line,
+                "Latitudes in bounding boxes must be between -90.0 and 90.0.",
+            );
+        }
+        if !(-180.0..=180.0).contains(&b.west) || !(-180.0..=180.0).contains(&b.east) {
+            return self.static_err(
+                line,
+                "Longitudes in bounding boxes must be between -180.0 and 180.0.",
+            );
+        }
+        Ok(b)
+    }
+
+    fn date_setting(&mut self, key: &str, dates: &mut Dates) -> Result<()> {
+        let value = self.text("Value")?;
+        if key == "date" {
+            dates.date = Some(value);
+            return Ok(());
+        }
+        dates.from = Some(value);
+        dates.augmented |= key == "adiff";
+        if self.eat_p(",") {
+            dates.date = Some(self.text("Value")?);
+        } else if !self.is_p("]") {
+            return self.expected_either(",", "]");
+        }
+        Ok(())
     }
 
     /// TEXT that may be a negative number.
@@ -2348,6 +2358,21 @@ mod tests {
         let args = vec![inner.as_str(); 40].join(",1),pt(");
         assert!(parse(&format!("make x ::geom=lstr(pt({args},1));out;")).is_ok());
         assert!(parse(&format!("make x v={};out;", "-".repeat(200) + "1")).is_ok());
+    }
+
+    #[test]
+    fn setting_errors_follow_syntax_checks() {
+        for (q, expected) in [
+            ("[bogus:x y];", "']' expected"),
+            ("[bogus:x];", "Unknown attribute"),
+            ("[maxsize:1 bad];", "element-limit"),
+            ("[timeout:1 bad];", "timeout"),
+            ("[bbox:91,0,1];", "four comma-separated"),
+            ("[diff:x y];", "',' or ']' expected"),
+        ] {
+            let error = parse(q).unwrap_err().to_string();
+            assert!(error.contains(expected), "{q}: {error}");
+        }
     }
 
     #[test]
