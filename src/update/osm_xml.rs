@@ -80,7 +80,10 @@ fn parse_head(e: &BytesStart, p: &mut Pending) -> Result<()> {
         }
     }
     p.meta = has_meta.then_some(meta);
-    if p.kind == 1 && (!e.attributes().flatten().any(|a| a.key.as_ref() == b"lat") || !e.attributes().flatten().any(|a| a.key.as_ref() == b"lon")) {
+    if p.kind == 1
+        && (!e.attributes().flatten().any(|a| a.key.as_ref() == b"lat")
+            || !e.attributes().flatten().any(|a| a.key.as_ref() == b"lon"))
+    {
         p.bad_pos.get_or_insert_with(|| "no lat or lon".into());
     }
     Ok(())
@@ -97,7 +100,12 @@ pub fn read<R: BufRead>(input: R, sink: impl FnMut(Change) -> Result<()>) -> Res
 /// fails instead of being taken as a diff with fewer changes. With `skip`,
 /// an element that cannot be read goes there with the reason, and the rest
 /// of the file is applied: one bad element must not stop the updates.
-pub fn read_with<R: BufRead>(input: R, osc: bool, sink: impl FnMut(Change) -> Result<()>, skip: Option<&mut dyn FnMut(String)>) -> Result<()> {
+pub fn read_with<R: BufRead>(
+    input: R,
+    osc: bool,
+    sink: impl FnMut(Change) -> Result<()>,
+    skip: Option<&mut dyn FnMut(String)>,
+) -> Result<()> {
     read_mode(input, osc, false, sink, skip)
 }
 
@@ -105,19 +113,26 @@ pub fn read_history<R: BufRead>(input: R, sink: impl FnMut(Change) -> Result<()>
     read_mode(input, false, true, sink, None)
 }
 
-fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMut(Change) -> Result<()>, mut skip: Option<&mut dyn FnMut(String)>) -> Result<()> {
-    let mut emit = |p: &mut Pending, delete: bool, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
-        let c = finish(p, delete, history);
-        match (c, skip.as_mut()) {
-            (Ok(Some(c)), _) => sink(c),
-            (Ok(None), _) => Ok(()),
-            (Err(e), Some(s)) => {
-                s(format!("{e:#}"));
-                Ok(())
+fn read_mode<R: BufRead>(
+    input: R,
+    osc: bool,
+    history: bool,
+    mut sink: impl FnMut(Change) -> Result<()>,
+    mut skip: Option<&mut dyn FnMut(String)>,
+) -> Result<()> {
+    let mut emit =
+        |p: &mut Pending, delete: bool, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
+            let c = finish(p, delete, history);
+            match (c, skip.as_mut()) {
+                (Ok(Some(c)), _) => sink(c),
+                (Ok(None), _) => Ok(()),
+                (Err(e), Some(s)) => {
+                    s(format!("{e:#}"));
+                    Ok(())
+                }
+                (Err(e), None) => Err(e),
             }
-            (Err(e), None) => Err(e),
-        }
-    };
+        };
     let mut root: Option<Vec<u8>> = None;
     let mut closed = false;
     let mut reader = quick_xml::Reader::from_reader(input);
@@ -126,7 +141,9 @@ fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMu
     let mut p = Pending::default();
     let mut delete = false;
     loop {
-        let ev = reader.read_event_into(&mut buf).with_context(|| format!("XML error at byte {}", reader.buffer_position()))?;
+        let ev = reader
+            .read_event_into(&mut buf)
+            .with_context(|| format!("XML error at byte {}", reader.buffer_position()))?;
         match ev {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(ev, Event::Empty(_));
@@ -167,7 +184,13 @@ fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMu
                         let r = attr_str(e, b"ref")?.unwrap_or_default();
                         let role = attr_str(e, b"role")?.unwrap_or_default();
                         match (ElemType::from_name(&t), r.parse()) {
-                            (Some(mtype), Ok(id)) if mtype != ElemType::Area => p.members.push(Member { mtype, id, role: role.into() }),
+                            (Some(mtype), Ok(id)) if mtype != ElemType::Area => {
+                                p.members.push(Member {
+                                    mtype,
+                                    id,
+                                    role: role.into(),
+                                })
+                            }
                             _ => p.bad = Some(format!("bad member {t} {r}")),
                         }
                     }
@@ -179,7 +202,9 @@ fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMu
                     closed = true;
                 }
                 match e.name().as_ref() {
-                    b"node" | b"way" | b"relation" if p.kind != 0 => emit(&mut p, delete, &mut sink)?,
+                    b"node" | b"way" | b"relation" if p.kind != 0 => {
+                        emit(&mut p, delete, &mut sink)?
+                    }
                     b"delete" => delete = false,
                     _ => {}
                 }
@@ -193,7 +218,10 @@ fn read_mode<R: BufRead>(input: R, osc: bool, history: bool, mut sink: impl FnMu
         match root.as_deref() {
             Some(b"osmChange") if closed => {}
             Some(b"osmChange") => bail!("the diff ends before </osmChange>"),
-            Some(r) => bail!("not an OsmChange file (root element <{}>)", String::from_utf8_lossy(r)),
+            Some(r) => bail!(
+                "not an OsmChange file (root element <{}>)",
+                String::from_utf8_lossy(r)
+            ),
             None => bail!("empty diff"),
         }
     }
@@ -212,7 +240,12 @@ fn finish(p: &mut Pending, delete: bool, history: bool) -> Result<Option<Change>
         bail!("{what} {}: {b}", p.id);
     }
     if kind == 1 && !delete {
-        if history && crate::update::skip_history_pos(if bad_pos.is_some() { f64::NAN } else { p.lat }, p.lon) {
+        if history
+            && crate::update::skip_history_pos(
+                if bad_pos.is_some() { f64::NAN } else { p.lat },
+                p.lon,
+            )
+        {
             return Ok(None);
         }
         if let Some(b) = bad_pos {
@@ -221,11 +254,35 @@ fn finish(p: &mut Pending, delete: bool, history: bool) -> Result<Option<Change>
         crate::update::check_coordinates(p.id, p.lat, p.lon)?;
     }
     let elem = match kind {
-        1 => Elem::Node(Node { id: p.id, pos: Pt::from_ll(p.lat, p.lon), tags, expires: crate::model::NOW }),
-        2 => Elem::Way(Way { id: p.id, nodes: std::mem::take(&mut p.nodes), tags, bbox: Rect::EMPTY, missing: false, expires: crate::model::NOW }),
-        _ => Elem::Relation(Relation { id: p.id, members: std::mem::take(&mut p.members), tags, bbox: Rect::EMPTY, spatial: false, expires: crate::model::NOW }),
+        1 => Elem::Node(Node {
+            id: p.id,
+            pos: Pt::from_ll(p.lat, p.lon),
+            tags,
+            expires: crate::model::NOW,
+        }),
+        2 => Elem::Way(Way {
+            id: p.id,
+            nodes: std::mem::take(&mut p.nodes),
+            tags,
+            bbox: Rect::EMPTY,
+            missing: false,
+            expires: crate::model::NOW,
+        }),
+        _ => Elem::Relation(Relation {
+            id: p.id,
+            members: std::mem::take(&mut p.members),
+            tags,
+            bbox: Rect::EMPTY,
+            spatial: false,
+            expires: crate::model::NOW,
+        }),
     };
-    Ok(Some(Change { elem, delete, meta: p.meta.take(), user: p.user.take() }))
+    Ok(Some(Change {
+        elem,
+        delete,
+        meta: p.meta.take(),
+        user: p.user.take(),
+    }))
 }
 #[cfg(test)]
 mod tests {

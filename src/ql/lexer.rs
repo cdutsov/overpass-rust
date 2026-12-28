@@ -28,8 +28,8 @@ pub struct Token {
 }
 
 const PUNCT: &[&str] = &[
-    "->", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "::", "(", ")", "[", "]", "{", "}", ";", ",", ".", ":", "=", "~", "!", "<", ">",
-    "+", "-", "*", "/", "%", "?", "|",
+    "->", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "::", "(", ")", "[", "]", "{", "}", ";",
+    ",", ".", ":", "=", "~", "!", "<", ">", "+", "-", "*", "/", "%", "?", "|",
 ];
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>> {
@@ -88,7 +88,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>> {
             col += 1;
             let mut s = String::new();
             loop {
-                let Some(&ch) = chars.get(i) else { bail!("line {start_line}: unterminated string") };
+                let Some(&ch) = chars.get(i) else {
+                    bail!("line {start_line}: unterminated string")
+                };
                 i += 1;
                 col += 1;
                 if ch == quote {
@@ -99,7 +101,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>> {
                     col = 1;
                 }
                 if ch == '\\' {
-                    let Some(&e) = chars.get(i) else { bail!("line {start_line}: unterminated string") };
+                    let Some(&e) = chars.get(i) else {
+                        bail!("line {start_line}: unterminated string")
+                    };
                     i += 1;
                     col += 1;
                     match e {
@@ -116,7 +120,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>> {
                                 n += 1;
                             }
                             if v < 0x20 {
-                                bail!("line 0: parse error: Invalid UTF-8 character (value below 32) in escape sequence.");
+                                bail!(
+                                    "line 0: parse error: Invalid UTF-8 character (value below 32) in escape sequence."
+                                );
                             }
                             s.push(char::from_u32(v).unwrap_or('\u{fffd}'));
                         }
@@ -127,7 +133,13 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>> {
                 }
             }
             Tok::Str(s)
-        } else if c.is_ascii_digit() || (c == '-' && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit() || *d == '.') && number_context(&out)) {
+        } else if c.is_ascii_digit()
+            || (c == '-'
+                && chars
+                    .get(i + 1)
+                    .is_some_and(|d| d.is_ascii_digit() || *d == '.')
+                && number_context(&out))
+        {
             // C++ number token: [0-9]+ ("." [0-9]*)? ("e" "-"? [0-9]*)?, or a
             // leading "-" followed by the same with optional integer digits.
             let st = i;
@@ -184,10 +196,20 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>> {
                 }
             }
         };
-        out.push(Token { tok, line: start_line, col: start_col, space_before: space });
+        out.push(Token {
+            tok,
+            line: start_line,
+            col: start_col,
+            space_before: space,
+        });
         space = false;
     }
-    out.push(Token { tok: Tok::Eof, line, col, space_before: space });
+    out.push(Token {
+        tok: Tok::Eof,
+        line,
+        col,
+        space_before: space,
+    });
     Ok(out)
 }
 

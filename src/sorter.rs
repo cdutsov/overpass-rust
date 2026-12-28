@@ -35,11 +35,23 @@ pub struct Sorter {
 impl Sorter {
     /// `dir` holds the run files; `limit` is the memory budget in bytes.
     pub fn new(dir: &Path, name: &str, limit: usize) -> Sorter {
-        Sorter { dir: dir.to_path_buf(), name: name.to_string(), data: Vec::new(), recs: Vec::new(), limit: limit.max(1 << 20), runs: Vec::new(), next_run: 0, count: 0, rewritten: 0, max_merge: MAX_MERGE }
+        Sorter {
+            dir: dir.to_path_buf(),
+            name: name.to_string(),
+            data: Vec::new(),
+            recs: Vec::new(),
+            limit: limit.max(1 << 20),
+            runs: Vec::new(),
+            next_run: 0,
+            count: 0,
+            rewritten: 0,
+            max_merge: MAX_MERGE,
+        }
     }
 
     pub fn push(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        self.recs.push((self.data.len() as u64, key.len() as u32, value.len() as u32));
+        self.recs
+            .push((self.data.len() as u64, key.len() as u32, value.len() as u32));
         self.data.extend_from_slice(key);
         self.data.extend_from_slice(value);
         self.count += 1;
@@ -65,7 +77,8 @@ impl Sorter {
 
     fn run_path(&mut self) -> PathBuf {
         self.next_run += 1;
-        self.dir.join(format!("{}.{}.run", self.name, self.next_run))
+        self.dir
+            .join(format!("{}.{}.run", self.name, self.next_run))
     }
 
     fn spill(&mut self) -> Result<()> {
@@ -77,7 +90,10 @@ impl Sorter {
         let mut w = RunWriter::create(&path)?;
         for &(off, kl, vl) in &self.recs {
             let o = off as usize;
-            w.write(&self.data[o..o + kl as usize], &self.data[o + kl as usize..o + kl as usize + vl as usize])?;
+            w.write(
+                &self.data[o..o + kl as usize],
+                &self.data[o + kl as usize..o + kl as usize + vl as usize],
+            )?;
         }
         w.finish()?;
         self.runs.push((path, 0));
@@ -95,7 +111,9 @@ impl Sorter {
 
     /// Merges the runs `pick` selects into one run of `level`.
     fn merge_group(&mut self, pick: impl Fn(&(PathBuf, u32)) -> bool, level: u32) -> Result<()> {
-        let (group, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runs).into_iter().partition(|r| pick(r));
+        let (group, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.runs)
+            .into_iter()
+            .partition(|r| pick(r));
         self.runs = rest;
         let path = self.run_path();
         let mut m = Merged::runs(group.into_iter().map(|r| r.0).collect())?;
@@ -113,7 +131,11 @@ impl Sorter {
     pub fn finish(mut self) -> Result<Merged> {
         if self.runs.is_empty() {
             self.sort_buffer();
-            return Ok(Merged(Inner::Memory { data: std::mem::take(&mut self.data), recs: std::mem::take(&mut self.recs), pos: 0 }));
+            return Ok(Merged(Inner::Memory {
+                data: std::mem::take(&mut self.data),
+                recs: std::mem::take(&mut self.recs),
+                pos: 0,
+            }));
         }
         self.spill()?;
         // Up to MAX_MERGE - 1 runs per level are left: merge the runs of the
@@ -123,10 +145,18 @@ impl Sorter {
             let mut order: Vec<usize> = (0..self.runs.len()).collect();
             order.sort_by_key(|&i| self.runs[i].1);
             let level = self.runs[order[take - 1]].1 + 1;
-            let ids: std::collections::HashSet<PathBuf> = order[..take].iter().map(|&i| self.runs[i].0.clone()).collect();
+            let ids: std::collections::HashSet<PathBuf> = order[..take]
+                .iter()
+                .map(|&i| self.runs[i].0.clone())
+                .collect();
             self.merge_group(|r| ids.contains(&r.0), level)?;
         }
-        Merged::runs(std::mem::take(&mut self.runs).into_iter().map(|r| r.0).collect())
+        Merged::runs(
+            std::mem::take(&mut self.runs)
+                .into_iter()
+                .map(|r| r.0)
+                .collect(),
+        )
     }
 }
 
@@ -159,11 +189,20 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
 impl RunWriter {
     fn create(path: &Path) -> Result<RunWriter> {
         let f = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(RunWriter { f: BufWriter::with_capacity(1 << 20, f), seg: Vec::with_capacity(SEGMENT_BYTES + (1 << 16)), ready: Vec::new(), last: Vec::new() })
+        Ok(RunWriter {
+            f: BufWriter::with_capacity(1 << 20, f),
+            seg: Vec::with_capacity(SEGMENT_BYTES + (1 << 16)),
+            ready: Vec::new(),
+            last: Vec::new(),
+        })
     }
 
     fn write(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
-        let shared = key.iter().zip(&self.last).take_while(|(a, b)| a == b).count();
+        let shared = key
+            .iter()
+            .zip(&self.last)
+            .take_while(|(a, b)| a == b)
+            .count();
         put_varint(&mut self.seg, shared as u64);
         put_varint(&mut self.seg, (key.len() - shared) as u64);
         put_varint(&mut self.seg, value.len() as u64);
@@ -172,7 +211,8 @@ impl RunWriter {
         self.last.clear();
         self.last.extend_from_slice(key);
         if self.seg.len() >= SEGMENT_BYTES {
-            let full = std::mem::replace(&mut self.seg, Vec::with_capacity(SEGMENT_BYTES + (1 << 16)));
+            let full =
+                std::mem::replace(&mut self.seg, Vec::with_capacity(SEGMENT_BYTES + (1 << 16)));
             self.ready.push(full);
             if self.ready.len() >= SEGMENTS_AT_ONCE {
                 self.write_ready()?;
@@ -182,7 +222,11 @@ impl RunWriter {
     }
 
     fn write_ready(&mut self) -> Result<()> {
-        let packed: Vec<std::io::Result<Vec<u8>>> = self.ready.par_iter().map(|raw| zstd::bulk::compress(raw, LEVEL)).collect();
+        let packed: Vec<std::io::Result<Vec<u8>>> = self
+            .ready
+            .par_iter()
+            .map(|raw| zstd::bulk::compress(raw, LEVEL))
+            .collect();
         let mut head = Vec::with_capacity(20);
         for (raw, c) in self.ready.drain(..).zip(packed) {
             let c = c?;
@@ -290,18 +334,34 @@ struct RunReader {
 impl RunReader {
     fn open(path: PathBuf) -> Result<RunReader> {
         let f = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-        let f = Releasing { f, pos: 0, released: 0 };
-        Ok(RunReader { r: BufReader::with_capacity(1 << 16, f), path, packed: Vec::new(), seg: Vec::new(), pos: 0, last: Vec::new(), key: Vec::new(), val: Vec::new() })
+        let f = Releasing {
+            f,
+            pos: 0,
+            released: 0,
+        };
+        Ok(RunReader {
+            r: BufReader::with_capacity(1 << 16, f),
+            path,
+            packed: Vec::new(),
+            seg: Vec::new(),
+            pos: 0,
+            last: Vec::new(),
+            key: Vec::new(),
+            val: Vec::new(),
+        })
     }
 
     /// Load the next segment; false at the end of the file.
     fn load(&mut self) -> Result<bool> {
-        let Some(clen) = read_varint(&mut self.r)? else { return Ok(false) };
+        let Some(clen) = read_varint(&mut self.r)? else {
+            return Ok(false);
+        };
         let len = read_varint(&mut self.r)?.context("truncated sort run")?;
         self.packed.resize(clen as usize, 0);
         self.r.read_exact(&mut self.packed)?;
         self.seg.resize(len as usize, 0);
-        let n = zstd::bulk::decompress_to_buffer(&self.packed, &mut self.seg[..]).context("corrupt sort run")?;
+        let n = zstd::bulk::decompress_to_buffer(&self.packed, &mut self.seg[..])
+            .context("corrupt sort run")?;
         if n != self.seg.len() {
             anyhow::bail!("corrupt sort run");
         }
@@ -344,8 +404,17 @@ impl Drop for RunReader {
 pub struct Merged(Inner);
 
 enum Inner {
-    Memory { data: Vec<u8>, recs: Vec<(u64, u32, u32)>, pos: usize },
-    Runs { readers: Vec<RunReader>, heap: BinaryHeap<Reverse<(Vec<u8>, usize)>>, key: Vec<u8>, val: Vec<u8> },
+    Memory {
+        data: Vec<u8>,
+        recs: Vec<(u64, u32, u32)>,
+        pos: usize,
+    },
+    Runs {
+        readers: Vec<RunReader>,
+        heap: BinaryHeap<Reverse<(Vec<u8>, usize)>>,
+        key: Vec<u8>,
+        val: Vec<u8>,
+    },
 }
 
 impl Merged {
@@ -359,7 +428,12 @@ impl Merged {
             }
             readers.push(r);
         }
-        Ok(Merged(Inner::Runs { readers, heap, key: Vec::new(), val: Vec::new() }))
+        Ok(Merged(Inner::Runs {
+            readers,
+            heap,
+            key: Vec::new(),
+            val: Vec::new(),
+        }))
     }
 
     /// The next record; the slices stay valid until the next call.
@@ -367,13 +441,25 @@ impl Merged {
     pub fn next(&mut self) -> Result<Option<(&[u8], &[u8])>> {
         match &mut self.0 {
             Inner::Memory { data, recs, pos } => {
-                let Some(&(off, kl, vl)) = recs.get(*pos) else { return Ok(None) };
+                let Some(&(off, kl, vl)) = recs.get(*pos) else {
+                    return Ok(None);
+                };
                 *pos += 1;
                 let o = off as usize;
-                Ok(Some((&data[o..o + kl as usize], &data[o + kl as usize..o + kl as usize + vl as usize])))
+                Ok(Some((
+                    &data[o..o + kl as usize],
+                    &data[o + kl as usize..o + kl as usize + vl as usize],
+                )))
             }
-            Inner::Runs { readers, heap, key, val } => {
-                let Some(Reverse((k, i))) = heap.pop() else { return Ok(None) };
+            Inner::Runs {
+                readers,
+                heap,
+                key,
+                val,
+            } => {
+                let Some(Reverse((k, i))) = heap.pop() else {
+                    return Ok(None);
+                };
                 // Hand the previous key buffer back to the reader for reuse.
                 let old = std::mem::replace(key, k);
                 let r = &mut readers[i];
@@ -434,7 +520,11 @@ mod tests {
         let runs = s.next_run;
         // About 70 spills: three levels of merges.
         assert!(runs > 64, "{runs} runs");
-        assert!(s.rewritten <= 3 * n, "{} records rewritten of {n}", s.rewritten);
+        assert!(
+            s.rewritten <= 3 * n,
+            "{} records rewritten of {n}",
+            s.rewritten
+        );
         let mut m = s.finish().unwrap();
         let mut prev: Option<Vec<u8>> = None;
         let mut count = 0;
@@ -460,7 +550,8 @@ mod tests {
             let mut s = Sorter::new(&dir, "t", 1 << 20);
             s.max_merge = 4;
             for i in 0..spills * 5 {
-                s.push(&(i * 7919 % (spills * 5)).to_be_bytes(), &i.to_be_bytes()).unwrap();
+                s.push(&(i * 7919 % (spills * 5)).to_be_bytes(), &i.to_be_bytes())
+                    .unwrap();
                 if i % 5 == 4 {
                     s.spill().unwrap();
                 }
@@ -470,7 +561,10 @@ mod tests {
             for want in 0..spills * 5 {
                 let (k, v) = m.next().unwrap().unwrap();
                 let i = u64::from_be_bytes(v.try_into().unwrap());
-                assert_eq!((k, i * 7919 % (spills * 5)), (&want.to_be_bytes()[..], want));
+                assert_eq!(
+                    (k, i * 7919 % (spills * 5)),
+                    (&want.to_be_bytes()[..], want)
+                );
             }
             assert!(m.next().unwrap().is_none());
         }
@@ -485,7 +579,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Sorter::new(&dir, "t", 4 << 20);
         let n = 200_000u64;
-        let value = |i: u64| -> Vec<u8> { if i % 3 == 0 { Vec::new() } else { (0..(i % 50) * (1 + i % 7)).map(|j| (i + j) as u8).collect() } };
+        let value = |i: u64| -> Vec<u8> {
+            if i % 3 == 0 {
+                Vec::new()
+            } else {
+                (0..(i % 50) * (1 + i % 7)).map(|j| (i + j) as u8).collect()
+            }
+        };
         let key = |i: u64| -> Vec<u8> {
             let mut k = vec![7u8; (i % 5) as usize * 4];
             k.extend_from_slice(&(i.wrapping_mul(2_654_435_761) % n).to_be_bytes());

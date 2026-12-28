@@ -54,7 +54,12 @@ impl<'s, W: Write> Engine<'s, W> {
             if let Some(next) = metas.get(i + 1) {
                 tags.push(("expired".to_string(), format_timestamp(next.timestamp)));
             }
-            out.derived.push(Derived { tname: "timeline".into(), id: self.derived_counter, tags: tags.into(), geom: None });
+            out.derived.push(Derived {
+                tname: "timeline".into(),
+                id: self.derived_counter,
+                tags: tags.into(),
+                geom: None,
+            });
         }
         Ok(out)
     }
@@ -75,7 +80,11 @@ impl<'s, W: Write> Engine<'s, W> {
             }
         } else if since == until {
             if in_diff {
-                if since == from || since == to { (after(from), after(to)) } else { (NOW, NOW) }
+                if since == from || since == to {
+                    (after(from), after(to))
+                } else {
+                    (NOW, NOW)
+                }
             } else if at != NOW {
                 (since.min(at) + 1, since.max(at) + 1)
             } else {
@@ -88,13 +97,23 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// Keep elements with a version by one of the users of each `touched` filter.
     pub fn filter_touched<T: QElem>(&mut self, mut cands: Vec<T>, plan: &Plan) -> Result<Vec<T>> {
-        let mut uid_sets: Vec<HashSet<u32>> = plan.touched_uids.iter().map(|u| u.iter().copied().filter(|x| *x != 0).collect()).collect();
+        let mut uid_sets: Vec<HashSet<u32>> = plan
+            .touched_uids
+            .iter()
+            .map(|u| u.iter().copied().filter(|x| *x != 0).collect())
+            .collect();
         for names in &plan.touched_users {
             uid_sets.push(self.f.snap.uids_for_names(names)?.into_iter().collect());
         }
         let ids: Vec<Id> = cands.iter().map(Stored::id).collect();
         let versions = self.f.versions::<T>(&ids)?;
-        cands.retain(|e| versions.get(&e.id()).is_some_and(|v| uid_sets.iter().all(|s| v.iter().any(|m| s.contains(&m.uid)))));
+        cands.retain(|e| {
+            versions.get(&e.id()).is_some_and(|v| {
+                uid_sets
+                    .iter()
+                    .all(|s| v.iter().any(|m| s.contains(&m.uid)))
+            })
+        });
         Ok(cands)
     }
 }

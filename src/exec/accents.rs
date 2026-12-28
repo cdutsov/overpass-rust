@@ -39,22 +39,42 @@ struct Letters {
 fn letters() -> &'static Letters {
     static L: OnceLock<Letters> = OnceLock::new();
     L.get_or_init(|| {
-        let ascii: FxHashMap<char, &str> = LATIN_ASCII.split_whitespace().filter_map(|t| Some((t.chars().next()?, &t[t.chars().next()?.len_utf8()..]))).collect();
+        let ascii: FxHashMap<char, &str> = LATIN_ASCII
+            .split_whitespace()
+            .filter_map(|t| Some((t.chars().next()?, &t[t.chars().next()?.len_utf8()..])))
+            .collect();
         let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
-        let mut l = Letters { plain: FxHashMap::default(), first: FxHashMap::default(), later: FxHashMap::default() };
+        let mut l = Letters {
+            plain: FxHashMap::default(),
+            first: FxHashMap::default(),
+            later: FxHashMap::default(),
+        };
         for c in ('\u{80}'..=char::MAX).filter(|c| c.is_alphabetic() && !is_accent(*c)) {
             let mut base = String::new();
             if nfd.normalize_iter(std::iter::once(c)).any(is_accent) {
-                base.extend(nfd.normalize_iter(std::iter::once(c)).filter(|x| !is_accent(*x)));
+                base.extend(
+                    nfd.normalize_iter(std::iter::once(c))
+                        .filter(|x| !is_accent(*x)),
+                );
             } else {
                 base.push(c);
             }
-            let plain: String = base.chars().map(|b| ascii.get(&b).map_or_else(|| b.to_string(), |s| s.to_string())).collect();
+            let plain: String = base
+                .chars()
+                .map(|b| {
+                    ascii
+                        .get(&b)
+                        .map_or_else(|| b.to_string(), |s| s.to_string())
+                })
+                .collect();
             if plain.chars().eq([c]) {
                 continue;
             }
             for (i, p) in plain.chars().enumerate() {
-                (if i == 0 { &mut l.first } else { &mut l.later }).entry(p).or_default().push(c);
+                (if i == 0 { &mut l.first } else { &mut l.later })
+                    .entry(p)
+                    .or_default()
+                    .push(c);
             }
             l.plain.insert(c, plain);
         }
@@ -68,7 +88,11 @@ pub fn plain(s: &str) -> Cow<'_, str> {
         return Cow::Borrowed(s);
     }
     let l = letters();
-    let Some(from) = s.char_indices().find(|(_, c)| !c.is_ascii() && (is_accent(*c) || l.plain.contains_key(c))).map(|(i, _)| i) else {
+    let Some(from) = s
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii() && (is_accent(*c) || l.plain.contains_key(c)))
+        .map(|(i, _)| i)
+    else {
         return Cow::Borrowed(s);
     };
     let mut out = String::with_capacity(s.len());
@@ -97,7 +121,11 @@ pub fn starts(plain: &[Vec<u8>], inside: bool) -> Option<Vec<Vec<u8>>> {
     let mut heads = std::collections::BTreeSet::new();
     for p in plain {
         let whole = std::str::from_utf8(p).map_or_else(|e| e.valid_up_to(), str::len);
-        let head: String = std::str::from_utf8(&p[..whole]).ok()?.chars().take(2).collect();
+        let head: String = std::str::from_utf8(&p[..whole])
+            .ok()?
+            .chars()
+            .take(2)
+            .collect();
         if head.is_empty() {
             return None;
         }
@@ -109,9 +137,12 @@ pub fn starts(plain: &[Vec<u8>], inside: bool) -> Option<Vec<Vec<u8>>> {
 fn starts_of(head: &str, inside: bool) -> Vec<Vec<u8>> {
     let l = letters();
     let bytes = |s: &str, c: char| format!("{s}{c}").into_bytes();
-    let of = |m: &'static FxHashMap<char, Vec<char>>, c: char| m.get(&c).into_iter().flatten().copied();
+    let of =
+        |m: &'static FxHashMap<char, Vec<char>>, c: char| m.get(&c).into_iter().flatten().copied();
     let mut it = head.chars();
-    let Some(a) = it.next() else { return Vec::new() };
+    let Some(a) = it.next() else {
+        return Vec::new();
+    };
     let marks = |s: &str| [0xCC, 0xCD].map(|m| [s.as_bytes(), &[m]].concat());
     let mut out: Vec<Vec<u8>> = of(&l.first, a).map(|c| bytes("", c)).collect();
     if inside {
@@ -138,9 +169,24 @@ mod tests {
     #[test]
     fn plain_letters() {
         for (s, want) in [
-            ("Zürich", "Zurich"), ("Zu\u{308}rich", "Zurich"), ("Łódź", "Lodz"), ("Tromsø", "Tromso"), ("Diyarbakır", "Diyarbakir"),
-            ("İstanbul", "Istanbul"), ("Straße", "Strasse"), ("Ærø", "AEro"), ("Þingvellir", "THingvellir"), ("Hồ Chí Minh", "Ho Chi Minh"),
-            ("Αθήνα", "Αθηνα"), ("Орёл", "Орел"), ("Zurich", "Zurich"), ("日本", "日本"), ("ガ", "ガ"), ("हिन्दी", "हिन्दी"), ("ไทย", "ไทย"), ("서울", "서울"),
+            ("Zürich", "Zurich"),
+            ("Zu\u{308}rich", "Zurich"),
+            ("Łódź", "Lodz"),
+            ("Tromsø", "Tromso"),
+            ("Diyarbakır", "Diyarbakir"),
+            ("İstanbul", "Istanbul"),
+            ("Straße", "Strasse"),
+            ("Ærø", "AEro"),
+            ("Þingvellir", "THingvellir"),
+            ("Hồ Chí Minh", "Ho Chi Minh"),
+            ("Αθήνα", "Αθηνα"),
+            ("Орёл", "Орел"),
+            ("Zurich", "Zurich"),
+            ("日本", "日本"),
+            ("ガ", "ガ"),
+            ("हिन्दी", "हिन्दी"),
+            ("ไทย", "ไทย"),
+            ("서울", "서울"),
         ] {
             assert_eq!(plain(s), want);
         }

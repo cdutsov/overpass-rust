@@ -24,7 +24,15 @@ pub fn parse(src: &str) -> Result<Script> {
 
 fn parse_ql(src: &str) -> Result<Script> {
     let toks = tokenize(src)?;
-    let mut p = Parser { toks, pos: 0, global_bbox: false, expr_depth: 0, depth: 0, ectx: ECtx::Set, regex_time: std::time::Duration::ZERO };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        global_bbox: false,
+        expr_depth: 0,
+        depth: 0,
+        ectx: ECtx::Set,
+        regex_time: std::time::Duration::ZERO,
+    };
     p.script()
 }
 
@@ -74,7 +82,6 @@ enum Ty {
     Container,
 }
 
-
 /// The date settings of a script, checked after all settings.
 #[derive(Default)]
 struct Dates {
@@ -96,8 +103,28 @@ impl Ty {
 
 /// Functions that need an element to evaluate (`t` stands for `t[...]`).
 const ELEM_FUNCS: &[&str] = &[
-    "t", "id", "type", "keys", "version", "timestamp", "changeset", "uid", "user", "is_closed", "geom", "length", "lat", "lon", "is_tag", "count_tags",
-    "count_members", "count_distinct_members", "count_by_role", "count_distinct_by_role", "per_member", "per_vertex",
+    "t",
+    "id",
+    "type",
+    "keys",
+    "version",
+    "timestamp",
+    "changeset",
+    "uid",
+    "user",
+    "is_closed",
+    "geom",
+    "length",
+    "lat",
+    "lon",
+    "is_tag",
+    "count_tags",
+    "count_members",
+    "count_distinct_members",
+    "count_by_role",
+    "count_distinct_by_role",
+    "per_member",
+    "per_vertex",
 ];
 
 /// Functions that need a member of an element.
@@ -105,7 +132,14 @@ const MEMBER_FUNCS: &[&str] = &["pos", "mtype", "ref", "role", "angle"];
 
 fn ty_of(e: &Expr) -> Ty {
     match e {
-        Expr::Call(n, _) if matches!(n.as_str(), "geom" | "center" | "trace" | "hull" | "pt" | "lstr" | "poly") => Ty::Geom,
+        Expr::Call(n, _)
+            if matches!(
+                n.as_str(),
+                "geom" | "center" | "trace" | "hull" | "pt" | "lstr" | "poly"
+            ) =>
+        {
+            Ty::Geom
+        }
         Expr::Agg { name, .. } if name == "gcat" => Ty::Geom,
         Expr::Call(n, _) if n == "keys" => Ty::Container,
         Expr::Ternary(_, a, _) => ty_of(a),
@@ -124,7 +158,11 @@ fn eval_name(e: &Expr) -> String {
             "t" => "eval-value",
             "keys" => "eval-all-keys",
             "is_tag" => "eval-is-tag",
-            "count_tags" | "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => "eval-prop-count",
+            "count_tags"
+            | "count_members"
+            | "count_distinct_members"
+            | "count_by_role"
+            | "count_distinct_by_role" => "eval-prop-count",
             "is_closed" => "eval-is-closed",
             "geom" => "eval-geometry",
             "mtype" => "eval-membertype",
@@ -179,7 +217,9 @@ fn parse_number(s: &str) -> Option<f64> {
 /// Unlike in C++, a leading zero does not mean octal.
 fn parse_size(s: &str) -> Option<u64> {
     let s = s.trim();
-    let digits_end = s.find(|c: char| !(c.is_ascii_alphanumeric())).unwrap_or(s.len());
+    let digits_end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric()))
+        .unwrap_or(s.len());
     let (num, rest) = s.split_at(digits_end);
     let (num, suffix) = match num.find(|c: char| !c.is_ascii_hexdigit() && c != 'x' && c != 'X') {
         Some(p) => (&num[..p], &num[p..]),
@@ -234,12 +274,19 @@ impl Parser {
     }
     fn err<T>(&self, msg: impl std::fmt::Display) -> Result<T> {
         if matches!(self.peek(), Tok::Eof) {
-            bail!("line {}: parse error: {} Unexpected end of input.", self.line(), msg)
+            bail!(
+                "line {}: parse error: {} Unexpected end of input.",
+                self.line(),
+                msg
+            )
         }
         bail!("line {}: parse error: {}", self.line(), msg)
     }
     fn expected_either<T>(&self, a: &str, b: &str) -> Result<T> {
-        self.err(format!("'{a}' or '{b}' expected - '{}' found.", self.quoted_found()))
+        self.err(format!(
+            "'{a}' or '{b}' expected - '{}' found.",
+            self.quoted_found()
+        ))
     }
     /// The next token as C++ shows it: strings with their quotes.
     fn quoted_found(&self) -> String {
@@ -275,7 +322,11 @@ impl Parser {
         }
     }
     fn expect_p(&mut self, p: &str) -> Result<()> {
-        if self.eat_p(p) { Ok(()) } else { self.expected(p) }
+        if self.eat_p(p) {
+            Ok(())
+        } else {
+            self.expected(p)
+        }
     }
     fn ident(&mut self, what: &str) -> Result<String> {
         match self.peek().clone() {
@@ -309,7 +360,8 @@ impl Parser {
         let line = self.line();
         let neg = self.eat_p("-");
         let t = self.text(what)?;
-        let v = parse_number(&t).ok_or_else(|| anyhow!("line {line}: parse error: {what} expected - '{t}' found."))?;
+        let v = parse_number(&t)
+            .ok_or_else(|| anyhow!("line {line}: parse error: {what} expected - '{t}' found."))?;
         Ok(if neg { -v } else { v })
     }
     /// `.name` set reference
@@ -318,7 +370,11 @@ impl Parser {
         self.ident("Variable")
     }
     fn opt_into(&mut self) -> Result<String> {
-        if self.eat_p("->") { self.set_name() } else { Ok("_".into()) }
+        if self.eat_p("->") {
+            self.set_name()
+        } else {
+            Ok("_".into())
+        }
     }
 
     fn script(&mut self) -> Result<Script> {
@@ -347,7 +403,8 @@ impl Parser {
 
     /// The checks of the C++ `osm-script` statement on its date attributes.
     fn apply_dates(&self, s: &mut Settings, d: Dates) -> Result<()> {
-        let form = "must be empty or contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".";
+        let form =
+            "must be empty or contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".";
         if let Some(v) = d.date.as_deref().filter(|v| !v.is_empty()) {
             s.date = parse_stamp(v);
             if s.date == 0 {
@@ -360,12 +417,18 @@ impl Parser {
                 return self.static_err(d.line, format!("The attribute \"from\" {form}"));
             }
             if !matches!(s.out, OutFormat::Xml) {
-                return self.static_err(d.line, "The selected output format does not support the diff or adiff mode.");
+                return self.static_err(
+                    d.line,
+                    "The selected output format does not support the diff or adiff mode.",
+                );
             }
             s.diff_from = Some(from);
             s.augmented = d.augmented;
         } else if d.augmented {
-            return self.static_err(d.line, "The attribute \"augmented\" can only be set if the attribute \"from\" is set.");
+            return self.static_err(
+                d.line,
+                "The attribute \"augmented\" can only be set if the attribute \"from\" is set.",
+            );
         }
         Ok(())
     }
@@ -400,7 +463,11 @@ impl Parser {
                     v.push_str(&self.found());
                     self.next();
                 }
-                let attr = if key == "timeout" { "timeout" } else { "element-limit" };
+                let attr = if key == "timeout" {
+                    "timeout"
+                } else {
+                    "element-limit"
+                };
                 let Some(n) = parse_size(&v) else {
                     return self.static_err(
                         line,
@@ -419,14 +486,26 @@ impl Parser {
                     nums.push(self.number("Number")?);
                 }
                 if nums.len() != 4 {
-                    return self.static_err(line, "A bounding box needs four comma-separated values.");
+                    return self
+                        .static_err(line, "A bounding box needs four comma-separated values.");
                 }
-                let b = BBox { south: nums[0], west: nums[1], north: nums[2], east: nums[3] };
+                let b = BBox {
+                    south: nums[0],
+                    west: nums[1],
+                    north: nums[2],
+                    east: nums[3],
+                };
                 if !(-90.0..=90.0).contains(&b.south) || !(-90.0..=90.0).contains(&b.north) {
-                    return self.static_err(line, "Latitudes in bounding boxes must be between -90.0 and 90.0.");
+                    return self.static_err(
+                        line,
+                        "Latitudes in bounding boxes must be between -90.0 and 90.0.",
+                    );
                 }
                 if !(-180.0..=180.0).contains(&b.west) || !(-180.0..=180.0).contains(&b.east) {
-                    return self.static_err(line, "Longitudes in bounding boxes must be between -180.0 and 180.0.");
+                    return self.static_err(
+                        line,
+                        "Longitudes in bounding boxes must be between -180.0 and 180.0.",
+                    );
                 }
                 s.bbox = Some(b);
             }
@@ -445,7 +524,10 @@ impl Parser {
             _ => {
                 self.text("Value")?;
                 self.expect_p("]")?;
-                return self.static_err(line, format!("Unknown attribute \"{key}\" in element \"osm-script\"."));
+                return self.static_err(
+                    line,
+                    format!("Unknown attribute \"{key}\" in element \"osm-script\"."),
+                );
             }
         }
         self.expect_p("]")
@@ -460,19 +542,30 @@ impl Parser {
     }
 
     fn csv_spec(&mut self) -> Result<CsvSpec> {
-        let mut spec = CsvSpec { fields: Vec::new(), header: true, separator: "\t".into() };
+        let mut spec = CsvSpec {
+            fields: Vec::new(),
+            header: true,
+            separator: "\t".into(),
+        };
         self.expect_p("(")?;
         loop {
             let special = self.eat_p("::");
             let name = self.text("CSV format specification")?;
-            spec.fields.push(if special { CsvField::Special(name) } else { CsvField::Tag(name) });
+            spec.fields.push(if special {
+                CsvField::Special(name)
+            } else {
+                CsvField::Tag(name)
+            });
             if !self.eat_p(",") {
                 break;
             }
             // Every element is a line with all fields: with 400,000 of them,
             // the lines that are formatted at a time (8192) took 3 GB.
             if spec.fields.len() >= MAX_CSV_FIELDS {
-                return self.static_err(self.line(), format!("The CSV format takes at most {MAX_CSV_FIELDS} fields."));
+                return self.static_err(
+                    self.line(),
+                    format!("The CSV format takes at most {MAX_CSV_FIELDS} fields."),
+                );
             }
         }
         if self.eat_p(";") {
@@ -545,22 +638,39 @@ impl Parser {
     }
 
     fn opt_input(&mut self) -> Result<Option<String>> {
-        if self.is_p(".") { Ok(Some(self.set_name()?)) } else { Ok(None) }
+        if self.is_p(".") {
+            Ok(Some(self.set_name()?))
+        } else {
+            Ok(None)
+        }
     }
 
     fn loop_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
         let keyed = self.is_word("for");
         self.next();
         let input = self.opt_input()?.unwrap_or_else(|| "_".into());
-        let var = if self.eat_p("->") { Some(self.set_name()?) } else { None };
+        let var = if self.eat_p("->") {
+            Some(self.set_name()?)
+        } else {
+            None
+        };
         let key = if keyed { Some(self.for_key()?) } else { None };
         let body = self.block(depth + 1)?;
         self.eat_p(";");
         let kind = match key {
-            Some(key) => StmtKind::For { input, var, key, body },
+            Some(key) => StmtKind::For {
+                input,
+                var,
+                key,
+                body,
+            },
             None => StmtKind::Foreach { input, var, body },
         };
-        Ok(Stmt { kind, into: "_".into(), line })
+        Ok(Stmt {
+            kind,
+            into: "_".into(),
+            line,
+        })
     }
 
     fn for_key(&mut self) -> Result<Expr> {
@@ -593,7 +703,16 @@ impl Parser {
         let into = self.opt_into()?;
         let body = self.block(depth)?;
         self.eat_p(";");
-        Ok(Stmt { kind: StmtKind::Complete { input, var: Some(into.clone()), limit, body }, into, line })
+        Ok(Stmt {
+            kind: StmtKind::Complete {
+                input,
+                var: Some(into.clone()),
+                limit,
+                body,
+            },
+            into,
+            line,
+        })
     }
 
     fn if_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
@@ -609,7 +728,11 @@ impl Parser {
             Vec::new()
         };
         self.eat_p(";");
-        Ok(Stmt { kind: StmtKind::If { cond, then, els }, into: "_".into(), line })
+        Ok(Stmt {
+            kind: StmtKind::If { cond, then, els },
+            into: "_".into(),
+            line,
+        })
     }
 
     fn retro_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
@@ -622,7 +745,11 @@ impl Parser {
         self.expect_p(")")?;
         let body = self.block(depth)?;
         self.eat_p(";");
-        Ok(Stmt { kind: StmtKind::Retro { date, body }, into: "_".into(), line })
+        Ok(Stmt {
+            kind: StmtKind::Retro { date, body },
+            into: "_".into(),
+            line,
+        })
     }
 
     fn stmt_end(&mut self) -> Result<String> {
@@ -637,7 +764,11 @@ impl Parser {
         let etype = self.text("OSM base type")?;
         self.expect_p(",")?;
         let id = self.text("OSM element id")?;
-        let version = if self.eat_p(",") { Some(self.text("Number")?) } else { None };
+        let version = if self.eat_p(",") {
+            Some(self.text("Number")?)
+        } else {
+            None
+        };
         self.expect_p(")")?;
         let into = self.stmt_end()?;
         // Syntax errors take precedence over invalid attribute values.
@@ -645,7 +776,13 @@ impl Parser {
         Ok(Stmt { kind, into, line })
     }
 
-    fn timeline_kind(&self, line: usize, etype: &str, id: &str, version: Option<String>) -> Result<StmtKind> {
+    fn timeline_kind(
+        &self,
+        line: usize,
+        etype: &str,
+        id: &str,
+        version: Option<String>,
+    ) -> Result<StmtKind> {
         let etype = match etype {
             "node" => ElemType::Node,
             "way" => ElemType::Way,
@@ -664,7 +801,11 @@ impl Parser {
                 n => n as u32,
             },
         };
-        Ok(StmtKind::Timeline { etype, id: id as u64, version })
+        Ok(StmtKind::Timeline {
+            etype,
+            id: id as u64,
+            version,
+        })
     }
 
     fn prefixed_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
@@ -677,7 +818,11 @@ impl Parser {
                 let opts = self.out_opts()?;
                 let line = self.line();
                 self.end()?;
-                Ok(Stmt { kind: StmtKind::Out { input, opts }, into: "_".into(), line })
+                Ok(Stmt {
+                    kind: StmtKind::Out { input, opts },
+                    into: "_".into(),
+                    line,
+                })
             }
             Some("compare") => self.compare_stmt(depth, line, input),
             _ => {
@@ -695,7 +840,11 @@ impl Parser {
         match self.peek_word() {
             Some("is_in") => {
                 self.next();
-                let coord = if self.eat_p("(") { Some(self.is_in_coord(line)?) } else { None };
+                let coord = if self.eat_p("(") {
+                    Some(self.is_in_coord(line)?)
+                } else {
+                    None
+                };
                 Ok(StmtKind::IsIn { input, coord })
             }
             Some("map_to_area") => {
@@ -703,7 +852,10 @@ impl Parser {
                 Ok(StmtKind::MapToArea { input })
             }
             Some("make" | "convert") => self.make_stmt(line, input, explicit),
-            Some("local") => self.static_err(line, "The statement \"local\" is not supported by this server yet."),
+            Some("local") => self.static_err(
+                line,
+                "The statement \"local\" is not supported by this server yet.",
+            ),
             _ if explicit => Ok(StmtKind::Item { set: input }),
             _ => self.query_stmt(),
         }
@@ -745,11 +897,18 @@ impl Parser {
         }
         let name = match self.peek() {
             Tok::Word(_) => self.ident("Element class name")?,
-            _ => return self.static_err(line, "The attribute type must be set to a nonempty string."),
+            _ => {
+                return self
+                    .static_err(line, "The attribute type must be set to a nonempty string.");
+            }
         };
         let entries = self.make_entries(convert)?;
         if convert {
-            Ok(StmtKind::Convert { input, name, entries })
+            Ok(StmtKind::Convert {
+                input,
+                name,
+                entries,
+            })
         } else {
             Ok(StmtKind::Make { name, entries })
         }
@@ -766,7 +925,11 @@ impl Parser {
         } else {
             self.end()?;
         }
-        Ok(Stmt { kind: StmtKind::Compare { input, delta, body }, into, line })
+        Ok(Stmt {
+            kind: StmtKind::Compare { input, delta, body },
+            into,
+            line,
+        })
     }
 
     fn compare_delta(&mut self) -> Result<Option<Expr>> {
@@ -817,10 +980,16 @@ impl Parser {
                 self.next();
                 let m = self.stmt(depth + 2)?;
                 if matches!(m.kind, StmtKind::Out { .. }) {
-                    return self.static_err(m.line, "Element \"print\" cannot be subelement of element \"difference\".");
+                    return self.static_err(
+                        m.line,
+                        "Element \"print\" cannot be subelement of element \"difference\".",
+                    );
                 }
                 if matches!(m.kind, StmtKind::Retro { .. }) {
-                    return self.static_err(m.line, "Element \"retro\" cannot be subelement of element \"difference\".");
+                    return self.static_err(
+                        m.line,
+                        "Element \"retro\" cannot be subelement of element \"difference\".",
+                    );
                 }
                 minus = Some(m);
                 if !self.is_p(")") {
@@ -830,13 +999,26 @@ impl Parser {
             }
             let s = self.stmt(depth + 2)?;
             if matches!(s.kind, StmtKind::Out { .. }) {
-                return self.static_err(s.line, "Element \"print\" cannot be subelement of element \"union\".");
+                return self.static_err(
+                    s.line,
+                    "Element \"print\" cannot be subelement of element \"union\".",
+                );
             }
             items.push(s);
         }
-        if let Some(s) = items.iter().find(|s| matches!(s.kind, StmtKind::Retro { .. })) {
-            let parent = if minus.is_some() { "difference" } else { "union" };
-            return self.static_err(s.line, format!("Element \"retro\" cannot be subelement of element \"{parent}\"."));
+        if let Some(s) = items
+            .iter()
+            .find(|s| matches!(s.kind, StmtKind::Retro { .. }))
+        {
+            let parent = if minus.is_some() {
+                "difference"
+            } else {
+                "union"
+            };
+            return self.static_err(
+                s.line,
+                format!("Element \"retro\" cannot be subelement of element \"{parent}\"."),
+            );
         }
         self.expect_p(")")?;
         let into = self.opt_into()?;
@@ -874,7 +1056,9 @@ impl Parser {
                         }
                         _ => return self.err(format!("Invalid parameter for print: \"{w}\"")),
                     }
-                    if w != "count" && matches!(w.as_str(), "ids" | "skel" | "body" | "tags" | "meta") {
+                    if w != "count"
+                        && matches!(w.as_str(), "ids" | "skel" | "body" | "tags" | "meta")
+                    {
                         o.count = false;
                     }
                     self.next();
@@ -882,7 +1066,12 @@ impl Parser {
                 Tok::Num(n) => {
                     self.next();
                     let digits: String = n.chars().take_while(|c| c.is_ascii_digit()).collect();
-                    o.limit = Some(digits.parse::<u64>().unwrap_or(u64::MAX).min(u32::MAX as u64));
+                    o.limit = Some(
+                        digits
+                            .parse::<u64>()
+                            .unwrap_or(u64::MAX)
+                            .min(u32::MAX as u64),
+                    );
                 }
                 Tok::P("(") => {
                     let line = self.line();
@@ -895,7 +1084,16 @@ impl Parser {
                     self.expect_p(",")?;
                     let east = self.number("Number")?;
                     self.expect_p(")")?;
-                    o.geom_bbox = Some(self.bbox_static(line, "print", BBox { south, west, north, east })?);
+                    o.geom_bbox = Some(self.bbox_static(
+                        line,
+                        "print",
+                        BBox {
+                            south,
+                            west,
+                            north,
+                            east,
+                        },
+                    )?);
                 }
                 Tok::P(";") | Tok::Eof => break,
                 _ => return self.err(format!("Invalid parameter for print: \"{}\"", self.found())),
@@ -976,9 +1174,18 @@ impl Parser {
             let mut flags = Flags::default();
             if self.eat_p(",") {
                 flags = match self.peek() {
-                    Tok::Word(w) if w == "i" => Flags { ci: true, accents: false },
-                    Tok::Word(w) if w == "a" => Flags { ci: false, accents: true },
-                    Tok::Word(w) if w == "ia" || w == "ai" => Flags { ci: true, accents: true },
+                    Tok::Word(w) if w == "i" => Flags {
+                        ci: true,
+                        accents: false,
+                    },
+                    Tok::Word(w) if w == "a" => Flags {
+                        ci: false,
+                        accents: true,
+                    },
+                    Tok::Word(w) if w == "ia" || w == "ai" => Flags {
+                        ci: true,
+                        accents: true,
+                    },
                     _ => return self.expected_either("i", "a"),
                 };
                 self.next();
@@ -993,17 +1200,33 @@ impl Parser {
                 }
                 self.check_regex(line, &key, flags)?;
                 self.check_regex(line, &re, flags)?;
-                Filter::KeyRegex { key, value: re, flags }
+                Filter::KeyRegex {
+                    key,
+                    value: re,
+                    flags,
+                }
             } else if re.is_empty() {
                 Filter::HasKey(key)
             } else {
                 self.check_regex(line, &re, flags)?;
-                Filter::Regex { key, re, flags, neg }
+                Filter::Regex {
+                    key,
+                    re,
+                    flags,
+                    neg,
+                }
             }
         } else {
-            return self.err(format!("'!', '~', '=', '!=', or ']'  expected - '{}' found.", self.found()));
+            return self.err(format!(
+                "'!', '~', '=', '!=', or ']'  expected - '{}' found.",
+                self.found()
+            ));
         };
-        if let Filter::HasKey(k) | Filter::Eq(k, _) | Filter::Ne(k, _) | Filter::Regex { key: k, .. } = &f {
+        if let Filter::HasKey(k)
+        | Filter::Eq(k, _)
+        | Filter::Ne(k, _)
+        | Filter::Regex { key: k, .. } = &f
+        {
             if k.is_empty() {
                 return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
             }
@@ -1017,7 +1240,11 @@ impl Parser {
     /// to the clause. (Arithmetic inside the clause is not evaluated here.)
     fn after_clause_number(&self) -> Result<()> {
         match self.peek() {
-            Tok::Word(_) | Tok::Num(_) | Tok::Str(_) | Tok::P("|" | "&" | "\\" | "~") | Tok::Other(_) => {
+            Tok::Word(_)
+            | Tok::Num(_)
+            | Tok::Str(_)
+            | Tok::P("|" | "&" | "\\" | "~")
+            | Tok::Other(_) => {
                 self.err(format!("Operator expected, but \"{}\"found.", self.found()))
             }
             _ => Ok(()),
@@ -1052,7 +1279,9 @@ impl Parser {
                 self.expect_p(":")?;
                 self.typed(ECtx::Elem, Ty::Str, "string").map(Filter::If)
             }
-            "newer" | "changed" | "user" | "uid" | "user_touched" | "uid_touched" => self.meta_filter(name, line),
+            "newer" | "changed" | "user" | "uid" | "user_touched" | "uid_touched" => {
+                self.meta_filter(name, line)
+            }
             // Left over when the request omitted the bbox parameter.
             "bbox" => self.err("bbox requires four arguments"),
             _ => self.recurse_filter(name, types, line),
@@ -1060,7 +1289,11 @@ impl Parser {
     }
 
     fn input_set(&mut self) -> Result<String> {
-        if self.is_p(".") { self.set_name() } else { Ok("_".into()) }
+        if self.is_p(".") {
+            self.set_name()
+        } else {
+            Ok("_".into())
+        }
     }
 
     fn comma_list<T>(&mut self, item: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
@@ -1082,9 +1315,18 @@ impl Parser {
         }
         match vals.as_slice() {
             [_] => self.checked_ids(line, vals),
-            &[south, west, north, east] => {
-                self.bbox_static(line, "bbox-query", BBox { south, west, north, east }).map(Filter::BBox)
-            }
+            &[south, west, north, east] => self
+                .bbox_static(
+                    line,
+                    "bbox-query",
+                    BBox {
+                        south,
+                        west,
+                        north,
+                        east,
+                    },
+                )
+                .map(Filter::BBox),
             _ => self.err("bbox requires four arguments"),
         }
     }
@@ -1106,7 +1348,11 @@ impl Parser {
     }
 
     fn around_filter(&mut self, line: usize) -> Result<Filter> {
-        let input = if self.is_p(".") { Some(self.set_name()?) } else { None };
+        let input = if self.is_p(".") {
+            Some(self.set_name()?)
+        } else {
+            None
+        };
         if !self.eat_p(":") {
             return self.err("around requires the radius as first argument");
         }
@@ -1123,7 +1369,11 @@ impl Parser {
         }
         let points: Vec<(f64, f64)> = coords.chunks(2).map(|c| (c[0], c[1])).collect();
         self.check_around_points(line, &points)?;
-        Ok(Filter::Around { input, radius, points })
+        Ok(Filter::Around {
+            input,
+            radius,
+            points,
+        })
     }
 
     fn check_around_points(&self, line: usize, points: &[(f64, f64)]) -> Result<()> {
@@ -1146,7 +1396,10 @@ impl Parser {
             return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are an even number of float values.");
         };
         let pts: Vec<(f64, f64)> = nums.chunks(2).map(|c| (c[0], c[1])).collect();
-        if pts.iter().any(|(lat, lon)| !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon)) {
+        if pts
+            .iter()
+            .any(|(lat, lon)| !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon))
+        {
             return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are pairs of latitudes and longitudes.");
         }
         Ok(Filter::Poly(pts))
@@ -1177,7 +1430,8 @@ impl Parser {
             }
             "uid" => {
                 self.expect_p(":")?;
-                self.comma_list(|p| p.number("Value").map(|v| v as u32)).map(Filter::Uid)
+                self.comma_list(|p| p.number("Value").map(|v| v as u32))
+                    .map(Filter::Uid)
             }
             _ => self.touched_filter(name, line),
         }
@@ -1211,14 +1465,23 @@ impl Parser {
         // C++ reads everything up to the parenthesis, and
         // an empty name or an id of 0 is no user.
         let none = "Exactly one of the two attributes \"name\" and \"uid\" must be set.";
-        let values = if self.eat_p(":") { self.comma_list(Self::touched_value)? } else { Vec::new() };
+        let values = if self.eat_p(":") {
+            self.comma_list(Self::touched_value)?
+        } else {
+            Vec::new()
+        };
         if name == "user_touched" {
             if values.is_empty() || values.iter().any(|v| v.0.is_empty()) {
                 return self.static_err(line, none);
             }
-            Ok(Filter::UserTouched(values.into_iter().map(|v| v.0).collect()))
+            Ok(Filter::UserTouched(
+                values.into_iter().map(|v| v.0).collect(),
+            ))
         } else {
-            let ids: Vec<u32> = values.iter().map(|(v, quoted)| if *quoted { 0 } else { atoll(v) as u32 }).collect();
+            let ids: Vec<u32> = values
+                .iter()
+                .map(|(v, quoted)| if *quoted { 0 } else { atoll(v) as u32 })
+                .collect();
             if ids.is_empty() || ids.contains(&0) {
                 return self.static_err(line, none);
             }
@@ -1258,7 +1521,10 @@ impl Parser {
         let (since, until) = self.changed_dates()?;
         // A date of 19 characters or more, else `NOW`: the
         // error below then names it.
-        let stamp = |v: &Option<String>| v.as_deref().map_or(NOW, |d| if d.len() >= 19 { parse_stamp(d) } else { NOW });
+        let stamp = |v: &Option<String>| {
+            v.as_deref()
+                .map_or(NOW, |d| if d.len() >= 19 { parse_stamp(d) } else { NOW })
+        };
         let (s, u) = (stamp(&since), stamp(&until));
         if since.is_some() && (s == 0 || s == NOW) {
             return self.static_err(line, "The attribute \"since\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
@@ -1296,10 +1562,20 @@ impl Parser {
         // Result types each recursion accepts, as the C++ factory checks them.
         let selected = (types.node, types.way, types.relation);
         let (ok, result) = match kind {
-            RecurseFilter::R => (selected != (false, false, false), "nodes, ways, or relations"),
-            RecurseFilter::W | RecurseFilter::WayCnt | RecurseFilter::WayLink => (selected == (true, false, false), "nodes"),
-            RecurseFilter::Br | RecurseFilter::Bw => (selected == (false, false, true), "relations"),
-            RecurseFilter::Bn => (!types.node && (types.way || types.relation), "ways or relations"),
+            RecurseFilter::R => (
+                selected != (false, false, false),
+                "nodes, ways, or relations",
+            ),
+            RecurseFilter::W | RecurseFilter::WayCnt | RecurseFilter::WayLink => {
+                (selected == (true, false, false), "nodes")
+            }
+            RecurseFilter::Br | RecurseFilter::Bw => {
+                (selected == (false, false, true), "relations")
+            }
+            RecurseFilter::Bn => (
+                !types.node && (types.way || types.relation),
+                "ways or relations",
+            ),
         };
         if types.area || types.derived || !ok {
             return self.err(format!("A recursion of type '{name}' produces {result}."));
@@ -1307,7 +1583,12 @@ impl Parser {
         Ok(())
     }
 
-    fn recurse_arguments(&mut self, kind: RecurseFilter, types: &Types, line: usize) -> Result<Filter> {
+    fn recurse_arguments(
+        &mut self,
+        kind: RecurseFilter,
+        types: &Types,
+        line: usize,
+    ) -> Result<Filter> {
         let input = self.input_set()?;
         let (mut role, mut positions, mut count) = (None, None, None);
         if matches!(kind, RecurseFilter::WayCnt | RecurseFilter::WayLink) {
@@ -1321,7 +1602,13 @@ impl Parser {
                 positions = Some(self.positions(line, &vals)?);
             }
         }
-        Ok(Filter::Recurse { kind, input, role, positions, count })
+        Ok(Filter::Recurse {
+            kind,
+            input,
+            role,
+            positions,
+            count,
+        })
     }
 
     fn recurse_uses_role(&self, kind: RecurseFilter, types: &Types) -> Result<bool> {
@@ -1350,7 +1637,10 @@ impl Parser {
         if upper < lower {
             return self.static_err(line, "upper must be an integer greater or equal lower");
         }
-        Ok((lower.min(u32::MAX as i64) as u32, upper.min(u32::MAX as i64) as u32))
+        Ok((
+            lower.min(u32::MAX as i64) as u32,
+            upper.min(u32::MAX as i64) as u32,
+        ))
     }
 
     fn positions(&self, line: usize, vals: &[String]) -> Result<Vec<i64>> {
@@ -1374,44 +1664,74 @@ impl Parser {
         loop {
             let line = self.line();
             let entry = if self.eat_p("!") {
-                MakeEntry { key: MakeKey::Remove(self.text("Key")?), value: None }
+                MakeEntry {
+                    key: MakeKey::Remove(self.text("Key")?),
+                    value: None,
+                }
             } else if self.eat_p("::") {
-                let key = if self.is_p("=") {
-                    if !convert {
-                        return self.static_err(line, "The generic tag set property can only be called from convert");
-                    }
-                    MakeKey::Generic { from: None }
-                } else {
-                    match self.ident("Key")?.as_str() {
-                        "id" => MakeKey::Id,
-                        "geom" => MakeKey::Geom,
-                        _ => return self.static_err(line, "The only allowed special properties are \"id\" and \"geometry\""),
-                    }
-                };
+                let key =
+                    if self.is_p("=") {
+                        if !convert {
+                            return self.static_err(
+                                line,
+                                "The generic tag set property can only be called from convert",
+                            );
+                        }
+                        MakeKey::Generic { from: None }
+                    } else {
+                        match self.ident("Key")?.as_str() {
+                            "id" => MakeKey::Id,
+                            "geom" => MakeKey::Geom,
+                            _ => return self.static_err(
+                                line,
+                                "The only allowed special properties are \"id\" and \"geometry\"",
+                            ),
+                        }
+                    };
                 self.expect_p("=")?;
-                let t = if key == MakeKey::Geom { Ty::Geom } else { Ty::Str };
-                MakeEntry { key, value: Some(self.rhs(ctx, t, t.name())?) }
-            } else if matches!(self.peek(), Tok::Word(_)) && matches!(self.peek_at(1), Tok::P("::")) {
+                let t = if key == MakeKey::Geom {
+                    Ty::Geom
+                } else {
+                    Ty::Str
+                };
+                MakeEntry {
+                    key,
+                    value: Some(self.rhs(ctx, t, t.name())?),
+                }
+            } else if matches!(self.peek(), Tok::Word(_)) && matches!(self.peek_at(1), Tok::P("::"))
+            {
                 let from = self.ident("Variable")?;
                 self.expect_p("::")?;
                 self.expect_p("=")?;
-                MakeEntry { key: MakeKey::Generic { from: Some(from) }, value: Some(self.rhs(ctx, Ty::Str, "string")?) }
+                MakeEntry {
+                    key: MakeKey::Generic { from: Some(from) },
+                    value: Some(self.rhs(ctx, Ty::Str, "string")?),
+                }
             } else {
                 let k = self.text("Key")?;
                 if !self.eat_p("=") {
                     if self.is_p(":") || self.is_p("-") || self.is_p(".") {
                         return self.static_err(line, format!("if special character \"{}\" is present in property name then the property name must be in quotes", self.found()));
                     }
-                    return self.static_err(line, "To set a property it must have a value to the right of the equal sign");
+                    return self.static_err(
+                        line,
+                        "To set a property it must have a value to the right of the equal sign",
+                    );
                 }
-                MakeEntry { key: MakeKey::Tag(k), value: Some(self.rhs(ctx, Ty::Str, "string")?) }
+                MakeEntry {
+                    key: MakeKey::Tag(k),
+                    value: Some(self.rhs(ctx, Ty::Str, "string")?),
+                }
             };
             if let MakeKey::Tag(k) | MakeKey::Remove(k) = &entry.key {
                 if k.is_empty() {
                     return self.static_err(line, "For the statement \"set-prop\" in mode \"keytype\"=\"tag\", the attribute \"k\" must be nonempty.");
                 }
                 if !seen.insert(k.clone()) {
-                    return self.static_err(line, format!("A key cannot be added twice to an element: \"{k}\""));
+                    return self.static_err(
+                        line,
+                        format!("A key cannot be added twice to an element: \"{k}\""),
+                    );
                 }
             }
             out.push(entry);
@@ -1428,7 +1748,9 @@ impl Parser {
     pub fn expr(&mut self) -> Result<Expr> {
         self.expr_depth += 1;
         if self.expr_depth > MAX_EXPR_DEPTH {
-            return self.err(format!("Expressions are limited to {MAX_EXPR_DEPTH} nested levels"));
+            return self.err(format!(
+                "Expressions are limited to {MAX_EXPR_DEPTH} nested levels"
+            ));
         }
         let r = self.expr_inner();
         self.expr_depth -= 1;
@@ -1449,7 +1771,12 @@ impl Parser {
     /// The value of a `make`/`convert` property. When it fails, C++ adds a
     /// second error for the property (one message per line here).
     fn rhs(&mut self, ctx: ECtx, t: Ty, expectation: &str) -> Result<Expr> {
-        self.typed(ctx, t, expectation).map_err(|e| anyhow::anyhow!("{e}\nline {}: parse error: Property assignment needs a right-hand-side value", self.line()))
+        self.typed(ctx, t, expectation).map_err(|e| {
+            anyhow::anyhow!(
+                "{e}\nline {}: parse error: Property assignment needs a right-hand-side value",
+                self.line()
+            )
+        })
     }
 
     /// C++ static check of an evaluator's type.
@@ -1472,11 +1799,15 @@ impl Parser {
     /// C++ check that a function can evaluate an element or member here.
     fn check_context(&self, name: &str) -> Result<()> {
         if MEMBER_FUNCS.contains(&name) && self.ectx != ECtx::Member {
-            return self.err(format!("{name}(...) must be called in a context where it can evaluate an element's member"));
+            return self.err(format!(
+                "{name}(...) must be called in a context where it can evaluate an element's member"
+            ));
         }
         if ELEM_FUNCS.contains(&name) && self.ectx == ECtx::Set {
             let shown = if name == "t" { "" } else { name };
-            return self.err(format!("{shown}(...) must be called in a context where it can evaluate an element"));
+            return self.err(format!(
+                "{shown}(...) must be called in a context where it can evaluate an element"
+            ));
         }
         Ok(())
     }
@@ -1488,7 +1819,8 @@ impl Parser {
             let a = self.or_expr()?;
             let da = self.depth;
             if !self.eat_p(":") {
-                return self.err("Operator \"?\" must have a \":\" operator as right-hand-side argument");
+                return self
+                    .err("Operator \"?\" must have a \":\" operator as right-hand-side argument");
             }
             let b = self.or_expr()?;
             self.want(&c, Ty::Str, "string")?;
@@ -1609,7 +1941,9 @@ impl Parser {
     fn grow(&mut self, other: usize) -> Result<()> {
         self.depth = self.depth.max(other) + 1;
         if self.depth > MAX_EXPR_HEIGHT {
-            return self.err(format!("Expressions are limited to {MAX_EXPR_HEIGHT} nested operators"));
+            return self.err(format!(
+                "Expressions are limited to {MAX_EXPR_HEIGHT} nested operators"
+            ));
         }
         Ok(())
     }
@@ -1619,7 +1953,9 @@ impl Parser {
         while self.eat_p("-") {
             negs += 1;
             if negs > MAX_EXPR_DEPTH {
-                return self.err(format!("Expressions are limited to {MAX_EXPR_DEPTH} nested levels"));
+                return self.err(format!(
+                    "Expressions are limited to {MAX_EXPR_DEPTH} nested levels"
+                ));
             }
         }
         let mut e = self.mul_expr()?;
@@ -1656,7 +1992,9 @@ impl Parser {
                 return self.err("\"!\" cannot be used as binary operator");
             }
             if matches!(self.peek(), Tok::Word(_)) && matches!(self.peek_at(1), Tok::P(".")) {
-                return self.err("Put parentheses around a set function after \"!\", e.g. !(a.count(nodes))");
+                return self.err(
+                    "Put parentheses around a set function after \"!\", e.g. !(a.count(nodes))",
+                );
             }
             let e = self.primary()?;
             return self.unary(UnOp::Not, e);
@@ -1721,7 +2059,9 @@ impl Parser {
     fn generic(&mut self) -> Result<Expr> {
         self.next();
         if let Some(w) = self.peek_word() {
-            return self.err(format!("\"::\" cannot be used as unary operator; use {w}() instead of ::{w}"));
+            return self.err(format!(
+                "\"::\" cannot be used as unary operator; use {w}() instead of ::{w}"
+            ));
         }
         self.leaf(Expr::Generic)
     }
@@ -1735,7 +2075,10 @@ impl Parser {
             // C++ takes a word that strtod reads whole ("nan", "Inf",
             // "Infinity") as a number constant.
             _ if crate::exec::eval::num::dbl(&w).is_some() => self.leaf(Expr::Lit(w)),
-            _ => bail!("line {}: parse error: Put quotation marks around \"{w}\" if it should be a constant and not a tag evaluation.", self.line()),
+            _ => bail!(
+                "line {}: parse error: Put quotation marks around \"{w}\" if it should be a constant and not a tag evaluation.",
+                self.line()
+            ),
         }
     }
 
@@ -1760,7 +2103,11 @@ impl Parser {
         }
         self.check_context(&name)?;
         let args = match name.as_str() {
-            "is_tag" | "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => self.literal_args(&name)?,
+            "is_tag"
+            | "count_members"
+            | "count_distinct_members"
+            | "count_by_role"
+            | "count_distinct_by_role" => self.literal_args(&name)?,
             _ => self.call_args(&name)?,
         };
         Ok(Expr::Call(name, args))
@@ -1783,7 +2130,9 @@ impl Parser {
         }
         self.expect_p(")")?;
         if args.is_empty() && matches!(name, "count_by_role" | "count_distinct_by_role") {
-            return self.err(format!("{name}() must have the name of the wanted role as argument"));
+            return self.err(format!(
+                "{name}() must have the name of the wanted role as argument"
+            ));
         }
         self.depth = 2;
         Ok(args)
@@ -1792,9 +2141,20 @@ impl Parser {
     fn call_args(&mut self, name: &str) -> Result<Vec<Expr>> {
         let line = self.line();
         let member = matches!(name, "per_member" | "per_vertex");
-        let args = if member { self.args_in(ECtx::Member)? } else { self.args()? };
+        let args = if member {
+            self.args_in(ECtx::Member)?
+        } else {
+            self.args()?
+        };
         check_call(line, name, args.len())?;
-        self.want_all(&args, if matches!(name, "center" | "trace" | "hull" | "lstr" | "poly") { Ty::Geom } else { Ty::Str })?;
+        self.want_all(
+            &args,
+            if matches!(name, "center" | "trace" | "hull" | "lstr" | "poly") {
+                Ty::Geom
+            } else {
+                Ty::Str
+            },
+        )?;
         Ok(args)
     }
 
@@ -1819,7 +2179,9 @@ impl Parser {
     fn no_operand(&self) -> Result<Expr> {
         // `.a.count(nodes)`: C++ reads it as a set that never exists (count 0,
         // keys empty), whatever `a` holds. The dot is a mistake for `a.count(nodes)`.
-        if let (Tok::P("."), Tok::Word(name), Tok::P(".")) = (self.peek(), self.peek_at(1), self.peek_at(2)) {
+        if let (Tok::P("."), Tok::Word(name), Tok::P(".")) =
+            (self.peek(), self.peek_at(1), self.peek_at(2))
+        {
             let prop = match (self.peek_at(3), self.peek_at(4)) {
                 (Tok::Word(w), Tok::P("(")) => format!("{w}(...)"),
                 (Tok::Word(w), _) => w.clone(),
@@ -1835,9 +2197,15 @@ impl Parser {
         if name == "count" {
             self.expect_p("(")?;
             let w = self.ident("Keyword")?;
-            if !matches!(w.as_str(), "nodes" | "ways" | "relations" | "deriveds" | "nwr" | "nw" | "wr" | "nr") {
+            if !matches!(
+                w.as_str(),
+                "nodes" | "ways" | "relations" | "deriveds" | "nwr" | "nw" | "wr" | "nr"
+            ) {
                 // C++ reports this one as a parse error.
-                bail!("line {}: parse error: \"count\" accepts only one of \"nodes\", \"ways\", \"relations\", \"deriveds\", \"nwr\", \"nw\", \"wr\", or \"nr\" as type argument.", self.line());
+                bail!(
+                    "line {}: parse error: \"count\" accepts only one of \"nodes\", \"ways\", \"relations\", \"deriveds\", \"nwr\", \"nw\", \"wr\", or \"nr\" as type argument.",
+                    self.line()
+                );
             }
             self.expect_p(")")?;
             self.depth = 2;
@@ -1870,14 +2238,19 @@ fn atoll(s: &str) -> i64 {
 /// Function names and arities as the C++ evaluator factories check them.
 fn check_call(line: usize, name: &str, n: usize) -> Result<()> {
     let need = match name {
-        "number" | "is_number" | "suffix" | "abs" | "date" | "is_date" | "lrs_min" | "lrs_max" | "center" | "trace" | "hull" | "per_member" | "per_vertex" => 1,
+        "number" | "is_number" | "suffix" | "abs" | "date" | "is_date" | "lrs_min" | "lrs_max"
+        | "center" | "trace" | "hull" | "per_member" | "per_vertex" => 1,
         "pt" | "lrs_in" | "lrs_isect" | "lrs_union" => 2,
-        "lstr" | "poly" | "id" | "type" | "version" | "timestamp" | "changeset" | "uid" | "user" | "keys" | "lat" | "lon" | "is_closed" | "length" | "geom" | "count_tags" | "pos" | "mtype" | "ref" | "role" | "angle" => 0,
+        "lstr" | "poly" | "id" | "type" | "version" | "timestamp" | "changeset" | "uid"
+        | "user" | "keys" | "lat" | "lon" | "is_closed" | "length" | "geom" | "count_tags"
+        | "pos" | "mtype" | "ref" | "role" | "angle" => 0,
         _ => bail!("line {line}: parse error: Function \"{name}\" not known"),
     };
     if n < need {
         match (name, need) {
-            ("per_member" | "per_vertex", _) => bail!("line {line}: parse error: {name}(...) must have one or more arguments"),
+            ("per_member" | "per_vertex", _) => {
+                bail!("line {line}: parse error: {name}(...) must have one or more arguments")
+            }
             (_, 2) => bail!("line {line}: parse error: {name}(...) needs two arguments"),
             _ => bail!("line {line}: parse error: {name}(...) needs an argument"),
         }
@@ -1897,11 +2270,15 @@ const REGEX_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 impl Parser {
     fn check_regex(&mut self, line: usize, re: &str, flags: Flags) -> Result<()> {
         #[cfg(test)]
-        let budget = tests::REGEX_BUDGET_MS.get().map_or(REGEX_BUDGET, std::time::Duration::from_millis);
+        let budget = tests::REGEX_BUDGET_MS
+            .get()
+            .map_or(REGEX_BUDGET, std::time::Duration::from_millis);
         #[cfg(not(test))]
         let budget = REGEX_BUDGET;
         if self.regex_time > budget {
-            bail!("line {line}: static error: The regular expressions of this query take too long to compile.");
+            bail!(
+                "line {line}: static error: The regular expressions of this query take too long to compile."
+            );
         }
         let start = std::time::Instant::now();
         let ok = crate::exec::filter::compile_regex(re, flags).is_ok();
@@ -1925,7 +2302,10 @@ mod tests {
         for op in ["+", "-", "*", "/", "||", "&&", "==", "<", "?1:"] {
             assert!(parse(&chain(op, 1000)).is_ok(), "{op}");
             let e = parse(&chain(op, 1024)).unwrap_err().to_string();
-            assert!(e.contains("Expressions are limited to 1024 nested operators"), "{op}: {e}");
+            assert!(
+                e.contains("Expressions are limited to 1024 nested operators"),
+                "{op}: {e}"
+            );
             assert!(parse(&chain(op, 300_000)).is_err(), "{op}");
         }
         // a chain inside calls and parentheses counts with them
@@ -1949,9 +2329,18 @@ mod tests {
         assert_eq!(s.stmts[1].line, 3);
 
         for (q, error) in [
-            (".a foreach{}", "line 1: parse error: ';' expected - 'foreach' found."),
-            ("._ make x;", "line 1: static error: Unknown attribute \"from\" in element \"make\"."),
-            ("timeline(bad,0)\nout;", "line 2: parse error: ';' expected - 'out' found."),
+            (
+                ".a foreach{}",
+                "line 1: parse error: ';' expected - 'foreach' found.",
+            ),
+            (
+                "._ make x;",
+                "line 1: static error: Unknown attribute \"from\" in element \"make\".",
+            ),
+            (
+                "timeline(bad,0)\nout;",
+                "line 2: parse error: ';' expected - 'out' found.",
+            ),
         ] {
             assert_eq!(parse(q).unwrap_err().to_string(), error, "{q}");
         }
@@ -1959,14 +2348,19 @@ mod tests {
 
     #[test]
     fn parses_basic_query() {
-        let s = parse("[out:json][timeout:25];node[amenity=cafe](50.6,7.0,50.8,7.3)->.a;.a out body;").unwrap();
+        let s =
+            parse("[out:json][timeout:25];node[amenity=cafe](50.6,7.0,50.8,7.3)->.a;.a out body;")
+                .unwrap();
         assert_eq!(s.settings.out, OutFormat::Json);
         assert_eq!(s.settings.timeout, 25);
         assert_eq!(s.stmts.len(), 2);
         match &s.stmts[0].kind {
             StmtKind::Query { types, filters } => {
                 assert!(types.node);
-                assert_eq!(filters[0], Filter::Eq("amenity".into(), vec!["cafe".into()]));
+                assert_eq!(
+                    filters[0],
+                    Filter::Eq("amenity".into(), vec!["cafe".into()])
+                );
                 assert!(matches!(filters[1], Filter::BBox(_)));
             }
             _ => panic!(),
@@ -1984,30 +2378,74 @@ mod tests {
 
     #[test]
     fn recurse_arguments() {
-        for (arg, want) in [("", (1, 0)), (":2", (2, 2)), (":2-4", (2, 4)), (":2-", (2, u32::MAX))] {
+        for (arg, want) in [
+            ("", (1, 0)),
+            (":2", (2, 2)),
+            (":2-4", (2, 4)),
+            (":2-", (2, u32::MAX)),
+        ] {
             let f = filter_of(&format!("node(way_cnt.a{arg});out;"));
-            assert_eq!(f, Filter::Recurse {
-                kind: RecurseFilter::WayCnt, input: "a".into(), count: Some(want), role: None, positions: None,
-            });
+            assert_eq!(
+                f,
+                Filter::Recurse {
+                    kind: RecurseFilter::WayCnt,
+                    input: "a".into(),
+                    count: Some(want),
+                    role: None,
+                    positions: None,
+                }
+            );
         }
-        assert_eq!(filter_of("node(w:1,-1);out;"), Filter::Recurse {
-            kind: RecurseFilter::W, input: "_".into(), count: None, role: None, positions: Some(vec![1, -1]),
-        });
-        assert_eq!(filter_of("way(r.a:outer,inner);out;"), Filter::Recurse {
-            kind: RecurseFilter::R, input: "a".into(), count: None, role: Some("outer".into()), positions: None,
-        });
-        assert_eq!(filter_of("node(<.a);out;"), Filter::RecurseOp(RecurseOp::Up));
+        assert_eq!(
+            filter_of("node(w:1,-1);out;"),
+            Filter::Recurse {
+                kind: RecurseFilter::W,
+                input: "_".into(),
+                count: None,
+                role: None,
+                positions: Some(vec![1, -1]),
+            }
+        );
+        assert_eq!(
+            filter_of("way(r.a:outer,inner);out;"),
+            Filter::Recurse {
+                kind: RecurseFilter::R,
+                input: "a".into(),
+                count: None,
+                role: Some("outer".into()),
+                positions: None,
+            }
+        );
+        assert_eq!(
+            filter_of("node(<.a);out;"),
+            Filter::RecurseOp(RecurseOp::Up)
+        );
     }
 
     #[test]
     fn paren_filter_errors_keep_their_lines() {
         for (q, want) in [
             ("node();", "line 0: parse error: Unknown query clause"),
-            ("way(\nw\n);", "line 3: parse error: A recursion of type 'w' produces nodes."),
-            ("way\n(bn:\nx);", "line 2: static error: Invalid pos 'x' in positions list."),
-            ("node\n(way_link:\n3-2);", "line 2: static error: upper must be an integer greater or equal lower"),
-            ("node(1,2\n);", "line 2: parse error: bbox requires four arguments"),
-            ("node(around:-1,2);", "line 1: parse error: around requires an odd number of arguments"),
+            (
+                "way(\nw\n);",
+                "line 3: parse error: A recursion of type 'w' produces nodes.",
+            ),
+            (
+                "way\n(bn:\nx);",
+                "line 2: static error: Invalid pos 'x' in positions list.",
+            ),
+            (
+                "node\n(way_link:\n3-2);",
+                "line 2: static error: upper must be an integer greater or equal lower",
+            ),
+            (
+                "node(1,2\n);",
+                "line 2: parse error: bbox requires four arguments",
+            ),
+            (
+                "node(around:-1,2);",
+                "line 1: parse error: around requires an odd number of arguments",
+            ),
         ] {
             assert_eq!(parse(q).unwrap_err().to_string(), want, "{q}");
         }
@@ -2020,7 +2458,10 @@ mod tests {
             ("[k=b|a|c]", eq(&["a", "b", "c"])),
             ("[ k = b | a ]", eq(&["a", "b"])),
             ("[k=a|b|a]", eq(&["a", "b"])),
-            ("[k=\"a b\"|c|'d|e'|1.5|-2|-.5]", eq(&["-.5", "-2", "1.5", "a b", "c", "d|e"])),
+            (
+                "[k=\"a b\"|c|'d|e'|1.5|-2|-.5]",
+                eq(&["-.5", "-2", "1.5", "a b", "c", "d|e"]),
+            ),
             ("[k=\"a|b\"]", eq(&["a|b"])),
             ("[k=\"\"|a]", eq(&["", "a"])),
             ("[k=\"\"]", eq(&[""])),
@@ -2029,8 +2470,14 @@ mod tests {
         ] {
             assert_eq!(filter_of(&format!("node{f};out;")), want, "{f}");
         }
-        assert_eq!(filter_of("node[k!=b|a|b];out;"), Filter::Ne("k".into(), vec!["a".into(), "b".into()]));
-        assert_eq!(filter_of("node[k!=\"\"];out;"), Filter::Ne("k".into(), vec!["".into()]));
+        assert_eq!(
+            filter_of("node[k!=b|a|b];out;"),
+            Filter::Ne("k".into(), vec!["a".into(), "b".into()])
+        );
+        assert_eq!(
+            filter_of("node[k!=\"\"];out;"),
+            Filter::Ne("k".into(), vec!["".into()])
+        );
         for (f, e) in [
             ("[k=]", "Value expected - ']' found."),
             ("[k!=]", "Value expected - ']' found."),
@@ -2042,26 +2489,45 @@ mod tests {
             ("[k=a|b c]", "']' expected - 'c' found."),
             ("[k=a-b]", "']' expected - '-' found."),
             ("[k=a|b", "']' expected - ';' found."),
-            ("[k|j=a]", "'!', '~', '=', '!=', or ']'  expected - '|' found."),
+            (
+                "[k|j=a]",
+                "'!', '~', '=', '!=', or ']'  expected - '|' found.",
+            ),
             ("[k~a|b]", "']' expected - '|' found."),
             ("[!k|j]", "']' expected - '|' found."),
-            ("[\"\"=a|b]", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
+            (
+                "[\"\"=a|b]",
+                "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.",
+            ),
         ] {
             let got = parse(&format!("node{f};out;")).unwrap_err().to_string();
             assert!(got.ends_with(e), "{f}: {got}");
         }
-        let xml = parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
-        assert!(matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"])));
-        assert_eq!(filter_of("<query type=\"node\"><has-kv k=\"k\" v=\"\"/></query><print/>"), Filter::HasKey("k".into()));
+        let xml =
+            parse("<query type=\"node\"><has-kv k=\"k\" v=\"a|b\"/></query><print/>").unwrap();
+        assert!(
+            matches!(&xml.stmts[0].kind, StmtKind::Query { filters, .. } if filters[0] == eq(&["a|b"]))
+        );
+        assert_eq!(
+            filter_of("<query type=\"node\"><has-kv k=\"k\" v=\"\"/></query><print/>"),
+            Filter::HasKey("k".into())
+        );
     }
 
     #[test]
     fn no_key_matches() {
         for f in ["[!~\"^name\"]", "[ ! ~ '^name' ]"] {
-            assert_eq!(filter_of(&format!("node{f};out;")), Filter::NotKeyRegex("^name".into()), "{f}");
+            assert_eq!(
+                filter_of(&format!("node{f};out;")),
+                Filter::NotKeyRegex("^name".into()),
+                "{f}"
+            );
         }
         for (f, e) in [
-            ("[!~\"\"]", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
+            (
+                "[!~\"\"]",
+                "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.",
+            ),
             ("[!~\"(\"]", "Invalid regular expression: \"(\""),
             ("[!~\"^name\",i]", "']' expected - ',' found."),
             ("[!~\"^name\"~\"x\"]", "']' expected - '~' found."),
@@ -2076,68 +2542,215 @@ mod tests {
         for (q, want) in [
             ("", "encoding error: Your input is empty."),
             ("[out;json];out;", "':' expected - ';' found."),
-            ("[foo:1];out;", "Unknown attribute \"foo\" in element \"osm-script\"."),
-            ("[bbox:1,2,3,4,5];out;", "A bounding box needs four comma-separated values."),
-            ("[out:csv(::id \"x\")];out;", "')' expected - '\"x\"' found."),
-            ("foreach node(1);out;", "'(' or '{' expected - 'node' found."),
-            ("complete { node(1);", "'}' expected - 'end of input' found. Unexpected end of input."),
-            ("(node(1);", "')' expected - 'end of input' found. Unexpected end of input."),
-            ("timeline(node,1,0);out;", "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers."),
-            ("is_in(47,200);out;", "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0."),
-            ("make;", "The attribute type must be set to a nonempty string."),
-            ("convert x a;out;", "To set a property it must have a value to the right of the equal sign"),
-            ("compare(delta:);out;", "Evaluator expected, but empty token found."),
-            ("compare(delta:1,2);out;", "\",\" cannot be used as binary operator"),
-            ("(node(1); - out;);out;", "Element \"print\" cannot be subelement of element \"difference\"."),
-            ("(node(1); - retro(\"2020-01-01T00:00:00Z\") { node(1); };);out;", "Element \"retro\" cannot be subelement of element \"difference\"."),
-            ("(node(1); - node(2); - node(3););out;", "difference always requires two operands"),
-            ("node(1);out quirks;", "For the attribute \"mode\" of the element \"print\" the only allowed values are \"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\"."),
+            (
+                "[foo:1];out;",
+                "Unknown attribute \"foo\" in element \"osm-script\".",
+            ),
+            (
+                "[bbox:1,2,3,4,5];out;",
+                "A bounding box needs four comma-separated values.",
+            ),
+            (
+                "[out:csv(::id \"x\")];out;",
+                "')' expected - '\"x\"' found.",
+            ),
+            (
+                "foreach node(1);out;",
+                "'(' or '{' expected - 'node' found.",
+            ),
+            (
+                "complete { node(1);",
+                "'}' expected - 'end of input' found. Unexpected end of input.",
+            ),
+            (
+                "(node(1);",
+                "')' expected - 'end of input' found. Unexpected end of input.",
+            ),
+            (
+                "timeline(node,1,0);out;",
+                "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers.",
+            ),
+            (
+                "is_in(47,200);out;",
+                "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.",
+            ),
+            (
+                "make;",
+                "The attribute type must be set to a nonempty string.",
+            ),
+            (
+                "convert x a;out;",
+                "To set a property it must have a value to the right of the equal sign",
+            ),
+            (
+                "compare(delta:);out;",
+                "Evaluator expected, but empty token found.",
+            ),
+            (
+                "compare(delta:1,2);out;",
+                "\",\" cannot be used as binary operator",
+            ),
+            (
+                "(node(1); - out;);out;",
+                "Element \"print\" cannot be subelement of element \"difference\".",
+            ),
+            (
+                "(node(1); - retro(\"2020-01-01T00:00:00Z\") { node(1); };);out;",
+                "Element \"retro\" cannot be subelement of element \"difference\".",
+            ),
+            (
+                "(node(1); - node(2); - node(3););out;",
+                "difference always requires two operands",
+            ),
+            (
+                "node(1);out quirks;",
+                "For the attribute \"mode\" of the element \"print\" the only allowed values are \"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\".",
+            ),
             ("node(1);out {;", "Invalid parameter for print: \"{\""),
-            ("node[~\"a\"=\"b\"];out;", "A regular expression for a key can only be combined with a regular expression as value criterion"),
-            ("node[!\"\"];out;", "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings."),
-            ("node(id:-1);out;", "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers."),
+            (
+                "node[~\"a\"=\"b\"];out;",
+                "A regular expression for a key can only be combined with a regular expression as value criterion",
+            ),
+            (
+                "node[!\"\"];out;",
+                "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.",
+            ),
+            (
+                "node(id:-1);out;",
+                "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers.",
+            ),
             ("node(foo:1);out;", "Unknown query clause"),
             ("node(user:);out;", "Value expected - ')' found."),
-            ("node(user_touched);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
-            ("node(uid_touched:0);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
-            ("node(uid_touched:1,);out;", "Exactly one of the two attributes \"name\" and \"uid\" must be set."),
+            (
+                "node(user_touched);out;",
+                "Exactly one of the two attributes \"name\" and \"uid\" must be set.",
+            ),
+            (
+                "node(uid_touched:0);out;",
+                "Exactly one of the two attributes \"name\" and \"uid\" must be set.",
+            ),
+            (
+                "node(uid_touched:1,);out;",
+                "Exactly one of the two attributes \"name\" and \"uid\" must be set.",
+            ),
             ("node(user_touched:a,[);out;", "Value expected - '[' found."),
-            ("node(changed:);out;", "Date required after \"changed\" with colon"),
-            ("node(changed,\"2020-01-01T00:00:00Z\");out;", "Unexpected token \",\" after \"changed\""),
-            ("node(changed:\"2020-01-01T00:00:00Z\",);out;", "Unexpected token \",\" after \"changed\""),
-            ("node(changed:\"2020-01-01T00:00:00Z\",\"2020-01-02T00:00:00Z\",\"2020-01-03T00:00:00Z\");out;", "Unexpected token \",\" after \"changed\""),
-            ("node(changed:\"2020-01-01T00:00:00Z\",\"2020\");out;", "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\"."),
-            ("node(way_cnt:0);out;", "lower must be an integer greater or equal 1"),
-            ("node(way_cnt:2-1);out;", "upper must be an integer greater or equal lower"),
-            ("wr(bn:\"a\");out;", "A recursion of type 'bn' cannot have restrictions."),
-            ("make x a=::id;out;", "\"::\" cannot be used as unary operator; use id() instead of ::id"),
-            ("node(1);make x a=_.lat();out;", "lat(...) cannot have an input set"),
+            (
+                "node(changed:);out;",
+                "Date required after \"changed\" with colon",
+            ),
+            (
+                "node(changed,\"2020-01-01T00:00:00Z\");out;",
+                "Unexpected token \",\" after \"changed\"",
+            ),
+            (
+                "node(changed:\"2020-01-01T00:00:00Z\",);out;",
+                "Unexpected token \",\" after \"changed\"",
+            ),
+            (
+                "node(changed:\"2020-01-01T00:00:00Z\",\"2020-01-02T00:00:00Z\",\"2020-01-03T00:00:00Z\");out;",
+                "Unexpected token \",\" after \"changed\"",
+            ),
+            (
+                "node(changed:\"2020-01-01T00:00:00Z\",\"2020\");out;",
+                "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".",
+            ),
+            (
+                "node(way_cnt:0);out;",
+                "lower must be an integer greater or equal 1",
+            ),
+            (
+                "node(way_cnt:2-1);out;",
+                "upper must be an integer greater or equal lower",
+            ),
+            (
+                "wr(bn:\"a\");out;",
+                "A recursion of type 'bn' cannot have restrictions.",
+            ),
+            (
+                "make x a=::id;out;",
+                "\"::\" cannot be used as unary operator; use id() instead of ::id",
+            ),
+            (
+                "node(1);make x a=_.lat();out;",
+                "lat(...) cannot have an input set",
+            ),
             ("make x a=u();out;", "u(...) needs an argument"),
             ("make x a=number();out;", "number(...) needs an argument"),
-            ("make x a=number(1,2);out;", "\",\" cannot be used as binary operator"),
-            ("node[a=\"\\u0001\"];out;", "Invalid UTF-8 character (value below 32) in escape sequence."),
+            (
+                "make x a=number(1,2);out;",
+                "\",\" cannot be used as binary operator",
+            ),
+            (
+                "node[a=\"\\u0001\"];out;",
+                "Invalid UTF-8 character (value below 32) in escape sequence.",
+            ),
         ] {
             let got = parse(q).map(|_| ()).expect_err(q).to_string();
             assert!(got.lines().next().unwrap().ends_with(want), "{q}: {got}");
         }
-        assert!(parse("/* a\nb */ node(1;").unwrap_err().to_string().starts_with("line 2: "));
+        assert!(
+            parse("/* a\nb */ node(1;")
+                .unwrap_err()
+                .to_string()
+                .starts_with("line 2: ")
+        );
     }
 
     /// Type errors name the evaluator as Overpass API does (docs/spec/evaluators.md).
     #[test]
     fn type_errors_name_the_evaluator() {
         for (expr, name) in [
-            ("1", "fixed"), ("t[\"k\"]", "value"), ("::", "generic"), ("_.val", "set-key"), ("is_tag(\"k\")", "is-tag"), ("count_tags()", "prop-count"),
-            ("is_closed()", "is-closed"), ("per_member(1)", "per-member"), ("per_vertex(1)", "per-vertex"), ("is_number(1)", "is-number"), ("is_date(1)", "is-date"),
-            ("lrs_in(1,1)", "lrs-in"), ("u(1)", "union"), ("set(1)", "set"), ("min(1)", "min"), ("max(1)", "umax"), ("sum(1)", "sum"), ("count(nodes)", "set-count"),
-            ("!1", "not"), ("-t[\"k\"]", "negate"), ("1||1", "or"), ("1&&1", "and"), ("1==1", "equal"), ("1!=1", "not-equal"), ("1<1", "less"), ("1<=1", "less-equal"),
-            ("1>1", "greater"), ("1>=1", "greater-equal"), ("1+1", "plus"), ("1 - 1", "minus"), ("3-1", "minus"), ("1*1", "times"), ("1/1", "divided-by"), ("1?1:1", "ternary"),
+            ("1", "fixed"),
+            ("t[\"k\"]", "value"),
+            ("::", "generic"),
+            ("_.val", "set-key"),
+            ("is_tag(\"k\")", "is-tag"),
+            ("count_tags()", "prop-count"),
+            ("is_closed()", "is-closed"),
+            ("per_member(1)", "per-member"),
+            ("per_vertex(1)", "per-vertex"),
+            ("is_number(1)", "is-number"),
+            ("is_date(1)", "is-date"),
+            ("lrs_in(1,1)", "lrs-in"),
+            ("u(1)", "union"),
+            ("set(1)", "set"),
+            ("min(1)", "min"),
+            ("max(1)", "umax"),
+            ("sum(1)", "sum"),
+            ("count(nodes)", "set-count"),
+            ("!1", "not"),
+            ("-t[\"k\"]", "negate"),
+            ("1||1", "or"),
+            ("1&&1", "and"),
+            ("1==1", "equal"),
+            ("1!=1", "not-equal"),
+            ("1<1", "less"),
+            ("1<=1", "less-equal"),
+            ("1>1", "greater"),
+            ("1>=1", "greater-equal"),
+            ("1+1", "plus"),
+            ("1 - 1", "minus"),
+            ("3-1", "minus"),
+            ("1*1", "times"),
+            ("1/1", "divided-by"),
+            ("1?1:1", "ternary"),
         ] {
-            let got = parse(&format!("node(1);convert x ::geom={expr};out;")).unwrap_err().to_string();
+            let got = parse(&format!("node(1);convert x ::geom={expr};out;"))
+                .unwrap_err()
+                .to_string();
             assert!(got.contains(&format!("Evaluator for geometry expected, but function \"eval-{name}\" is an evaluator for string.")), "{expr}: {got}");
         }
-        for (expr, name) in [("geom()", "geometry"), ("pt(1,1)", "point"), ("lstr(geom())", "linestring"), ("poly(geom())", "polygon"), ("hull(geom())", "hull"), ("gcat(geom())", "geom-concat")] {
-            let got = parse(&format!("node(1);convert x a={expr};out;")).unwrap_err().to_string();
+        for (expr, name) in [
+            ("geom()", "geometry"),
+            ("pt(1,1)", "point"),
+            ("lstr(geom())", "linestring"),
+            ("poly(geom())", "polygon"),
+            ("hull(geom())", "hull"),
+            ("gcat(geom())", "geom-concat"),
+        ] {
+            let got = parse(&format!("node(1);convert x a={expr};out;"))
+                .unwrap_err()
+                .to_string();
             assert!(got.contains(&format!("Evaluator for string expected, but function \"eval-{name}\" is an evaluator for geometry.")), "{expr}: {got}");
         }
     }
@@ -2151,9 +2764,31 @@ mod tests {
 
     #[test]
     fn only_numbers_are_coordinates() {
-        assert_eq!(around_of("node(around:\"100\",47.37,\" 8.54\");out;"), (100.0, vec![(47.37, 8.54)]));
-        assert_eq!(filter_of("node(47.3,\"8.5\",'47.31',8.51);out;"), Filter::BBox(BBox { south: 47.3, west: 8.5, north: 47.31, east: 8.51 }));
-        assert_eq!(parse("[bbox:\"47.3\",-8.5,47.31,8.51];node;out;").unwrap().settings.bbox, Some(BBox { south: 47.3, west: -8.5, north: 47.31, east: 8.51 }));
+        assert_eq!(
+            around_of("node(around:\"100\",47.37,\" 8.54\");out;"),
+            (100.0, vec![(47.37, 8.54)])
+        );
+        assert_eq!(
+            filter_of("node(47.3,\"8.5\",'47.31',8.51);out;"),
+            Filter::BBox(BBox {
+                south: 47.3,
+                west: 8.5,
+                north: 47.31,
+                east: 8.51
+            })
+        );
+        assert_eq!(
+            parse("[bbox:\"47.3\",-8.5,47.31,8.51];node;out;")
+                .unwrap()
+                .settings
+                .bbox,
+            Some(BBox {
+                south: 47.3,
+                west: -8.5,
+                north: 47.31,
+                east: 8.51
+            })
+        );
         for (q, found) in [
             ("node(around:50,\nLAT,LON);out;", "LAT"),
             ("node(around:50,\n47.37,-LON);out;", "LON"),
@@ -2171,27 +2806,55 @@ mod tests {
             ("node(1);out geom(47.3,8.5,\nN,8.51);", "N"),
             ("[bbox:47.3,\nW,47.31,8.51];node;out;", "W"),
         ] {
-            assert_eq!(parse(q).unwrap_err().to_string(), format!("line 2: parse error: Number expected - '{found}' found."), "{q}");
+            assert_eq!(
+                parse(q).unwrap_err().to_string(),
+                format!("line 2: parse error: Number expected - '{found}' found."),
+                "{q}"
+            );
         }
-        for q in ["node(around:50m,47.37,8.54);out;", "node(LAT,LON,47.31,8.51);out;", "node(poly:\"47 8 47 LON 48 9\");out;", "node(id:abc);out;", "node(uid:abc);out;"] {
+        for q in [
+            "node(around:50m,47.37,8.54);out;",
+            "node(LAT,LON,47.31,8.51);out;",
+            "node(poly:\"47 8 47 LON 48 9\");out;",
+            "node(id:abc);out;",
+            "node(uid:abc);out;",
+        ] {
             assert!(parse(q).is_err(), "{q}");
         }
     }
 
     #[test]
     fn nan_and_inf_words_are_numbers_in_evaluators() {
-        for q in ["node(1)(if:NaN==1);out;", "make x a=inf+1,b=Infinity,c=-nan;out;"] {
+        for q in [
+            "node(1)(if:NaN==1);out;",
+            "make x a=inf+1,b=Infinity,c=-nan;out;",
+        ] {
             assert!(parse(q).is_ok(), "{q}");
         }
-        for q in ["node(1)(if:infx>1);out;", "node(1)(if:nanny);out;", "node(1)(if:abc==1);out;"] {
-            assert!(parse(q).unwrap_err().to_string().contains("Put quotation marks"), "{q}");
+        for q in [
+            "node(1)(if:infx>1);out;",
+            "node(1)(if:nanny);out;",
+            "node(1)(if:abc==1);out;",
+        ] {
+            assert!(
+                parse(q)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Put quotation marks"),
+                "{q}"
+            );
         }
     }
 
     #[test]
     fn make_and_convert_keys() {
         let msg = "line 1: static error: For the statement \"set-prop\" in mode \"keytype\"=\"tag\", the attribute \"k\" must be nonempty.";
-        for q in ["make x \"\"=1;out;", "make x a=1,\"\"=2;out;", "node(1);convert x \"\"=t[\"a\"];out;", "node(1);convert x ::=::,!\"\";out;"] {
+        for q in [
+            "make x \"\"=1;out;",
+            "make x a=1,\"\"=2;out;",
+            "node(1);convert x \"\"=t[\"a\"];out;",
+            "node(1);convert x ::=::,!\"\";out;",
+        ] {
             assert_eq!(parse(q).unwrap_err().to_string(), msg, "{q}");
         }
         assert!(parse("make x \" \"=1;out;").is_ok());
@@ -2239,7 +2902,11 @@ mod tests {
                     format!("make x a={}1{};out;", "(".repeat(250), ")".repeat(250)),
                     format!("make x a={}1{};out;", "-(".repeat(120), ")".repeat(120)),
                     format!("{}node(1);{}out;", "(".repeat(500), ");".repeat(500)),
-                    format!("{}<id-query type=\"node\" ref=\"1\"/>{}", "<union>".repeat(500), "</union>".repeat(500)),
+                    format!(
+                        "{}<id-query type=\"node\" ref=\"1\"/>{}",
+                        "<union>".repeat(500),
+                        "</union>".repeat(500)
+                    ),
                 ] {
                     assert!(parse(&q).is_ok(), "{}", &q[..40]);
                 }
@@ -2252,9 +2919,23 @@ mod tests {
     /// Long queries of the ordinary kind parse as before.
     #[test]
     fn long_queries_still_parse() {
-        let poly: String = (0..20_000).map(|i| format!("{:.5} {:.5} ", 46.0 + (i % 100) as f64 * 0.001, 7.0 + (i / 100) as f64 * 0.001)).collect();
-        let ids: String = (1..=9000).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-        let words: String = (0..2000).map(|i| format!("word{i}")).collect::<Vec<_>>().join("|");
+        let poly: String = (0..20_000)
+            .map(|i| {
+                format!(
+                    "{:.5} {:.5} ",
+                    46.0 + (i % 100) as f64 * 0.001,
+                    7.0 + (i / 100) as f64 * 0.001
+                )
+            })
+            .collect();
+        let ids: String = (1..=9000)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let words: String = (0..2000)
+            .map(|i| format!("word{i}"))
+            .collect::<Vec<_>>()
+            .join("|");
         for q in [
             format!("[out:json];way(poly:\"{}\");out geom;", poly.trim_end()),
             format!("({});out;", (0..5000).map(|i| format!("node[amenity=cafe]({},7,{},8);", 46 + i % 2, 47 + i % 2)).collect::<String>()),
@@ -2277,7 +2958,10 @@ mod tests {
     fn csv_fields_are_limited() {
         let q = |n: usize| format!("[out:csv({}::id)];node(1);out;", "a,".repeat(n - 1));
         assert!(parse(&q(10_000)).is_ok());
-        assert_eq!(parse(&q(10_001)).unwrap_err().to_string(), "line 1: static error: The CSV format takes at most 10000 fields.");
+        assert_eq!(
+            parse(&q(10_001)).unwrap_err().to_string(),
+            "line 1: static error: The CSV format takes at most 10000 fields."
+        );
         assert!(parse(&q(400_000)).is_err());
     }
 
@@ -2286,7 +2970,13 @@ mod tests {
         let s = parse("(way(1); - node(2););(node(1);way(2););>;._;<<->.x;").unwrap();
         assert!(matches!(s.stmts[0].kind, StmtKind::Difference(..)));
         assert!(matches!(s.stmts[1].kind, StmtKind::Union(_)));
-        assert!(matches!(s.stmts[2].kind, StmtKind::Recurse { op: RecurseOp::Down, .. }));
+        assert!(matches!(
+            s.stmts[2].kind,
+            StmtKind::Recurse {
+                op: RecurseOp::Down,
+                ..
+            }
+        ));
         assert_eq!(s.stmts[4].into, "x");
     }
 
@@ -2296,7 +2986,9 @@ mod tests {
         assert_eq!(s.stmts.len(), 2);
         let s = parse("make x v=1?2:3?4:5;").unwrap();
         match &s.stmts[0].kind {
-            StmtKind::Make { entries, .. } => assert!(matches!(entries[0].value, Some(Expr::Ternary(ref c, _, _)) if matches!(**c, Expr::Ternary(..)))),
+            StmtKind::Make { entries, .. } => assert!(
+                matches!(entries[0].value, Some(Expr::Ternary(ref c, _, _)) if matches!(**c, Expr::Ternary(..)))
+            ),
             _ => panic!(),
         }
     }
@@ -2304,15 +2996,29 @@ mod tests {
     #[test]
     fn set_name_with_a_dot_in_an_expression() {
         for (q, want) in [
-            ("make x n=.a.count(nodes);", "line 1: parse error: Write a.count(...) instead of .a.count(...);"),
-            ("node(1)->.c;\nif (.c.count(deriveds) == 0) { make x n=1; }", "line 2: parse error: Write c.count(...) instead of .c.count(...);"),
-            ("make x n=.a.val;", "line 1: parse error: Write a.val instead of .a.val;"),
+            (
+                "make x n=.a.count(nodes);",
+                "line 1: parse error: Write a.count(...) instead of .a.count(...);",
+            ),
+            (
+                "node(1)->.c;\nif (.c.count(deriveds) == 0) { make x n=1; }",
+                "line 2: parse error: Write c.count(...) instead of .c.count(...);",
+            ),
+            (
+                "make x n=.a.val;",
+                "line 1: parse error: Write a.val instead of .a.val;",
+            ),
         ] {
             let e = parse(q).unwrap_err().to_string();
             assert!(e.starts_with(want), "{q}: {e}");
         }
         // without the second dot the old message stands
-        assert!(parse("make x n=.a;").unwrap_err().to_string().contains("Operator expected, but \".\"found."));
+        assert!(
+            parse("make x n=.a;")
+                .unwrap_err()
+                .to_string()
+                .contains("Operator expected, but \".\"found.")
+        );
         assert!(parse("make x n=a.count(nodes);").is_ok());
     }
 
@@ -2320,7 +3026,18 @@ mod tests {
     fn regex_escapes_decode_like_cpp() {
         let s = parse(r#"node["name"~"^\\d+$",i];"#).unwrap();
         match &s.stmts[0].kind {
-            StmtKind::Query { filters, .. } => assert_eq!(filters[0], Filter::Regex { key: "name".into(), re: r"^\d+$".into(), flags: Flags { ci: true, accents: false }, neg: false }),
+            StmtKind::Query { filters, .. } => assert_eq!(
+                filters[0],
+                Filter::Regex {
+                    key: "name".into(),
+                    re: r"^\d+$".into(),
+                    flags: Flags {
+                        ci: true,
+                        accents: false
+                    },
+                    neg: false
+                }
+            ),
             _ => panic!(),
         }
     }
@@ -2330,17 +3047,38 @@ mod tests {
         assert!(parse("node;").is_err());
         assert!(parse("[bbox:1,2,3,4];node;").is_ok());
         for (v, seconds) in [("010", 10), ("08", 8), (r#""0x10""#, 16), ("01k", 1000)] {
-            assert_eq!(parse(&format!("[timeout:{v}];node(1);")).unwrap().settings.timeout, seconds, "{v}");
+            assert_eq!(
+                parse(&format!("[timeout:{v}];node(1);"))
+                    .unwrap()
+                    .settings
+                    .timeout,
+                seconds,
+                "{v}"
+            );
         }
         assert!(parse("[timeout:00];node(1);").is_err());
-        assert_eq!(parse("[maxsize:010Mi];node(1);").unwrap().settings.maxsize, Some(10 << 20));
-        assert_eq!(parse(r#"<osm-script timeout="010"/>"#).unwrap().settings.timeout, 10);
-        assert_eq!(parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize, Some(2 << 20));
+        assert_eq!(
+            parse("[maxsize:010Mi];node(1);").unwrap().settings.maxsize,
+            Some(10 << 20)
+        );
+        assert_eq!(
+            parse(r#"<osm-script timeout="010"/>"#)
+                .unwrap()
+                .settings
+                .timeout,
+            10
+        );
+        assert_eq!(
+            parse("[maxsize:2Mi];node(1);").unwrap().settings.maxsize,
+            Some(2 << 20)
+        );
         // An empty XML script is valid, as in C++ (an empty result).
         assert!(parse("<osm-script/>").unwrap().stmts.is_empty());
         let s = parse("node[a!~b];").unwrap();
         match &s.stmts[0].kind {
-            StmtKind::Query { filters, .. } => assert!(matches!(filters[0], Filter::Regex { neg: true, .. })),
+            StmtKind::Query { filters, .. } => {
+                assert!(matches!(filters[0], Filter::Regex { neg: true, .. }))
+            }
             _ => panic!(),
         }
     }
@@ -2354,12 +3092,22 @@ mod tests {
     /// 0.04 s each to compile; the parser stops when they took 5 s.
     #[test]
     fn regex_compile_time_is_limited() {
-        let q = |n: usize| format!("node(1){};out;", (0..n).map(|i| format!("[k{i}~\"\\\\w{{250}}\"]")).collect::<String>());
+        let q = |n: usize| {
+            format!(
+                "node(1){};out;",
+                (0..n)
+                    .map(|i| format!("[k{i}~\"\\\\w{{250}}\"]"))
+                    .collect::<String>()
+            )
+        };
         assert!(parse(&q(3)).is_ok());
         REGEX_BUDGET_MS.set(Some(20));
         let e = parse(&q(200)).unwrap_err().to_string();
         REGEX_BUDGET_MS.set(None);
-        assert_eq!(e, "line 1: static error: The regular expressions of this query take too long to compile.");
+        assert_eq!(
+            e,
+            "line 1: static error: The regular expressions of this query take too long to compile."
+        );
     }
 
     /// With `,i` a letter becomes a class: this one fits the size limit of a
@@ -2367,7 +3115,12 @@ mod tests {
     #[test]
     fn regexes_are_checked_with_their_flags() {
         assert!(parse("node[name~\"k{300000}\"];out;").is_ok());
-        let e = parse("node[name~\"k{300000}\",i];out;").unwrap_err().to_string();
-        assert_eq!(e, "line 1: static error: Invalid regular expression: \"k{300000}\"");
+        let e = parse("node[name~\"k{300000}\",i];out;")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "line 1: static error: Invalid regular expression: \"k{300000}\""
+        );
     }
 }

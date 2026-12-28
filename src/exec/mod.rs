@@ -88,7 +88,10 @@ impl Slot {
 
 impl Part {
     fn new(set: Rc<Set>, bytes: u64, mem: Option<std::sync::Arc<fetch::MemBudget>>) -> Part {
-        Part { set, held: Rc::new(Held::new(bytes, mem)) }
+        Part {
+            set,
+            held: Rc::new(Held::new(bytes, mem)),
+        }
     }
 
     /// The union of `parts`, in one pass.
@@ -106,7 +109,11 @@ impl Part {
         }
         // Without a double element it is the sum of the parts: a loop that
         // adds one element per round would count all of them each round.
-        let bytes = if set.len() == len { bytes } else { set.approx_bytes() };
+        let bytes = if set.len() == len {
+            bytes
+        } else {
+            set.approx_bytes()
+        };
         #[cfg(test)]
         assert_eq!(bytes, set.approx_bytes());
         Part::new(Rc::new(set), bytes, mem)
@@ -117,7 +124,9 @@ impl Part {
 fn size(parts: &[Part]) -> (usize, u64) {
     #[cfg(test)]
     SIZED.set(SIZED.get() + parts.len());
-    parts.iter().fold((0, 0), |(len, bytes), p| (len + p.set.len(), bytes + p.held.bytes))
+    parts.iter().fold((0, 0), |(len, bytes), p| {
+        (len + p.set.len(), bytes + p.held.bytes)
+    })
 }
 
 /// Merges small parts of a set until each part is more than twice as large as
@@ -126,7 +135,11 @@ fn size(parts: &[Part]) -> (usize, u64) {
 fn join_small(parts: &mut Vec<Part>) {
     loop {
         parts.sort_by_key(|p| std::cmp::Reverse(p.set.len()));
-        let Some(i) = (1..parts.len().max(2) - 1).find(|&i| parts[i].set.len() <= 2 * parts[i + 1].set.len()) else { return };
+        let Some(i) =
+            (1..parts.len().max(2) - 1).find(|&i| parts[i].set.len() <= 2 * parts[i + 1].set.len())
+        else {
+            return;
+        };
         let pair = parts.drain(i..i + 2).collect();
         parts.push(Part::merged(pair, false));
     }
@@ -142,7 +155,8 @@ struct Held {
 impl Held {
     fn new(bytes: u64, mem: Option<std::sync::Arc<fetch::MemBudget>>) -> Held {
         if let Some(m) = &mem {
-            m.sets.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            m.sets
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
         }
         Held { bytes, mem }
     }
@@ -151,7 +165,8 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         if let Some(m) = &self.mem {
-            m.sets.fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+            m.sets
+                .fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -198,7 +213,6 @@ pub struct RunOptions {
     pub cli: bool,
 }
 
-
 pub struct Engine<'s, W: Write> {
     pub f: Fetch<'s>,
     frames: Vec<HashMap<String, Slot>>,
@@ -223,7 +237,11 @@ pub struct Engine<'s, W: Write> {
     /// The polygons of the last `(area)` clause, with its input set (weak:
     /// the set may go, the polygons then no longer match) and id
     /// (`Engine::shared_area_ctx`).
-    area_ctx_last: Option<(std::rc::Weak<Set>, Option<crate::model::Id>, Rc<area::AreaCtx>)>,
+    area_ctx_last: Option<(
+        std::rc::Weak<Set>,
+        Option<crate::model::Id>,
+        Rc<area::AreaCtx>,
+    )>,
     /// The cell ranges of those polygons per element kind and edge kind
     /// (`Engine::area_ranges`).
     area_ranges_last: Vec<(crate::store::Kind, bool, Rc<Vec<crate::geo::CodeRange>>)>,
@@ -238,7 +256,9 @@ pub struct Engine<'s, W: Write> {
 
 pub fn stmt_name(k: &StmtKind) -> &'static str {
     match k {
-        StmtKind::Query { types, filters } => query::standalone_name(types, filters).unwrap_or("query"),
+        StmtKind::Query { types, filters } => {
+            query::standalone_name(types, filters).unwrap_or("query")
+        }
         StmtKind::Union(_) => "union",
         StmtKind::Difference(..) => "difference",
         StmtKind::Recurse { .. } => "recurse",
@@ -282,9 +302,31 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
     let down = match &st.kind {
         StmtKind::Recurse { op, .. } => matches!(op, RecurseOp::Down | RecurseOp::DownRel),
         StmtKind::Query { types, filters } => {
-            let recurse = |f: &Filter| matches!(f, Filter::Recurse { kind: RecurseFilter::W | RecurseFilter::R, .. });
-            let tag = |f: &Filter| matches!(f, Filter::HasKey(_) | Filter::NotKey(_) | Filter::Eq(..) | Filter::Ne(..) | Filter::Regex { .. } | Filter::KeyRegex { .. } | Filter::NotKeyRegex(_));
-            !types.area && !types.derived && filters.iter().any(recurse) && filters.iter().all(|f| recurse(f) || tag(f))
+            let recurse = |f: &Filter| {
+                matches!(
+                    f,
+                    Filter::Recurse {
+                        kind: RecurseFilter::W | RecurseFilter::R,
+                        ..
+                    }
+                )
+            };
+            let tag = |f: &Filter| {
+                matches!(
+                    f,
+                    Filter::HasKey(_)
+                        | Filter::NotKey(_)
+                        | Filter::Eq(..)
+                        | Filter::Ne(..)
+                        | Filter::Regex { .. }
+                        | Filter::KeyRegex { .. }
+                        | Filter::NotKeyRegex(_)
+                )
+            };
+            !types.area
+                && !types.derived
+                && filters.iter().any(recurse)
+                && filters.iter().all(|f| recurse(f) || tag(f))
         }
         _ => false,
     };
@@ -295,7 +337,14 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
         None => st.into == into,
         Some(n) => {
             let stores = match &n.kind {
-                StmtKind::Query { .. } | StmtKind::Recurse { .. } | StmtKind::Union(_) | StmtKind::Difference(..) | StmtKind::Make { .. } | StmtKind::Convert { .. } | StmtKind::IsIn { .. } | StmtKind::MapToArea { .. } => true,
+                StmtKind::Query { .. }
+                | StmtKind::Recurse { .. }
+                | StmtKind::Union(_)
+                | StmtKind::Difference(..)
+                | StmtKind::Make { .. }
+                | StmtKind::Convert { .. }
+                | StmtKind::IsIn { .. }
+                | StmtKind::MapToArea { .. } => true,
                 StmtKind::Item { set } => *set != n.into,
                 _ => false,
             };
@@ -308,17 +357,30 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
 pub fn uses_areas(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
         StmtKind::IsIn { .. } | StmtKind::MapToArea { .. } => true,
-        StmtKind::Query { types, filters } => types.area || filters.iter().any(|f| matches!(f, Filter::Area { .. })),
+        StmtKind::Query { types, filters } => {
+            types.area || filters.iter().any(|f| matches!(f, Filter::Area { .. }))
+        }
         StmtKind::Union(v) => uses_areas(v),
-        StmtKind::Difference(a, b) => uses_areas(std::slice::from_ref(a)) || uses_areas(std::slice::from_ref(b)),
-        StmtKind::Foreach { body, .. } | StmtKind::For { body, .. } | StmtKind::Complete { body, .. } | StmtKind::Retro { body, .. } | StmtKind::Compare { body, .. } => uses_areas(body),
+        StmtKind::Difference(a, b) => {
+            uses_areas(std::slice::from_ref(a)) || uses_areas(std::slice::from_ref(b))
+        }
+        StmtKind::Foreach { body, .. }
+        | StmtKind::For { body, .. }
+        | StmtKind::Complete { body, .. }
+        | StmtKind::Retro { body, .. }
+        | StmtKind::Compare { body, .. } => uses_areas(body),
         StmtKind::If { then, els, .. } => uses_areas(then) || uses_areas(els),
         _ => false,
     })
 }
 
 /// Parse and run a query, writing the document to `w`.
-pub fn run<W: Write>(db: &Db, src: &str, w: W, opts: &RunOptions) -> std::result::Result<Printer<W>, (Option<Printer<W>>, RunError)> {
+pub fn run<W: Write>(
+    db: &Db,
+    src: &str,
+    w: W,
+    opts: &RunOptions,
+) -> std::result::Result<Printer<W>, (Option<Printer<W>>, RunError)> {
     let script = match crate::ql::parse(src) {
         Ok(s) => s,
         Err(e) => return Err((None, RunError::Rejected(e.to_string()))),
@@ -371,7 +433,13 @@ fn cpus() -> usize {
 /// (inside a container too). Read once; `cpus()` if unknown.
 fn host_cpus() -> usize {
     static HOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *HOST.get_or_init(|| std::fs::read_to_string("/sys/devices/system/cpu/online").ok().and_then(|s| count_cpus(&s)).unwrap_or_else(cpus).max(cpus()))
+    *HOST.get_or_init(|| {
+        std::fs::read_to_string("/sys/devices/system/cpu/online")
+            .ok()
+            .and_then(|s| count_cpus(&s))
+            .unwrap_or_else(cpus)
+            .max(cpus())
+    })
 }
 
 /// Number of CPUs in a list such as `0-23` or `0-3,8-11,16`.
@@ -379,7 +447,12 @@ fn count_cpus(list: &str) -> Option<usize> {
     let mut n = 0;
     for part in list.trim().split(',') {
         n += match part.split_once('-') {
-            Some((a, b)) => b.parse::<usize>().ok()?.checked_sub(a.parse::<usize>().ok()?)? + 1,
+            Some((a, b)) => {
+                b.parse::<usize>()
+                    .ok()?
+                    .checked_sub(a.parse::<usize>().ok()?)?
+                    + 1
+            }
             None => part.parse::<usize>().map(|_| 1).ok()?,
         };
     }
@@ -394,11 +467,18 @@ fn runnable() -> usize {
     static CHECKED: AtomicU64 = AtomicU64::new(0);
     static RUNNABLE: AtomicU64 = AtomicU64::new(0);
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1;
     let last = CHECKED.load(Ordering::Relaxed);
     if last == 0 || now.saturating_sub(last) >= 50 {
         CHECKED.store(now, Ordering::Relaxed);
-        let n = std::fs::read_to_string("/proc/loadavg").ok().and_then(|s| s.split_whitespace().nth(3)?.split('/').next()?.parse().ok()).unwrap_or(0);
+        let n = std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(3)?.split('/').next()?.parse().ok())
+            .unwrap_or(0);
         RUNNABLE.store(n, Ordering::Relaxed);
     }
     RUNNABLE.load(Ordering::Relaxed) as usize
@@ -450,11 +530,19 @@ fn parallel_ok() -> bool {
         return false;
     }
     let threads = threads();
-    let ok = spread(Load { threads, active, cpus: cpus(), host_cpus: host_cpus(), runnable: runnable() });
+    let ok = spread(Load {
+        threads,
+        active,
+        cpus: cpus(),
+        host_cpus: host_cpus(),
+        runnable: runnable(),
+    });
     if ok {
         // The pool starts on first use (fails harmlessly if already built).
         POOL.call_once(|| {
-            let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).build_global();
+            let _ = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build_global();
         });
     }
     ok
@@ -505,7 +593,12 @@ impl Drop for StopOnPanic<'_> {
 /// `f` over `items`, each result handed to `sink` in input order; stops at
 /// the first error. All parallel work of a query goes through here
 /// (`par_parts`).
-pub fn par_run<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: impl Fn(&I) -> std::result::Result<T, E> + Sync, mut sink: impl FnMut(T) -> std::result::Result<(), E>) -> std::result::Result<(), E> {
+pub fn par_run<I: Sync, T: Send, E: Send>(
+    items: &[I],
+    min: usize,
+    f: impl Fn(&I) -> std::result::Result<T, E> + Sync,
+    mut sink: impl FnMut(T) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     for part in par_parts(items, min, &f, &mut sink)? {
         for r in part {
             sink(r)?;
@@ -517,10 +610,11 @@ pub fn par_run<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: impl Fn(&I
 /// `f` over `items`, results in input order (`par_parts`).
 pub fn par_map<I: Sync, T: Send>(items: &[I], min: usize, f: impl Fn(&I) -> T + Sync) -> Vec<T> {
     let mut out = Vec::with_capacity(items.len());
-    let parts: std::result::Result<Vec<Vec<T>>, std::convert::Infallible> = par_parts(items, min, &|it| Ok(f(it)), |r| {
-        out.push(r);
-        Ok(())
-    });
+    let parts: std::result::Result<Vec<Vec<T>>, std::convert::Infallible> =
+        par_parts(items, min, &|it| Ok(f(it)), |r| {
+            out.push(r);
+            Ok(())
+        });
     let Ok(parts) = parts;
     for part in parts {
         out.extend(part);
@@ -551,9 +645,14 @@ pub fn par_map<I: Sync, T: Send>(items: &[I], min: usize, f: impl Fn(&I) -> T + 
 /// tasks never wait for each other: a pool thread that waits (as in a
 /// rayon join) runs any queued job meanwhile, also the whole section of
 /// another query, and the section it waits in ends only after that.
-pub fn par_parts<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: &(impl Fn(&I) -> std::result::Result<T, E> + Sync), mut one: impl FnMut(T) -> std::result::Result<(), E>) -> std::result::Result<Vec<Vec<T>>, E> {
-    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+pub fn par_parts<I: Sync, T: Send, E: Send>(
+    items: &[I],
+    min: usize,
+    f: &(impl Fn(&I) -> std::result::Result<T, E> + Sync),
+    mut one: impl FnMut(T) -> std::result::Result<(), E>,
+) -> std::result::Result<Vec<Vec<T>>, E> {
     use std::sync::Mutex;
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
     if items.len() < min.max(2) || rayon::current_thread_index().is_some() {
         // small, or a section inside a section: on a pool thread it would
         // have to wait for the others (see above)
@@ -611,7 +710,8 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: &(impl F
             let turn = *started.get_or_init(std::time::Instant::now);
             let mut mine = Vec::new();
             let mut k = 1;
-            'runs: while !stop.load(Relaxed) && (ON_POOL.load(Relaxed) < 2 || turn.elapsed() < TURN) {
+            'runs: while !stop.load(Relaxed) && (ON_POOL.load(Relaxed) < 2 || turn.elapsed() < TURN)
+            {
                 // toward the end, at most half the share of a thread
                 // of what is left: the last runs end about together
                 let left = n.saturating_sub(next.load(Relaxed));
@@ -627,7 +727,10 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: &(impl F
                     match f(it) {
                         Ok(r) => part.push(r),
                         Err(e) => {
-                            failed.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(e);
+                            failed
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .get_or_insert(e);
                             stop.store(true, Relaxed);
                             break 'runs;
                         }
@@ -667,14 +770,29 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(items: &[I], min: usize, f: &(impl F
     Ok(parts.into_iter().map(|p| p.1).collect())
 }
 
-pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOptions, jsonp: bool) -> std::result::Result<Printer<W>, (Option<Printer<W>>, RunError)> {
+pub fn run_script<W: Write>(
+    snap: &Snapshot,
+    script: Script,
+    w: W,
+    opts: &RunOptions,
+    jsonp: bool,
+) -> std::result::Result<Printer<W>, (Option<Printer<W>>, RunError)> {
     let mut script = script;
     query::fuse_filter_pairs(&mut script.stmts);
     ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _active = ActiveGuard;
     let area_level = uses_areas(&script.stmts);
     let ts = snap.info("osm_base").ok().flatten().unwrap_or_default();
-    let area_ts = if area_level { Some(snap.info("area_base").ok().flatten().unwrap_or_else(|| ts.clone())) } else { None };
+    let area_ts = if area_level {
+        Some(
+            snap.info("area_base")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| ts.clone()),
+        )
+    } else {
+        None
+    };
     let mut timeout = script.settings.timeout;
     if let Some(m) = opts.max_timeout {
         timeout = timeout.min(m);
@@ -691,8 +809,15 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     let started = Instant::now();
     let mut fetch = Fetch::new(snap);
     let settings = script.settings;
-    let mem = std::sync::Arc::new(fetch::MemBudget::new(memory_limit(settings.maxsize, opts.max_maxsize)));
-    fetch.limits = fetch::Limits { deadline: Some(started + Duration::from_secs(timeout as u64)), cancel: opts.cancel.clone(), mem: Some(mem) };
+    let mem = std::sync::Arc::new(fetch::MemBudget::new(memory_limit(
+        settings.maxsize,
+        opts.max_maxsize,
+    )));
+    fetch.limits = fetch::Limits {
+        deadline: Some(started + Duration::from_secs(timeout as u64)),
+        cancel: opts.cancel.clone(),
+        mem: Some(mem),
+    };
     fetch::set_thread_limits(fetch.limits.clone());
     p.set_limits(&fetch.limits);
     let mut eng = Engine {
@@ -739,7 +864,12 @@ pub fn run_script<W: Write>(snap: &Snapshot, script: Script, w: W, opts: &RunOpt
     if let Err(e) = eng.p.footer() {
         // the footer writes the last block of a PBF file
         if *eng.p.format() == OutFormat::Pbf {
-            return Err((Some(eng.p), RunError::Runtime(format!("runtime error: Query failed with the exception: {e}"))));
+            return Err((
+                Some(eng.p),
+                RunError::Runtime(format!(
+                    "runtime error: Query failed with the exception: {e}"
+                )),
+            ));
         }
         return Err((None, RunError::Io(e)));
     }
@@ -773,7 +903,9 @@ impl<'s, W: Write> Engine<'s, W> {
             self.exec_block(stmts)?;
             self.frames.last_mut().unwrap().clear();
             self.set_keys.clear();
-            self.action = diff::Action::CollectRhs { deletions: self.settings.augmented };
+            self.action = diff::Action::CollectRhs {
+                deletions: self.settings.augmented,
+            };
             self.f.set_time(self.diff_to);
         }
         self.exec_block(stmts)
@@ -803,15 +935,25 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// The diff set stored under `name`.
     fn lookup_diff(&self, name: &str) -> Option<Rc<diff::DiffSet>> {
-        self.frames.iter().rev().find_map(|f| f.get(name)).and_then(|s| s.diff.clone())
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|f| f.get(name))
+            .and_then(|s| s.diff.clone())
     }
 
     /// Store the result of `compare`.
     fn set_diff(&mut self, name: &str, d: diff::DiffSet) {
         self.set_keys.remove(name);
         let bytes = d.approx_bytes();
-        let slot = Slot { diff: Some(Rc::new(d)), ..self.slot(Rc::default(), bytes) };
-        self.frames.last_mut().unwrap().insert(name.to_string(), slot);
+        let slot = Slot {
+            diff: Some(Rc::new(d)),
+            ..self.slot(Rc::default(), bytes)
+        };
+        self.frames
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), slot);
     }
 
     pub fn get(&self, name: &str) -> Rc<Set> {
@@ -819,7 +961,12 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn lookup_from(&self, depth: usize, name: &str) -> Option<&Rc<Set>> {
-        self.frames[..depth].iter().rev().find_map(|f| f.get(name)).filter(|s| s.diff.is_none()).map(|s| &s.whole().set)
+        self.frames[..depth]
+            .iter()
+            .rev()
+            .find_map(|f| f.get(name))
+            .filter(|s| s.diff.is_none())
+            .map(|s| &s.whole().set)
     }
 
     pub fn set(&mut self, name: &str, s: Set) {
@@ -844,11 +991,20 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn single(part: Part) -> Slot {
-        Slot { value: StoredSet::Single(part), diff: None }
+        Slot {
+            value: StoredSet::Single(part),
+            diff: None,
+        }
     }
 
     fn stored(&self, list: Vec<Part>) -> Slot {
-        Slot { value: StoredSet::Union(Rc::new(Parts { list: list.into(), whole: Default::default() })), diff: None }
+        Slot {
+            value: StoredSet::Union(Rc::new(Parts {
+                list: list.into(),
+                whole: Default::default(),
+            })),
+            diff: None,
+        }
     }
 
     /// Count bytes against the memory limit until the result is dropped.
@@ -861,7 +1017,10 @@ impl<'s, W: Write> Engine<'s, W> {
     /// frame share its elements and count once.
     fn set_slot(&mut self, name: &str, slot: Slot) {
         self.set_keys.remove(name);
-        self.frames.last_mut().unwrap().insert(name.to_string(), slot);
+        self.frames
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), slot);
     }
 
     fn lookup_slot(&self, name: &str) -> Option<&Slot> {
@@ -869,10 +1028,21 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn interrupted_message(&self) -> String {
-        if self.f.limits.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+        if self
+            .f
+            .limits
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
             return "Query cancelled: the client closed the connection.".into();
         }
-        format!("Query timed out in \"{}\" at line {} after {} seconds.", self.cur_stmt.0, self.cur_stmt.1, self.started.elapsed().as_secs())
+        format!(
+            "Query timed out in \"{}\" at line {} after {} seconds.",
+            self.cur_stmt.0,
+            self.cur_stmt.1,
+            self.started.elapsed().as_secs()
+        )
     }
 
     /// Periodic resource check (timeout and cancellation).
@@ -891,12 +1061,19 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn out_of_memory_message(&self) -> String {
-        format!("Query run out of memory using about {} MB of RAM.", self.memory_limit() >> 20)
+        format!(
+            "Query run out of memory using about {} MB of RAM.",
+            self.memory_limit() >> 20
+        )
     }
 
     /// Bytes of the stored sets.
     fn stored_bytes(&self) -> u64 {
-        self.f.limits.mem.as_ref().map_or(0, |m| m.sets.load(std::sync::atomic::Ordering::Relaxed))
+        self.f
+            .limits
+            .mem
+            .as_ref()
+            .map_or(0, |m| m.sets.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Forget what the last statement decoded.
@@ -908,7 +1085,12 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// Fail when the stored sets plus `extra` bytes exceed the memory limit.
     pub fn check_memory(&self, extra: u64) -> Result<()> {
-        if self.stored_bytes().saturating_add(self.area_kept_bytes).saturating_add(extra) > self.memory_limit() {
+        if self
+            .stored_bytes()
+            .saturating_add(self.area_kept_bytes)
+            .saturating_add(extra)
+            > self.memory_limit()
+        {
             return Err(Abort(self.out_of_memory_message()).into());
         }
         Ok(())
@@ -945,7 +1127,9 @@ impl<'s, W: Write> Engine<'s, W> {
                 self.set(&s.into, r);
             }
             StmtKind::Out { input, opts } => match self.action {
-                diff::Action::CollectLhs | diff::Action::CollectRhs { .. } => self.print_comparison(s, input, opts)?,
+                diff::Action::CollectLhs | diff::Action::CollectRhs { .. } => {
+                    self.print_comparison(s, input, opts)?
+                }
                 action => {
                     let inp = self.get(input);
                     self.p.action = action.element_frame();
@@ -954,9 +1138,26 @@ impl<'s, W: Write> Engine<'s, W> {
                     r?;
                 }
             },
-            StmtKind::Foreach { input, var, body } => self.foreach(input, var.as_deref().unwrap_or("_"), body)?,
-            StmtKind::Complete { input, var, limit, body } => self.complete(input, var.as_deref().unwrap_or("_"), limit.unwrap_or(4096), body)?,
-            StmtKind::For { input, var, key, body } => self.for_loop(input, var.as_deref().unwrap_or("_"), key, body)?,
+            StmtKind::Foreach { input, var, body } => {
+                self.foreach(input, var.as_deref().unwrap_or("_"), body)?
+            }
+            StmtKind::Complete {
+                input,
+                var,
+                limit,
+                body,
+            } => self.complete(
+                input,
+                var.as_deref().unwrap_or("_"),
+                limit.unwrap_or(4096),
+                body,
+            )?,
+            StmtKind::For {
+                input,
+                var,
+                key,
+                body,
+            } => self.for_loop(input, var.as_deref().unwrap_or("_"), key, body)?,
             StmtKind::If { cond, then, els } => {
                 let v = self.eval_global(cond)?;
                 if eval::num::truthy(&v) {
@@ -969,7 +1170,11 @@ impl<'s, W: Write> Engine<'s, W> {
                 let r = self.make(name, entries)?;
                 self.set(&s.into, r);
             }
-            StmtKind::Convert { input, name, entries } => {
+            StmtKind::Convert {
+                input,
+                name,
+                entries,
+            } => {
                 let inp = self.get(input);
                 let r = self.convert(&inp, name, entries)?;
                 self.set(&s.into, r);
@@ -988,8 +1193,12 @@ impl<'s, W: Write> Engine<'s, W> {
                 let r = self.timeline(*etype, *id, *version)?;
                 self.set(&s.into, r);
             }
-            StmtKind::Compare { input, delta, body } => self.compare(s, input, delta.as_ref(), body)?,
-            StmtKind::Unsupported(name) => return Err(Abort(format!("The statement \"{name}\" is not supported.")).into()),
+            StmtKind::Compare { input, delta, body } => {
+                self.compare(s, input, delta.as_ref(), body)?
+            }
+            StmtKind::Unsupported(name) => {
+                return Err(Abort(format!("The statement \"{name}\" is not supported.")).into());
+            }
         }
         self.cur_stmt = (stmt_name(&s.kind), s.line);
         self.check()?;
@@ -1003,7 +1212,11 @@ impl<'s, W: Write> Engine<'s, W> {
         let v = if self.frames[caller].contains_key(name) {
             self.frames[caller].remove(name)
         } else {
-            self.frames[..caller].iter().rev().find_map(|f| f.get(name)).cloned()
+            self.frames[..caller]
+                .iter()
+                .rev()
+                .find_map(|f| f.get(name))
+                .cloned()
         };
         match v {
             Some(slot) => self.set_slot(name, slot),
@@ -1054,13 +1267,19 @@ impl<'s, W: Write> Engine<'s, W> {
             let off = KNOWN_OFF.get();
             #[cfg(not(test))]
             let off = false;
-            if !off && !self.f.has_read_history() && union_only_reads(st, stmts.get(i + 1), into) && !(parts.is_empty() && acc.is_none()) {
+            if !off
+                && !self.f.has_read_history()
+                && union_only_reads(st, stmts.get(i + 1), into)
+                && !(parts.is_empty() && acc.is_none())
+            {
                 self.known = acc.iter().chain(&parts).map(|p| p.set.clone()).collect();
             }
             let done = self.exec(st);
             self.known.clear();
             done?;
-            let Some(slot) = self.lookup_set_slot(&st.into).cloned() else { continue };
+            let Some(slot) = self.lookup_set_slot(&st.into).cloned() else {
+                continue;
+            };
             if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
@@ -1075,9 +1294,13 @@ impl<'s, W: Write> Engine<'s, W> {
             // Past half the limit the parts are merged once they are a
             // quarter of the merged ones or 256 MiB: parts that add little
             // do not each cost a merge.
-            let large = self.stored_bytes() > self.memory_limit() / 2 && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
+            let large = self.stored_bytes() > self.memory_limit() / 2
+                && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
             // the end merges the last part without a copy
-            if i + 1 == stmts.len() || (acc.is_none() && parts.len() == 1) || (!many && !large && parts_bytes <= self.memory_limit() / 4) {
+            if i + 1 == stmts.len()
+                || (acc.is_none() && parts.len() == 1)
+                || (!many && !large && parts_bytes <= self.memory_limit() / 4)
+            {
                 continue;
             }
             let all = acc.take().into_iter().chain(parts.drain(..)).collect();
@@ -1114,8 +1337,11 @@ impl<'s, W: Write> Engine<'s, W> {
     fn can_wait(&self, parts: &[Part]) -> bool {
         const LARGE: usize = 100;
         let large = parts.iter().map(|p| p.set.len()).max().unwrap_or(0);
-        parts.len() > 1 && large >= LARGE && (size(parts).0 - large) * 4 <= large
-            && !self.f.has_read_history() && parts.iter().all(|p| p.set.derived.is_empty())
+        parts.len() > 1
+            && large >= LARGE
+            && (size(parts).0 - large) * 4 <= large
+            && !self.f.has_read_history()
+            && parts.iter().all(|p| p.set.derived.is_empty())
             && self.stored_bytes() <= self.memory_limit() / 4
     }
 
@@ -1131,7 +1357,10 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn foreach(&mut self, input: &str, var: &str, body: &[Stmt]) -> Result<()> {
-        let src = self.lookup_set_slot(input).cloned().unwrap_or_else(|| self.slot(Rc::default(), 0));
+        let src = self
+            .lookup_set_slot(input)
+            .cloned()
+            .unwrap_or_else(|| self.slot(Rc::default(), 0));
         self.set_rc(var, Rc::default());
         self.frames.push(HashMap::new());
         let elems = eval::ordered(&src.whole().set);
@@ -1182,15 +1411,25 @@ pub(crate) mod tests {
 
     #[test]
     fn default_memory_limit() {
-        let limit = |q, cap| super::memory_limit(crate::ql::parse(q).unwrap().settings.maxsize, cap);
+        let limit =
+            |q, cap| super::memory_limit(crate::ql::parse(q).unwrap().settings.maxsize, cap);
         let plain = "node(1);out;";
         assert_eq!(limit(plain, None), 2 << 30);
         assert_eq!(limit(plain, Some(4 << 30)), 2 << 30);
         assert_eq!(limit(plain, Some(100 << 20)), 110 << 20);
         let size = 512u64 << 20;
-        assert_eq!(limit("[maxsize:512Mi];node(1);out;", None), size + size / 10);
-        assert_eq!(limit(r#"<osm-script element-limit="536870912"/>"#, None), size + size / 10);
-        assert_eq!(limit("[maxsize:3Gi];node(1);out;", Some(100 << 20)), 110 << 20);
+        assert_eq!(
+            limit("[maxsize:512Mi];node(1);out;", None),
+            size + size / 10
+        );
+        assert_eq!(
+            limit(r#"<osm-script element-limit="536870912"/>"#, None),
+            size + size / 10
+        );
+        assert_eq!(
+            limit("[maxsize:3Gi];node(1);out;", Some(100 << 20)),
+            110 << 20
+        );
     }
 
     /// The tests that time sections beside a long one run one at a time,
@@ -1217,8 +1456,13 @@ pub(crate) mod tests {
     fn par_map_nested() {
         let outer: Vec<u64> = (0..32).collect();
         let inner: Vec<u64> = (0..10_000).collect();
-        let got = par_map(&outer, 2, |&k| par_map(&inner, 2, |x| x + k).iter().sum::<u64>());
-        let want: Vec<u64> = outer.iter().map(|&k| inner.iter().map(|x| x + k).sum()).collect();
+        let got = par_map(&outer, 2, |&k| {
+            par_map(&inner, 2, |x| x + k).iter().sum::<u64>()
+        });
+        let want: Vec<u64> = outer
+            .iter()
+            .map(|&k| inner.iter().map(|x| x + k).sum())
+            .collect();
         assert_eq!(got, want);
     }
 
@@ -1228,23 +1472,42 @@ pub(crate) mod tests {
     fn par_run_stops_at_the_first_error() {
         let items: Vec<u32> = (0..200_000).collect();
         let mut sunk = Vec::new();
-        let r = par_run(&items, 8, |&x| if x == 5000 { Err(x) } else { Ok(x) }, |x| {
-            sunk.push(x);
-            Ok(())
-        });
+        let r = par_run(
+            &items,
+            8,
+            |&x| if x == 5000 { Err(x) } else { Ok(x) },
+            |x| {
+                sunk.push(x);
+                Ok(())
+            },
+        );
         assert_eq!(r, Err(5000));
-        assert!(sunk.iter().copied().eq(0..sunk.len() as u32) && sunk.len() <= 5000, "{}", sunk.len());
+        assert!(
+            sunk.iter().copied().eq(0..sunk.len() as u32) && sunk.len() <= 5000,
+            "{}",
+            sunk.len()
+        );
         let mut n = 0;
-        let r = par_run(&items, 8, |&x| Ok::<u32, u32>(x), |x| {
-            n += 1;
-            if x == 7 { Err(x) } else { Ok(()) }
-        });
+        let r = par_run(
+            &items,
+            8,
+            |&x| Ok::<u32, u32>(x),
+            |x| {
+                n += 1;
+                if x == 7 { Err(x) } else { Ok(()) }
+            },
+        );
         assert_eq!((r, n), (Err(7), 8));
         // below `min`: on this thread
-        let r: Result<(), ()> = par_run(&items[..7], 8, |_| {
-            assert!(rayon::current_thread_index().is_none());
-            Ok(())
-        }, |_| Ok(()));
+        let r: Result<(), ()> = par_run(
+            &items[..7],
+            8,
+            |_| {
+                assert!(rayon::current_thread_index().is_none());
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         assert!(r.is_ok());
     }
 
@@ -1318,14 +1581,21 @@ pub(crate) mod tests {
             });
             assert!(got.iter().copied().eq(items.iter().map(|x| x + 1)));
         });
-        assert!(!busy || (on_pool.load(SeqCst) && long_running), "{} {long_running}", on_pool.load(SeqCst));
+        assert!(
+            !busy || (on_pool.load(SeqCst) && long_running),
+            "{} {long_running}",
+            on_pool.load(SeqCst)
+        );
     }
 
     /// No active query (0 used to wrap in `active - 1`): the host has room.
     /// (`parallel_ok` keeps sections outside a query off the pool.)
     #[test]
     fn spread_without_an_active_query() {
-        assert!(spread(Load { active: 0, ..HOST24 }));
+        assert!(spread(Load {
+            active: 0,
+            ..HOST24
+        }));
     }
 
     /// A section that has to go to the pool beside the long section of
@@ -1376,7 +1646,13 @@ pub(crate) mod tests {
     }
 
     /// A pool of 8 on a host of 24 CPUs without a quota, one query.
-    const HOST24: Load = Load { threads: 8, active: 1, cpus: 24, host_cpus: 24, runnable: 1 };
+    const HOST24: Load = Load {
+        threads: 8,
+        active: 1,
+        cpus: 24,
+        host_cpus: 24,
+        runnable: 1,
+    };
 
     /// The pool goes to work while the host has as many idle CPUs as the
     /// pool has threads: up to 17 runnable threads on 24 CPUs (16 others
@@ -1391,15 +1667,44 @@ pub(crate) mod tests {
             assert!(!spread(Load { runnable, ..HOST24 }), "{runnable}");
         }
         // 16 CPUs: up to 9 runnable
-        assert!(spread(Load { host_cpus: 16, cpus: 16, runnable: 9, ..HOST24 }));
-        assert!(!spread(Load { host_cpus: 16, cpus: 16, runnable: 10, ..HOST24 }));
+        assert!(spread(Load {
+            host_cpus: 16,
+            cpus: 16,
+            runnable: 9,
+            ..HOST24
+        }));
+        assert!(!spread(Load {
+            host_cpus: 16,
+            cpus: 16,
+            runnable: 10,
+            ..HOST24
+        }));
         // a pool larger than the CPUs needs them all idle
-        assert!(spread(Load { host_cpus: 4, cpus: 4, runnable: 1, ..HOST24 }));
-        assert!(!spread(Load { host_cpus: 4, cpus: 4, runnable: 2, ..HOST24 }));
+        assert!(spread(Load {
+            host_cpus: 4,
+            cpus: 4,
+            runnable: 1,
+            ..HOST24
+        }));
+        assert!(!spread(Load {
+            host_cpus: 4,
+            cpus: 4,
+            runnable: 2,
+            ..HOST24
+        }));
         // 4 CPUs, a pool of 2 (the default): up to 3 runnable
-        let small = Load { threads: 2, active: 1, cpus: 4, host_cpus: 4, runnable: 3 };
+        let small = Load {
+            threads: 2,
+            active: 1,
+            cpus: 4,
+            host_cpus: 4,
+            runnable: 3,
+        };
         assert!(spread(small));
-        assert!(!spread(Load { runnable: 4, ..small }));
+        assert!(!spread(Load {
+            runnable: 4,
+            ..small
+        }));
     }
 
     /// Queries in this process: at most half as many as the pool has
@@ -1407,20 +1712,36 @@ pub(crate) mod tests {
     #[test]
     fn spread_with_other_queries() {
         for active in 1..=4 {
-            assert!(spread(Load { active, runnable: active + 2, ..HOST24 }), "{active}");
+            assert!(
+                spread(Load {
+                    active,
+                    runnable: active + 2,
+                    ..HOST24
+                }),
+                "{active}"
+            );
         }
-        assert!(!spread(Load { active: 5, ..HOST24 }));
+        assert!(!spread(Load {
+            active: 5,
+            ..HOST24
+        }));
         // a quota of 8 CPUs (a container with --cpus 8) and a pool of 8:
         // one query only; the host does not matter
         let quota = Load { cpus: 8, ..HOST24 };
         assert!(spread(quota));
         assert!(!spread(Load { active: 2, ..quota }));
         // the default pool of half the quota: up to 2 queries
-        let half = Load { threads: 4, ..quota };
+        let half = Load {
+            threads: 4,
+            ..quota
+        };
         assert!(spread(Load { active: 2, ..half }));
         assert!(!spread(Load { active: 3, ..half }));
         // a pool of one thread never spreads
-        assert!(!spread(Load { threads: 1, ..HOST24 }));
+        assert!(!spread(Load {
+            threads: 1,
+            ..HOST24
+        }));
     }
 
     /// More runnable threads or queries never turn a refusal into a yes.
@@ -1432,10 +1753,27 @@ pub(crate) mod tests {
                     for active in 1..6 {
                         let mut was = true;
                         for runnable in 0..80 {
-                            let now = spread(Load { threads, active, cpus, host_cpus, runnable });
-                            assert!(was || !now, "{threads} {active} {cpus} {host_cpus} {runnable}");
+                            let now = spread(Load {
+                                threads,
+                                active,
+                                cpus,
+                                host_cpus,
+                                runnable,
+                            });
+                            assert!(
+                                was || !now,
+                                "{threads} {active} {cpus} {host_cpus} {runnable}"
+                            );
                             was = now;
-                            assert!(!now || spread(Load { threads, active: active.max(2) - 1, cpus, host_cpus, runnable }));
+                            assert!(
+                                !now || spread(Load {
+                                    threads,
+                                    active: active.max(2) - 1,
+                                    cpus,
+                                    host_cpus,
+                                    runnable
+                                })
+                            );
                         }
                     }
                 }

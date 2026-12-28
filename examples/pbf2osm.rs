@@ -9,8 +9,8 @@
 //! make size comparisons on real extracts meaningful.
 
 use overpass::model::format_timestamp;
-use overpass::output::escape_xml;
 use overpass::model::{ElemType, Id};
+use overpass::output::escape_xml;
 use overpass::update::{Elem, pbf};
 use std::collections::HashMap;
 use std::io::Write;
@@ -45,7 +45,11 @@ fn esc(s: &str) -> String {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let renumber = args.iter().any(|a| a == "--renumber");
-    let path = args.iter().find(|a| !a.starts_with("--")).expect("usage: pbf2osm [--renumber] <file.osm.pbf>").clone();
+    let path = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .expect("usage: pbf2osm [--renumber] <file.osm.pbf>")
+        .clone();
     let mut ren: Option<Renumber> = None;
     if renumber {
         // First pass: ids of the elements in the file, in file order.
@@ -63,7 +67,10 @@ fn main() -> anyhow::Result<()> {
     }
     let out = std::io::stdout();
     let mut w = std::io::BufWriter::new(out.lock());
-    writeln!(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">")?;
+    writeln!(
+        w,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">"
+    )?;
     pbf::read(std::path::Path::new(&path), false, |mut c| {
         if let Some(r) = ren.as_mut() {
             match &mut c.elem {
@@ -89,7 +96,12 @@ fn main() -> anyhow::Result<()> {
         }
         let meta = match &c.meta {
             Some(m) => {
-                let mut s = format!(" version=\"{}\" timestamp=\"{}\" changeset=\"{}\"", m.version, format_timestamp(m.timestamp), m.changeset);
+                let mut s = format!(
+                    " version=\"{}\" timestamp=\"{}\" changeset=\"{}\"",
+                    m.version,
+                    format_timestamp(m.timestamp),
+                    m.changeset
+                );
                 if m.uid != 0 {
                     s.push_str(&format!(" uid=\"{}\"", m.uid));
                     if let Some(u) = &c.user {
@@ -100,12 +112,27 @@ fn main() -> anyhow::Result<()> {
             }
             None => String::new(),
         };
-        let tags = |t: &overpass::model::Tags| t.iter().map(|(k, v)| format!("\n    <tag k=\"{}\" v=\"{}\"/>", esc(k), esc(v))).collect::<String>();
+        let tags = |t: &overpass::model::Tags| {
+            t.iter()
+                .map(|(k, v)| format!("\n    <tag k=\"{}\" v=\"{}\"/>", esc(k), esc(v)))
+                .collect::<String>()
+        };
         match &c.elem {
             Elem::Node(n) => {
                 let t = tags(&n.tags);
-                write!(w, "  <node id=\"{}\"{} lat=\"{:.7}\" lon=\"{:.7}\"", n.id, meta, n.pos.lat(), n.pos.lon())?;
-                if t.is_empty() { writeln!(w, "/>")? } else { writeln!(w, ">{t}\n  </node>")? }
+                write!(
+                    w,
+                    "  <node id=\"{}\"{} lat=\"{:.7}\" lon=\"{:.7}\"",
+                    n.id,
+                    meta,
+                    n.pos.lat(),
+                    n.pos.lon()
+                )?;
+                if t.is_empty() {
+                    writeln!(w, "/>")?
+                } else {
+                    writeln!(w, ">{t}\n  </node>")?
+                }
             }
             Elem::Way(x) => {
                 write!(w, "  <way id=\"{}\"{}>", x.id, meta)?;
@@ -117,7 +144,13 @@ fn main() -> anyhow::Result<()> {
             Elem::Relation(r) => {
                 write!(w, "  <relation id=\"{}\"{}>", r.id, meta)?;
                 for m in &r.members {
-                    write!(w, "\n    <member type=\"{}\" ref=\"{}\" role=\"{}\"/>", m.mtype.name(), m.id, esc(&m.role))?;
+                    write!(
+                        w,
+                        "\n    <member type=\"{}\" ref=\"{}\" role=\"{}\"/>",
+                        m.mtype.name(),
+                        m.id,
+                        esc(&m.role)
+                    )?;
                 }
                 writeln!(w, "{}\n  </relation>", tags(&r.tags))?;
             }

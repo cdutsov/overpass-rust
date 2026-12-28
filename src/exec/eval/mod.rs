@@ -90,7 +90,11 @@ impl<'a> El<'a> {
             El::W(w) => w.tags.get(k),
             El::R(r) => r.tags.get(k),
             El::A(a) => a.tags.get(k),
-            El::D(d) => d.tags.iter().find(|(tk, _)| tk == k).map(|(_, v)| v.as_str()),
+            El::D(d) => d
+                .tags
+                .iter()
+                .find(|(tk, _)| tk == k)
+                .map(|(_, v)| v.as_str()),
         }
     }
 
@@ -148,7 +152,9 @@ pub fn ordered(s: &Set) -> Vec<El<'_>> {
 /// Whether an expression calls one of the element functions `names`.
 fn calls_any(e: &Expr, names: &[&str]) -> bool {
     match e {
-        Expr::Call(name, args) => names.contains(&name.as_str()) || args.iter().any(|a| calls_any(a, names)),
+        Expr::Call(name, args) => {
+            names.contains(&name.as_str()) || args.iter().any(|a| calls_any(a, names))
+        }
         Expr::Agg { args, .. } => args.iter().any(|a| calls_any(a, names)),
         Expr::Unary(_, a) => calls_any(a, names),
         Expr::Binary(_, a, b) => calls_any(a, names) || calls_any(b, names),
@@ -211,7 +217,10 @@ struct Chain {
 /// whole number of 1e-7 degrees, its 7 decimals print that number, and the
 /// double nearest to k/1e7 is the quotient of the two doubles.
 pub(super) fn printed_ll(p: crate::geo::Pt) -> (f64, f64) {
-    ((p.y as i64 - 910_000_000) as f64 / 1e7, p.ilon() as f64 / 1e7)
+    (
+        (p.y as i64 - 910_000_000) as f64 / 1e7,
+        p.ilon() as f64 / 1e7,
+    )
 }
 
 /// Levels from which a chain is searched by bisection.
@@ -220,11 +229,15 @@ const CHAIN_MIN: usize = 4;
 /// The coordinate, operator and literal of `lat()<1.5`, as `cmp_fast`
 /// compares them.
 fn coord_test(e: &Expr) -> Option<(bool, BinOp, f64)> {
-    let Expr::Binary(op, a, b) = e else { return None };
+    let Expr::Binary(op, a, b) = e else {
+        return None;
+    };
     if !matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
         return None;
     }
-    let (Expr::Call(name, args), Expr::Lit(lit)) = (&**a, &**b) else { return None };
+    let (Expr::Call(name, args), Expr::Lit(lit)) = (&**a, &**b) else {
+        return None;
+    };
     let lat = match name.as_str() {
         "lat" => true,
         "lon" => false,
@@ -248,14 +261,28 @@ fn holds(op: BinOp, x: f64, t: f64) -> bool {
 
 impl Chain {
     fn build(e: &Expr) -> Option<Chain> {
-        let Expr::Ternary(c, _, _) = e else { return None };
+        let Expr::Ternary(c, _, _) = e else {
+            return None;
+        };
         let (lat, op, _) = coord_test(c)?;
         let mut thresholds = Vec::new();
         let mut leaves = Some(Vec::new());
         let mut cur = e;
         while let Expr::Ternary(c, a, b) = cur {
             match coord_test(c) {
-                Some((l, o, t)) if l == lat && o == op && thresholds.last().is_none_or(|p| if matches!(op, BinOp::Lt | BinOp::Le) { *p <= t } else { *p >= t }) => thresholds.push(t),
+                Some((l, o, t))
+                    if l == lat
+                        && o == op
+                        && thresholds.last().is_none_or(|p| {
+                            if matches!(op, BinOp::Lt | BinOp::Le) {
+                                *p <= t
+                            } else {
+                                *p >= t
+                            }
+                        }) =>
+                {
+                    thresholds.push(t)
+                }
                 _ => break,
             }
             match (&**a, &mut leaves) {
@@ -271,7 +298,12 @@ impl Chain {
             (Expr::Lit(v), Some(l)) => l.push(v.clone()),
             _ => leaves = None,
         }
-        Some(Chain { lat, op, thresholds, leaves })
+        Some(Chain {
+            lat,
+            op,
+            thresholds,
+            leaves,
+        })
     }
 }
 
@@ -348,7 +380,11 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
 
     /// Fetch metadata for many elements at once.
     /// Batch-load what the expressions will need for these elements.
-    pub fn prefetch<'x>(&self, els: &[El], exprs: impl IntoIterator<Item = &'x Expr>) -> Result<()> {
+    pub fn prefetch<'x>(
+        &self,
+        els: &[El],
+        exprs: impl IntoIterator<Item = &'x Expr>,
+    ) -> Result<()> {
         let (mut meta, mut geom) = (false, false);
         for e in exprs {
             meta |= needs_meta(e);
@@ -402,16 +438,34 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     pub fn prefetch_meta(&self, els: &[El]) -> Result<()> {
-        self.load_meta(0, els.iter().filter_map(|e| if let El::N(n) = e { Some(*n) } else { None }).collect())?;
-        self.load_meta(1, els.iter().filter_map(|e| if let El::W(w) = e { Some(*w) } else { None }).collect())?;
-        self.load_meta(2, els.iter().filter_map(|e| if let El::R(r) = e { Some(*r) } else { None }).collect())
+        self.load_meta(
+            0,
+            els.iter()
+                .filter_map(|e| if let El::N(n) = e { Some(*n) } else { None })
+                .collect(),
+        )?;
+        self.load_meta(
+            1,
+            els.iter()
+                .filter_map(|e| if let El::W(w) = e { Some(*w) } else { None })
+                .collect(),
+        )?;
+        self.load_meta(
+            2,
+            els.iter()
+                .filter_map(|e| if let El::R(r) = e { Some(*r) } else { None })
+                .collect(),
+        )
     }
 
     fn load_meta<T: crate::update::Stored>(&self, code: u8, elems: Vec<&T>) -> Result<()> {
         let metas = self.eng.f.metas_of(&elems)?;
         let mut cache = self.meta_cache.borrow_mut();
         for e in elems {
-            cache.insert((code, e.id(), e.expires()), metas.get(&e.set_key()).copied());
+            cache.insert(
+                (code, e.id(), e.expires()),
+                metas.get(&e.set_key()).copied(),
+            );
         }
         Ok(())
     }
@@ -444,14 +498,20 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         let keys = match self.set_of(set) {
             None => Vec::new(),
             Some(s) => {
-                let mut ks: Vec<String> = ordered(&s).iter().flat_map(|e| e.keys()).map(String::from).collect();
+                let mut ks: Vec<String> = ordered(&s)
+                    .iter()
+                    .flat_map(|e| e.keys())
+                    .map(String::from)
+                    .collect();
                 ks.sort_unstable();
                 ks.dedup();
                 ks
             }
         };
         let keys = Rc::new(keys);
-        self.set_keys_cache.borrow_mut().insert(set.to_string(), keys.clone());
+        self.set_keys_cache
+            .borrow_mut()
+            .insert(set.to_string(), keys.clone());
         keys
     }
 
@@ -472,7 +532,11 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             El::N(n) => DGeom::Point((n.pos.lat(), n.pos.lon())),
             El::W(w) => {
                 let pos = self.eng.f.node_positions(&w.nodes)?;
-                let pts: Vec<Option<LatLon>> = w.nodes.iter().map(|n| pos.get(n).map(|p| (p.lat(), p.lon()))).collect();
+                let pts: Vec<Option<LatLon>> = w
+                    .nodes
+                    .iter()
+                    .map(|n| pos.get(n).map(|p| (p.lat(), p.lon())))
+                    .collect();
                 if pts.iter().all(|p| p.is_some()) {
                     DGeom::LineString(pts.into_iter().flatten().collect())
                 } else {
@@ -480,20 +544,40 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 }
             }
             El::R(r) => {
-                let nids: Vec<Id> = r.members.iter().filter(|m| m.mtype == ElemType::Node).map(|m| m.id).collect();
-                let wids: Vec<Id> = r.members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id).collect();
+                let nids: Vec<Id> = r
+                    .members
+                    .iter()
+                    .filter(|m| m.mtype == ElemType::Node)
+                    .map(|m| m.id)
+                    .collect();
+                let wids: Vec<Id> = r
+                    .members
+                    .iter()
+                    .filter(|m| m.mtype == ElemType::Way)
+                    .map(|m| m.id)
+                    .collect();
                 let npos = self.eng.f.node_positions(&nids)?;
                 let ways: FxHashMap<Id, Rc<Way>> = {
                     let cache = self.way_cache.borrow();
-                    let missing: Vec<Id> = wids.iter().filter(|id| !cache.contains_key(id)).copied().collect();
-                    let mut ways: FxHashMap<Id, Rc<Way>> = wids.iter().filter_map(|id| cache.get(id).map(|w| (*id, w.clone()))).collect();
+                    let missing: Vec<Id> = wids
+                        .iter()
+                        .filter(|id| !cache.contains_key(id))
+                        .copied()
+                        .collect();
+                    let mut ways: FxHashMap<Id, Rc<Way>> = wids
+                        .iter()
+                        .filter_map(|id| cache.get(id).map(|w| (*id, w.clone())))
+                        .collect();
                     drop(cache);
                     for w in self.eng.f.by_ids::<Way>(&missing)? {
                         ways.insert(w.id, Rc::new(w));
                     }
                     ways
                 };
-                let all_nd: Vec<Id> = ways.values().flat_map(|w| w.nodes.iter().copied()).collect();
+                let all_nd: Vec<Id> = ways
+                    .values()
+                    .flat_map(|w| w.nodes.iter().copied())
+                    .collect();
                 let wpos = self.eng.f.node_positions(&all_nd)?;
                 let lists: Vec<Vec<Option<LatLon>>> = r
                     .members
@@ -501,20 +585,30 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                     .map(|m| match m.mtype {
                         ElemType::Node => vec![npos.get(&m.id).map(|p| (p.lat(), p.lon()))],
                         ElemType::Way => match ways.get(&m.id) {
-                            Some(w) => w.nodes.iter().map(|n| wpos.get(n).map(|p| (p.lat(), p.lon()))).collect(),
+                            Some(w) => w
+                                .nodes
+                                .iter()
+                                .map(|n| wpos.get(n).map(|p| (p.lat(), p.lon())))
+                                .collect(),
                             None => vec![],
                         },
                         _ => vec![],
                     })
                     .collect();
-                let complete = lists.iter().all(|l| !l.is_empty() && l.iter().all(|p| p.is_some()));
+                let complete = lists
+                    .iter()
+                    .all(|l| !l.is_empty() && l.iter().all(|p| p.is_some()));
                 if complete {
                     DGeom::Collection(
                         lists
                             .into_iter()
                             .map(|l| {
                                 let pts: Vec<LatLon> = l.into_iter().flatten().collect();
-                                if pts.len() == 1 { DGeom::Point(pts[0]) } else { DGeom::LineString(pts) }
+                                if pts.len() == 1 {
+                                    DGeom::Point(pts[0])
+                                } else {
+                                    DGeom::LineString(pts)
+                                }
                             })
                             .collect(),
                     )
@@ -562,9 +656,14 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     /// comparison is the one `cmp_fast` makes. None for other ternaries
     /// and elements.
     fn chain(&self, e: &Expr, cx: Cx) -> Result<Option<V>> {
-        let Some(El::N(n)) = cx.el else { return Ok(None) };
-        let Expr::Ternary(c, _, _) = e else { return Ok(None) };
-        if !matches!(&**c, Expr::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) if matches!((&**a, &**b), (Expr::Call(..), Expr::Lit(_)))) {
+        let Some(El::N(n)) = cx.el else {
+            return Ok(None);
+        };
+        let Expr::Ternary(c, _, _) = e else {
+            return Ok(None);
+        };
+        if !matches!(&**c, Expr::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) if matches!((&**a, &**b), (Expr::Call(..), Expr::Lit(_))))
+        {
             return Ok(None);
         }
         #[cfg(test)]
@@ -582,9 +681,13 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             }
         };
         let Some(chain) = chain else { return Ok(None) };
-        let Some((la, lo)) = self.node_ll(n) else { return Ok(None) };
+        let Some((la, lo)) = self.node_ll(n) else {
+            return Ok(None);
+        };
         let x = if chain.lat { la } else { lo };
-        let i = chain.thresholds.partition_point(|t| !holds(chain.op, x, *t));
+        let i = chain
+            .thresholds
+            .partition_point(|t| !holds(chain.op, x, *t));
         #[cfg(test)]
         CHAIN_HITS.set(CHAIN_HITS.get() + 1);
         if let Some(leaves) = &chain.leaves {
@@ -592,7 +695,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         }
         let mut cur = e;
         for _ in 0..i {
-            let Expr::Ternary(_, _, b) = cur else { return Ok(None) };
+            let Expr::Ternary(_, _, b) = cur else {
+                return Ok(None);
+            };
             cur = b;
         }
         let branch = match cur {
@@ -610,11 +715,16 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     /// as doubles. The coordinate is the number its printed form reads as.
     /// None for every other comparison.
     fn cmp_fast(&self, op: BinOp, a: &Expr, b: &Expr, cx: Cx) -> Option<bool> {
-        if !matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+        if !matches!(
+            op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        ) {
             return None;
         }
         let coord = |e: &Expr| -> Option<f64> {
-            let Expr::Call(name, args) = e else { return None };
+            let Expr::Call(name, args) = e else {
+                return None;
+            };
             let lat = match name.as_str() {
                 "lat" => true,
                 "lon" => false,
@@ -667,7 +777,14 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 (Some(el), Some(k)) => el.tag(k).unwrap_or("").to_string(),
                 _ => String::new(),
             }),
-            Expr::SetProp { set, prop } => V::S(self.eng.set_keys.get(set).and_then(|m| m.get(prop)).cloned().unwrap_or_default()),
+            Expr::SetProp { set, prop } => V::S(
+                self.eng
+                    .set_keys
+                    .get(set)
+                    .and_then(|m| m.get(prop))
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
             Expr::Unary(op, a) => {
                 let v = self.s(a, cx)?;
                 V::S(match op {
@@ -700,19 +817,30 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 let t = match fast {
                     Some(t) => t,
                     None => {
-                        let Some(cv) = self.eval(c, cx)? else { return Ok(Some(V::S("0".into()))) };
+                        let Some(cv) = self.eval(c, cx)? else {
+                            return Ok(Some(V::S("0".into())));
+                        };
                         truthy(&cv.into_string())
                     }
                 };
                 let branch = if t { a } else { b };
                 return Ok(Some(self.eval(branch, cx)?.unwrap_or(V::S(String::new()))));
             }
-            Expr::Agg { set, name, args } => return self.aggregate(e, set.as_deref().unwrap_or("_"), name, args, cx),
+            Expr::Agg { set, name, args } => {
+                return self.aggregate(e, set.as_deref().unwrap_or("_"), name, args, cx);
+            }
             Expr::Call(name, args) => return self.call(name, args, cx),
         }))
     }
 
-    fn aggregate(&self, node: &Expr, set: &str, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
+    fn aggregate(
+        &self,
+        node: &Expr,
+        set: &str,
+        name: &str,
+        args: &[Expr],
+        cx: Cx,
+    ) -> Result<Option<V>> {
         let memo_key = (node as *const Expr as usize, cx.key.map(|k| k.to_string()));
         if let Some(v) = self.agg_cache.borrow().get(&memo_key) {
             return Ok(v.clone());
@@ -726,21 +854,40 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     /// aggregator, does not have a value at all.
     fn null_task(&self, e: &Expr) -> bool {
         match e {
-            Expr::Agg { set, name, args } => name != "count" && (self.set_of(set.as_deref().unwrap_or("_")).is_none() || args.first().is_some_and(|a| self.null_task(a))),
+            Expr::Agg { set, name, args } => {
+                name != "count"
+                    && (self.set_of(set.as_deref().unwrap_or("_")).is_none()
+                        || args.first().is_some_and(|a| self.null_task(a)))
+            }
             _ => false,
         }
     }
 
-    fn aggregate_uncached(&self, set: &str, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
+    fn aggregate_uncached(
+        &self,
+        set: &str,
+        name: &str,
+        args: &[Expr],
+        cx: Cx,
+    ) -> Result<Option<V>> {
         let Some(s) = self.set_of(set) else {
-            return Ok(if name == "count" { Some(V::S("0".into())) } else { None });
+            return Ok(if name == "count" {
+                Some(V::S("0".into()))
+            } else {
+                None
+            });
         };
         if name == "count" {
             let what = match args.first() {
                 Some(Expr::Lit(w)) => w.as_str(),
                 _ => "",
             };
-            let (n, w, r, d) = (s.nodes.len(), s.ways.len(), s.rels.len(), s.areas.len() + s.derived.len());
+            let (n, w, r, d) = (
+                s.nodes.len(),
+                s.ways.len(),
+                s.rels.len(),
+                s.areas.len() + s.derived.len(),
+            );
             let c = match what {
                 "nodes" => n,
                 "ways" => w,
@@ -754,7 +901,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             };
             return Ok(Some(V::S(c.to_string())));
         }
-        let Some(arg) = args.first() else { return Ok(None) };
+        let Some(arg) = args.first() else {
+            return Ok(None);
+        };
         if self.null_task(arg) {
             return Ok(None);
         }
@@ -764,17 +913,35 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             let mut parts = Vec::new();
             for el in &els {
                 self.tick()?;
-                if let Some(V::G(g)) = self.eval(arg, Cx { el: Some(*el), pos: None, key: cx.key })? {
+                if let Some(V::G(g)) = self.eval(
+                    arg,
+                    Cx {
+                        el: Some(*el),
+                        pos: None,
+                        key: cx.key,
+                    },
+                )? {
                     parts.push(g);
                 }
             }
-            return Ok(if parts.is_empty() { None } else { Some(V::G(DGeom::Collection(parts))) });
+            return Ok(if parts.is_empty() {
+                None
+            } else {
+                Some(V::G(DGeom::Collection(parts)))
+            });
         }
         let mut vals = Vec::with_capacity(els.len());
         let mut bytes = 0u64;
         for el in &els {
             self.tick()?;
-            let v = self.s(arg, Cx { el: Some(*el), pos: None, key: cx.key })?;
+            let v = self.s(
+                arg,
+                Cx {
+                    el: Some(*el),
+                    pos: None,
+                    key: cx.key,
+                },
+            )?;
             bytes += held(&v);
             self.hold(held(&v))?;
             vals.push(v);
@@ -799,7 +966,11 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 res.unwrap_or("").to_string()
             }
             "set" => {
-                let mut v: Vec<&str> = vals.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect();
+                let mut v: Vec<&str> = vals
+                    .iter()
+                    .map(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 v.sort_unstable();
                 v.dedup();
                 v.join(";")
@@ -836,20 +1007,27 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     fn call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
         let el = cx.el;
         Ok(Some(match name {
-            "keys" => V::L(el.map(|e| e.keys().into_iter().map(String::from).collect()).unwrap_or_default()),
+            "keys" => V::L(
+                el.map(|e| e.keys().into_iter().map(String::from).collect())
+                    .unwrap_or_default(),
+            ),
             "geom" => V::G(match el {
                 Some(e) => self.geom(e)?,
                 None => DGeom::Null,
             }),
             "pt" => V::G(self.point(args, cx)?),
-            "lstr" | "poly" | "center" | "trace" | "hull" => return self.geometry_call(name, args, cx),
+            "lstr" | "poly" | "center" | "trace" | "hull" => {
+                return self.geometry_call(name, args, cx);
+            }
             _ => V::S(self.string_call(name, args, cx)?),
         }))
     }
 
     fn string_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
         match name {
-            "version" | "timestamp" | "changeset" | "uid" | "user" => self.metadata_call(name, cx.el),
+            "version" | "timestamp" | "changeset" | "uid" | "user" => {
+                self.metadata_call(name, cx.el)
+            }
             "length" | "lat" | "lon" | "is_closed" => self.shape_call(name, cx.el),
             "per_member" | "per_vertex" => self.per_member(name, args, cx),
             "pos" | "mtype" | "ref" | "role" | "angle" => self.member_call(name, cx),
@@ -857,7 +1035,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 let v = self.string_arg(args.first(), cx)?;
                 Ok(string_function(name, &v))
             }
-            "lrs_in" | "lrs_isect" | "lrs_union" | "lrs_min" | "lrs_max" => self.list_call(name, args, cx),
+            "lrs_in" | "lrs_isect" | "lrs_union" | "lrs_min" | "lrs_max" => {
+                self.list_call(name, args, cx)
+            }
             _ => self.element_call(name, args, cx),
         }
     }
@@ -865,7 +1045,11 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     fn list_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
         let a = self.string_arg(args.first(), cx)?;
         if matches!(name, "lrs_min" | "lrs_max") {
-            return Ok(if a.is_empty() { String::new() } else { min_max(a.split(';').map(trim_buggy), name == "lrs_max", true) });
+            return Ok(if a.is_empty() {
+                String::new()
+            } else {
+                min_max(a.split(';').map(trim_buggy), name == "lrs_max", true)
+            });
         }
         let b = self.string_arg(args.get(1), cx)?;
         Ok(match name {
@@ -891,19 +1075,31 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             }
             "is_tag" => {
                 let k = self.string_arg(args.first(), cx)?;
-                if el.is_some_and(|e| e.tag(&k).is_some()) { "1" } else { "0" }.into()
+                if el.is_some_and(|e| e.tag(&k).is_some()) {
+                    "1"
+                } else {
+                    "0"
+                }
+                .into()
             }
             "id" => el.map(|e| e.key().1.to_string()).unwrap_or_default(),
             "type" => element_type(el),
             "count_tags" => el.map(|e| e.tag_count()).unwrap_or(0).to_string(),
-            "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => count_members(name, args, el).to_string(),
+            "count_members"
+            | "count_distinct_members"
+            | "count_by_role"
+            | "count_distinct_by_role" => count_members(name, args, el).to_string(),
             _ => return Err(self.eng.abort(format!("Function \"{name}\" not known"))),
         })
     }
 
     fn metadata_call(&self, name: &str, el: Option<El>) -> Result<String> {
-        let Some(e) = el else { return Ok(String::new()) };
-        let Some(m) = self.meta(e)? else { return Ok(String::new()) };
+        let Some(e) = el else {
+            return Ok(String::new());
+        };
+        let Some(m) = self.meta(e)? else {
+            return Ok(String::new());
+        };
         Ok(match name {
             "version" => m.version.to_string(),
             "timestamp" => format_timestamp(m.timestamp),
@@ -916,7 +1112,12 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     fn shape_call(&self, name: &str, el: Option<El>) -> Result<String> {
         Ok(match name {
             "is_closed" => match el {
-                Some(El::W(w)) => if !w.nodes.is_empty() && w.nodes.first() == w.nodes.last() { "1" } else { "0" }.into(),
+                Some(El::W(w)) => if !w.nodes.is_empty() && w.nodes.first() == w.nodes.last() {
+                    "1"
+                } else {
+                    "0"
+                }
+                .into(),
                 _ => "NaW".into(),
             },
             "length" => match el {
@@ -939,7 +1140,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     fn per_member(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
-        let Some(arg) = args.first() else { return Ok(String::new()) };
+        let Some(arg) = args.first() else {
+            return Ok(String::new());
+        };
         let positions = member_positions(name, cx.el);
         let mut parts = Vec::with_capacity(positions.len());
         // Nested calls multiply: three levels on a way of 2000 nodes
@@ -957,7 +1160,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     fn member_call(&self, name: &str, cx: Cx) -> Result<String> {
-        let Some(p) = cx.pos else { return Ok(String::new()) };
+        let Some(p) = cx.pos else {
+            return Ok(String::new());
+        };
         Ok(match (name, cx.el) {
             ("pos", _) => (p + 1).to_string(),
             ("mtype", Some(El::W(_))) => "node".into(),
@@ -972,7 +1177,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         let la = self.string_arg(args.first(), cx)?;
         let lo = self.string_arg(args.get(1), cx)?;
         Ok(match (dbl(&la), dbl(&lo)) {
-            (Some(a), Some(o)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&o) => DGeom::Point((a, o)),
+            (Some(a), Some(o)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&o) => {
+                DGeom::Point((a, o))
+            }
             _ => DGeom::Null,
         })
     }
@@ -986,7 +1193,9 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                 gs.push(g);
             }
         }
-        let Some(g) = geometry_function(name, &gs) else { return Ok(None) };
+        let Some(g) = geometry_function(name, &gs) else {
+            return Ok(None);
+        };
         // Geometry algorithms stop early when the query runs out of
         // time or memory.
         self.eng.check()?;
@@ -1008,10 +1217,16 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             DGeom::PartialWay(v) if v.len() == n => v,
             _ => return Ok("NaN".into()),
         };
-        let (Some(prev), Some(mid), Some(next)) = (pts[p - 1], pts[p], pts[if p + 1 < n { p + 1 } else { 1 }]) else {
+        let (Some(prev), Some(mid), Some(next)) =
+            (pts[p - 1], pts[p], pts[if p + 1 < n { p + 1 } else { 1 }])
+        else {
             return Ok("NaN".into());
         };
-        let (prev, mid, next) = (cartesian(prev.0, prev.1), cartesian(mid.0, mid.1), cartesian(next.0, next.1));
+        let (prev, mid, next) = (
+            cartesian(prev.0, prev.1),
+            cartesian(mid.0, mid.1),
+            cartesian(next.0, next.1),
+        );
         let inn = mid.cross(&prev);
         let out = next.cross(&mid);
         let ni = inn.dot(&inn).sqrt();
@@ -1047,7 +1262,11 @@ fn member_positions(name: &str, el: Option<El>) -> std::ops::Range<usize> {
         ("per_member", Some(El::R(r))) => 0..r.members.len(),
         ("per_vertex", Some(El::W(w))) if w.nodes.len() > 2 => {
             let n = w.nodes.len();
-            let end = if w.nodes.first() == w.nodes.last() { n } else { n - 1 };
+            let end = if w.nodes.first() == w.nodes.last() {
+                n
+            } else {
+                n - 1
+            };
             1..end
         }
         _ => 0..0,
@@ -1055,7 +1274,9 @@ fn member_positions(name: &str, el: Option<El>) -> std::ops::Range<usize> {
 }
 
 fn relation_member(name: &str, member: Option<&Member>) -> String {
-    let Some(m) = member else { return String::new() };
+    let Some(m) = member else {
+        return String::new();
+    };
     match name {
         "mtype" => m.mtype.name().to_string(),
         "ref" => m.id.to_string(),
@@ -1067,7 +1288,12 @@ fn relation_member(name: &str, member: Option<&Member>) -> String {
 fn string_function(name: &str, v: &str) -> String {
     match name {
         "number" | "abs" => number_string(v, name == "abs"),
-        "is_number" => if int(v).is_some() || pdbl(v).is_some() { "1" } else { "0" }.into(),
+        "is_number" => if int(v).is_some() || pdbl(v).is_some() {
+            "1"
+        } else {
+            "0"
+        }
+        .into(),
         "suffix" => num::suffix(v),
         "date" => date(v).map(g14).unwrap_or_else(|| "NaD".into()),
         "is_date" => if date(v).is_some() { "1" } else { "0" }.into(),
@@ -1089,7 +1315,11 @@ fn geometry_function(name: &str, gs: &[DGeom]) -> Option<DGeom> {
     Some(match name {
         "lstr" => DGeom::LineString(gs.iter().filter_map(|g| g.center()).collect()),
         "poly" => geomfn::make_polygon(gs),
-        "center" => gs.first()?.center().map(DGeom::Point).unwrap_or(DGeom::Null),
+        "center" => gs
+            .first()?
+            .center()
+            .map(DGeom::Point)
+            .unwrap_or(DGeom::Null),
         "trace" => geomfn::trace(gs.first()?),
         _ => geomfn::hull(gs.first()?),
     })
@@ -1175,7 +1405,11 @@ fn min_max<'a>(vals: impl Iterator<Item = &'a str>, max: bool, start_int: bool) 
                 None => ty = 3,
             }
         }
-        if !v.is_empty() && (s.is_empty() || (max && v.as_bytes() > s.as_bytes()) || (!max && v.as_bytes() < s.as_bytes())) {
+        if !v.is_empty()
+            && (s.is_empty()
+                || (max && v.as_bytes() > s.as_bytes())
+                || (!max && v.as_bytes() < s.as_bytes()))
+        {
             s = v.to_string();
         }
     }
@@ -1191,7 +1425,9 @@ fn min_max<'a>(vals: impl Iterator<Item = &'a str>, max: bool, start_int: bool) 
 fn trim_buggy(x: &str) -> &str {
     let b = x.as_bytes();
     let is_sp = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
-    let Some(from) = b.iter().position(|c| !is_sp(*c)) else { return " " };
+    let Some(from) = b.iter().position(|c| !is_sp(*c)) else {
+        return " ";
+    };
     let to = b.iter().rposition(|c| !is_sp(*c)).unwrap();
     let end = (from + to + 1).min(b.len());
     &x[from..end]
@@ -1212,12 +1448,21 @@ fn lrs_in(x: &str, l: &str) -> String {
         return "0".into();
     }
     let t = trim_buggy(x);
-    if l.split(';').any(|p| trim_buggy(p) == t) { "1" } else { "0" }.into()
+    if l.split(';').any(|p| trim_buggy(p) == t) {
+        "1"
+    } else {
+        "0"
+    }
+    .into()
 }
 
 fn lrs_isect(a: &str, b: &str) -> String {
     let bm = lrs_members(b);
-    lrs_members(a).into_iter().filter(|x| bm.binary_search(x).is_ok()).collect::<Vec<_>>().join(";")
+    lrs_members(a)
+        .into_iter()
+        .filter(|x| bm.binary_search(x).is_ok())
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 fn lrs_union(a: &str, b: &str) -> String {
@@ -1264,7 +1509,9 @@ fn count_members(name: &str, args: &[Expr], el: Option<El>) -> usize {
             let mut ms: Vec<&Member> = r
                 .members
                 .iter()
-                .filter(|m| mtype.is_none_or(|t| m.mtype == t) && role.is_none_or(|ro| &*m.role == ro))
+                .filter(|m| {
+                    mtype.is_none_or(|t| m.mtype == t) && role.is_none_or(|ro| &*m.role == ro)
+                })
                 .collect();
             if !distinct {
                 return ms.len();
@@ -1272,7 +1519,10 @@ fn count_members(name: &str, args: &[Expr], el: Option<El>) -> usize {
             ms.sort_by_key(|m| (m.mtype, m.id));
             let mut n = 0;
             for i in 0..ms.len() {
-                if i == 0 || (ms[i].mtype, ms[i].id, &ms[i].role) != (ms[i - 1].mtype, ms[i - 1].id, &ms[i - 1].role) {
+                if i == 0
+                    || (ms[i].mtype, ms[i].id, &ms[i].role)
+                        != (ms[i - 1].mtype, ms[i - 1].id, &ms[i - 1].role)
+                {
                     n += 1;
                 }
             }
@@ -1296,7 +1546,17 @@ impl<'s, W: Write> Engine<'s, W> {
         for el in &els {
             let (kind, id) = el.key();
             if kind <= 2 {
-                out[kind as usize].push((id, ev.s(e, Cx { el: Some(*el), pos: None, key: None })?));
+                out[kind as usize].push((
+                    id,
+                    ev.s(
+                        e,
+                        Cx {
+                            el: Some(*el),
+                            pos: None,
+                            key: None,
+                        },
+                    )?,
+                ));
             }
         }
         Ok(out)
@@ -1312,7 +1572,14 @@ impl<'s, W: Write> Engine<'s, W> {
                 ev.tick()?;
                 let mut ok = true;
                 for e in exprs {
-                    if !truthy(&ev.s(e, Cx { el: Some(*el), pos: None, key: None })?) {
+                    if !truthy(&ev.s(
+                        e,
+                        Cx {
+                            el: Some(*el),
+                            pos: None,
+                            key: None,
+                        },
+                    )?) {
                         ok = false;
                         break;
                     }
@@ -1330,8 +1597,20 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(cands)
     }
 
-    fn build_derived(&self, ev: &Evaluator<'_, 's, W>, name: &str, entries: &[MakeEntry], el: Option<El>, counter: &mut u64) -> Result<Derived> {
-        let mut d = Derived { tname: name.into(), id: 0, tags: Default::default(), geom: None };
+    fn build_derived(
+        &self,
+        ev: &Evaluator<'_, 's, W>,
+        name: &str,
+        entries: &[MakeEntry],
+        el: Option<El>,
+        counter: &mut u64,
+    ) -> Result<Derived> {
+        let mut d = Derived {
+            tname: name.into(),
+            id: 0,
+            tags: Default::default(),
+            geom: None,
+        };
         let mut tags: Vec<(String, String)> = Vec::new();
         let mut id_set = false;
         let declared: Vec<&str> = entries
@@ -1341,7 +1620,11 @@ impl<'s, W: Write> Engine<'s, W> {
                 _ => None,
             })
             .collect();
-        let cx = Cx { el, pos: None, key: None };
+        let cx = Cx {
+            el,
+            pos: None,
+            key: None,
+        };
         for entry in entries {
             let Some(value) = &entry.value else { continue };
             match &entry.key {
@@ -1366,7 +1649,9 @@ impl<'s, W: Write> Engine<'s, W> {
                 }
                 MakeKey::Generic { from } => {
                     let mut emit = |k: &str| -> Result<()> {
-                        if !declared.contains(&k) && let Some(v) = ev.eval(value, Cx { key: Some(k), ..cx })? {
+                        if !declared.contains(&k)
+                            && let Some(v) = ev.eval(value, Cx { key: Some(k), ..cx })?
+                        {
                             tags.push((k.to_owned(), v.into_string()));
                         }
                         Ok(())
@@ -1398,7 +1683,10 @@ impl<'s, W: Write> Engine<'s, W> {
             self.build_derived(&ev, name, entries, None, &mut counter)?
         };
         self.derived_counter = counter;
-        Ok(Set { derived: vec![d], ..Default::default() })
+        Ok(Set {
+            derived: vec![d],
+            ..Default::default()
+        })
     }
 
     pub fn convert(&mut self, input: &Set, name: &str, entries: &[MakeEntry]) -> Result<Set> {
@@ -1420,7 +1708,10 @@ impl<'s, W: Write> Engine<'s, W> {
             }
         }
         self.derived_counter = counter;
-        Ok(Set { derived: out, ..Default::default() })
+        Ok(Set {
+            derived: out,
+            ..Default::default()
+        })
     }
 
     pub fn for_loop(&mut self, input: &str, var: &str, key: &Expr, body: &[Stmt]) -> Result<()> {
@@ -1432,12 +1723,27 @@ impl<'s, W: Write> Engine<'s, W> {
             // In the order of the set (by id): the groups are sorted by id
             // in the end, so `ordered` (a sort of all elements)
             // changes nothing here.
-            let els: Vec<El> = src.nodes.iter().map(El::N).chain(src.ways.iter().map(El::W)).chain(src.rels.iter().map(El::R)).chain(src.areas.iter().map(El::A)).chain(src.derived.iter().map(El::D)).collect();
+            let els: Vec<El> = src
+                .nodes
+                .iter()
+                .map(El::N)
+                .chain(src.ways.iter().map(El::W))
+                .chain(src.rels.iter().map(El::R))
+                .chain(src.areas.iter().map(El::A))
+                .chain(src.derived.iter().map(El::D))
+                .collect();
             ev.prefetch(&els, [key])?;
             use super::fetch::MemSize;
             for el in els {
                 ev.tick()?;
-                let vals: Vec<String> = match ev.eval(key, Cx { el: Some(el), pos: None, key: None })? {
+                let vals: Vec<String> = match ev.eval(
+                    key,
+                    Cx {
+                        el: Some(el),
+                        pos: None,
+                        key: None,
+                    },
+                )? {
                     Some(V::L(l)) => l,
                     Some(v) => vec![v.into_string()],
                     None => vec![String::new()],
@@ -1478,7 +1784,10 @@ impl<'s, W: Write> Engine<'s, W> {
         self.push_frame();
         for (val, slot, _list) in slots {
             self.set_slot(var, slot);
-            self.set_keys.entry(var.to_string()).or_default().insert("val".into(), String::from_utf8_lossy(&val).into_owned());
+            self.set_keys
+                .entry(var.to_string())
+                .or_default()
+                .insert("val".into(), String::from_utf8_lossy(&val).into_owned());
             self.exec_block(body)?;
             self.check()?;
         }
@@ -1497,7 +1806,11 @@ impl<'s, W: Write> Engine<'s, W> {
             let o = self.get(other);
             cands.retain(|d| o.derived.iter().any(|x| x.id == d.id && x.tname == d.tname));
         }
-        let tags: Vec<&super::filter::TagFilter> = plan.tags.iter().filter(|t| !matches!(t, super::filter::TagFilter::KeyRegex { .. })).collect();
+        let tags: Vec<&super::filter::TagFilter> = plan
+            .tags
+            .iter()
+            .filter(|t| !matches!(t, super::filter::TagFilter::KeyRegex { .. }))
+            .collect();
         cands.retain(|d| {
             let t = Tags::from_pairs(d.tags.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             tags.iter().all(|f| f.matches(&t))
@@ -1510,7 +1823,14 @@ impl<'s, W: Write> Engine<'s, W> {
                     ev.tick()?;
                     let mut ok = true;
                     for e in &plan.ifs {
-                        if !truthy(&ev.s(e, Cx { el: Some(El::D(d)), pos: None, key: None })?) {
+                        if !truthy(&ev.s(
+                            e,
+                            Cx {
+                                el: Some(El::D(d)),
+                                pos: None,
+                                key: None,
+                            },
+                        )?) {
                             ok = false;
                             break;
                         }
@@ -1582,13 +1902,36 @@ mod tests {
     fn coordinates_as_their_printed_forms_read() {
         let same = |y: u32, x: u32| {
             let p = crate::geo::Pt { y, x };
-            let want = (dbl(&fix(p.lat(), 7)).unwrap(), dbl(&fix(p.lon(), 7)).unwrap());
+            let want = (
+                dbl(&fix(p.lat(), 7)).unwrap(),
+                dbl(&fix(p.lon(), 7)).unwrap(),
+            );
             let got = printed_ll(p);
             // the sign of a zero aside, which no comparison sees
-            assert_eq!((got.0.to_bits() << 1, got.1.to_bits() << 1), (want.0.to_bits() << 1, want.1.to_bits() << 1), "{y} {x}");
+            assert_eq!(
+                (got.0.to_bits() << 1, got.1.to_bits() << 1),
+                (want.0.to_bits() << 1, want.1.to_bits() << 1),
+                "{y} {x}"
+            );
         };
-        let ys = [10_000_000u32, 10_000_001, 909_999_999, 910_000_000, 910_000_001, 1_810_000_000, 1_809_999_999, 1_398_500_000];
-        let xs = [0x8000_0000u32, 0x7FFF_FFFF, 0x8000_0001, crate::geo::x_of_ilon(1_800_000_000), crate::geo::x_of_ilon(-1_800_000_000), crate::geo::x_of_ilon(23_500_000)];
+        let ys = [
+            10_000_000u32,
+            10_000_001,
+            909_999_999,
+            910_000_000,
+            910_000_001,
+            1_810_000_000,
+            1_809_999_999,
+            1_398_500_000,
+        ];
+        let xs = [
+            0x8000_0000u32,
+            0x7FFF_FFFF,
+            0x8000_0001,
+            crate::geo::x_of_ilon(1_800_000_000),
+            crate::geo::x_of_ilon(-1_800_000_000),
+            crate::geo::x_of_ilon(23_500_000),
+        ];
         for y in ys {
             for x in xs {
                 same(y, x);
@@ -1599,7 +1942,10 @@ mod tests {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
-            same(10_000_000 + (s % 1_800_000_001) as u32, crate::geo::x_of_ilon((((s >> 32) % 3_600_000_001) as i64 - 1_800_000_000) as i32));
+            same(
+                10_000_000 + (s % 1_800_000_001) as u32,
+                crate::geo::x_of_ilon((((s >> 32) % 3_600_000_001) as i64 - 1_800_000_000) as i32),
+            );
         }
     }
 
@@ -1610,13 +1956,29 @@ mod tests {
     fn rv_printed_ll_wide() {
         let same = |y: u32, x: u32| {
             let p = crate::geo::Pt { y, x };
-            let want = (dbl(&fix(p.lat(), 7)).unwrap(), dbl(&fix(p.lon(), 7)).unwrap());
+            let want = (
+                dbl(&fix(p.lat(), 7)).unwrap(),
+                dbl(&fix(p.lon(), 7)).unwrap(),
+            );
             let got = printed_ll(p);
-            assert!(got.0 == want.0 && got.1 == want.1, "{y} {x} {got:?} {want:?}");
+            assert!(
+                got.0 == want.0 && got.1 == want.1,
+                "{y} {x} {got:?} {want:?}"
+            );
         };
-        for c in [10_000_000u32, 910_000_000, 1_810_000_000, 500_000_000, 1_398_500_000, 1_000_000_000] {
+        for c in [
+            10_000_000u32,
+            910_000_000,
+            1_810_000_000,
+            500_000_000,
+            1_398_500_000,
+            1_000_000_000,
+        ] {
             for y in c.saturating_sub(200_000)..=c.saturating_add(200_000).min(1_810_000_000) {
-                same(y, crate::geo::x_of_ilon((y as i64 - 910_000_000) as i32 * 2 % 1_800_000_000));
+                same(
+                    y,
+                    crate::geo::x_of_ilon((y as i64 - 910_000_000) as i32 * 2 % 1_800_000_000),
+                );
             }
         }
         for k in -1_800_000_000i64..=-1_799_800_000 {
@@ -1628,7 +1990,10 @@ mod tests {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
-            same(10_000_000 + (s % 1_800_000_001) as u32, crate::geo::x_of_ilon((((s >> 32) % 3_600_000_001) as i64 - 1_800_000_000) as i32));
+            same(
+                10_000_000 + (s % 1_800_000_001) as u32,
+                crate::geo::x_of_ilon((((s >> 32) % 3_600_000_001) as i64 - 1_800_000_000) as i32),
+            );
         }
     }
 
@@ -1638,13 +2003,28 @@ mod tests {
         assert_eq!(trim_buggy("  a  "), "a  ");
         assert_eq!(trim_buggy(" a"), "a");
         assert_eq!(trim_buggy("a "), "a");
-        assert_eq!(min_max("  foo".split(';').map(trim_buggy), true, true), "foo");
-        assert_eq!(min_max("1e3".split(';').map(trim_buggy), true, true), "1000");
+        assert_eq!(
+            min_max("  foo".split(';').map(trim_buggy), true, true),
+            "foo"
+        );
+        assert_eq!(
+            min_max("1e3".split(';').map(trim_buggy), true, true),
+            "1000"
+        );
         assert_eq!(min_max("9;10".split(';').map(trim_buggy), true, true), "10");
         assert_eq!(min_max("9;10".split(';').map(trim_buggy), false, true), "9");
-        assert_eq!(min_max(".;9;10".split(';').map(trim_buggy), true, true), "9");
-        assert_eq!(min_max("a;9;10".split(';').map(trim_buggy), false, true), "10");
-        assert_eq!(min_max("9 bis;10 bis".split(';').map(trim_buggy), true, true), "9 bis");
+        assert_eq!(
+            min_max(".;9;10".split(';').map(trim_buggy), true, true),
+            "9"
+        );
+        assert_eq!(
+            min_max("a;9;10".split(';').map(trim_buggy), false, true),
+            "10"
+        );
+        assert_eq!(
+            min_max("9 bis;10 bis".split(';').map(trim_buggy), true, true),
+            "9 bis"
+        );
         assert_eq!(lrs_isect("\t", "\n"), " ");
         assert_eq!(lrs_isect("a;;b", "a; "), " ;a");
         assert_eq!(lrs_union("a;b", "a; "), " ;a;b");

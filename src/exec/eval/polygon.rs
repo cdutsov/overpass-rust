@@ -42,7 +42,10 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
     };
     if !over.is_empty() {
         let ends = [vec![a], over, vec![b]].concat();
-        let mut out: Vec<LatLon> = ends.windows(2).flat_map(|e| [arc(e[0], e[1]), vec![e[1]]].concat()).collect();
+        let mut out: Vec<LatLon> = ends
+            .windows(2)
+            .flat_map(|e| [arc(e[0], e[1]), vec![e[1]]].concat())
+            .collect();
         out.pop();
         return out;
     }
@@ -58,7 +61,10 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
         .map(|i| {
             let t = angle * i as f64 / n as f64;
             let p = u.scale(t.cos()).add(&w.scale(t.sin() / sin));
-            (p.0.atan2(p.1.hypot(p.2)).to_degrees(), p.1.atan2(p.2).to_degrees())
+            (
+                p.0.atan2(p.1.hypot(p.2)).to_degrees(),
+                p.1.atan2(p.2).to_degrees(),
+            )
         })
         .collect()
 }
@@ -68,7 +74,10 @@ fn arc(a: LatLon, b: LatLon) -> Vec<LatLon> {
 fn ring(line: &[LatLon]) -> Vec<P> {
     let grid = |p: LatLon| {
         let x = (p.1 * DEGREE as f64).round() as i64;
-        (if x == -TURN / 2 { TURN / 2 } else { x }, (p.0 * DEGREE as f64).round() as i64)
+        (
+            if x == -TURN / 2 { TURN / 2 } else { x },
+            (p.0 * DEGREE as f64).round() as i64,
+        )
     };
     let mut out = vec![grid(line[0])];
     let mut last = out[0].0;
@@ -158,7 +167,11 @@ fn closing_pole(edges: &[Edge], ends: &[P]) -> Option<i64> {
     // cross products gives twice the area, with holes subtracted.
     let twice_area: i128 = border.into_iter().map(|(a, b)| side((0, 0), a, b)).sum();
     let half_world = i128::from(TURN) * i128::from(north);
-    Some(if twice_area <= 2 * half_world { north } else { -north })
+    Some(if twice_area <= 2 * half_world {
+        north
+    } else {
+        -north
+    })
 }
 
 /// Cut each edge at the date line once, however often the line winds
@@ -197,7 +210,9 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
         }
         let turns = (line[line.len() - 1].0 - line[0].0) / TURN;
         if turns % 2 != 0 {
-            let Some(pole) = closing_pole(&edges[first_edge..], &ends[first_end..]) else { return Vec::new() };
+            let Some(pole) = closing_pole(&edges[first_edge..], &ends[first_end..]) else {
+                return Vec::new();
+            };
             edges.push(((-east, pole), (east, pole)));
             ends.extend([(-east, pole), (east, pole)]);
         }
@@ -211,12 +226,26 @@ fn at_dateline(lines: &[Vec<P>]) -> Vec<Edge> {
 
 /// Where two edges cross, touch or overlap.
 fn meet((a, b): Edge, (c, d): Edge) -> Vec<P> {
-    let within = |p: P, (q, r): Edge| p.0 >= q.0.min(r.0) && p.0 <= q.0.max(r.0) && p.1 >= q.1.min(r.1) && p.1 <= q.1.max(r.1);
+    let within = |p: P, (q, r): Edge| {
+        p.0 >= q.0.min(r.0) && p.0 <= q.0.max(r.0) && p.1 >= q.1.min(r.1) && p.1 <= q.1.max(r.1)
+    };
     let (sa, sb, sc, sd) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
-    let mut out: Vec<P> = [(sa, a, (c, d)), (sb, b, (c, d)), (sc, c, (a, b)), (sd, d, (a, b))].into_iter().filter(|&(s, p, e)| s == 0 && within(p, e)).map(|x| x.1).collect();
+    let mut out: Vec<P> = [
+        (sa, a, (c, d)),
+        (sb, b, (c, d)),
+        (sc, c, (a, b)),
+        (sd, d, (a, b)),
+    ]
+    .into_iter()
+    .filter(|&(s, p, e)| s == 0 && within(p, e))
+    .map(|x| x.1)
+    .collect();
     if out.is_empty() && (sa > 0) != (sb > 0) && (sc > 0) != (sd > 0) {
         let (part, whole) = (sa.abs(), (sa - sb).abs());
-        out.push((interpolate(a.0, b.0, part, whole), interpolate(a.1, b.1, part, whole)));
+        out.push((
+            interpolate(a.0, b.0, part, whole),
+            interpolate(a.1, b.1, part, whole),
+        ));
     }
     out
 }
@@ -234,7 +263,9 @@ fn through((a, b): Edge, p: P) -> bool {
 /// Turn the edges to run east, or north on a meridian, sort them and leave
 /// out what is there twice: that does not separate anything.
 fn odd(edges: &mut Vec<Edge>) {
-    edges.iter_mut().for_each(|e| *e = (e.0.min(e.1), e.0.max(e.1)));
+    edges
+        .iter_mut()
+        .for_each(|e| *e = (e.0.min(e.1), e.0.max(e.1)));
     edges.sort_unstable();
     let mut kept = 0;
     let mut i = 0;
@@ -256,7 +287,10 @@ fn candidates(edges: &[Edge], i: usize) -> impl Iterator<Item = Edge> + '_ {
     // The edges are sorted by their start. On one meridian this lets the
     // search stop as soon as the next edge is too far north.
     let end = (b.0, a.1.max(b.1));
-    edges[i + 1..].iter().copied().take_while(move |e| e.0 <= end)
+    edges[i + 1..]
+        .iter()
+        .copied()
+        .take_while(move |e| e.0 <= end)
 }
 
 /// Columns of the grid, 0.013 degrees wide.
@@ -311,8 +345,12 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
             let mut on: Vec<P> = Vec::new();
             for x in column(a)..=column(b) {
                 let from = points.partition_point(|&p| (column(p), p.1) < (x, south));
-                let near = points[from..].iter().take_while(|&&p| column(p) == x && p.1 <= north);
-                on.extend(near.filter(|p| p.0 >= a.0 && p.0 <= b.0 && **p != a && **p != b && through((a, b), **p)));
+                let near = points[from..]
+                    .iter()
+                    .take_while(|&&p| column(p) == x && p.1 <= north);
+                on.extend(near.filter(|p| {
+                    p.0 >= a.0 && p.0 <= b.0 && **p != a && **p != b && through((a, b), **p)
+                }));
             }
             on.sort_unstable_by_key(|p| (p.0 - a.0) + (p.1 - a.1).abs());
             on.push(b);
@@ -347,7 +385,10 @@ fn directed(edges: Vec<Edge>) -> Vec<Edge> {
             open.push(e);
         }
         open.retain(|(_, d)| middle.0 <= 2 * d.0);
-        let below = open.iter().filter(|&&(c, d)| side(twice(c), twice(d), middle) > 0).count();
+        let below = open
+            .iter()
+            .filter(|&&(c, d)| side(twice(c), twice(d), middle) > 0)
+            .count();
         if (below % 2 == 0) != (a.0 < b.0) {
             *e = (b, a);
         }
@@ -378,8 +419,12 @@ fn rings(edges: Vec<Edge>) -> Vec<Vec<P>> {
             let back = path.len().checked_sub(2).map_or(0.0, |i| angle(path[i]));
             let turn = |k: usize| (back - angle(edges[k].1)).rem_euclid(std::f64::consts::TAU);
             let from = edges.partition_point(|e| e.0 < at);
-            let ends = (from..edges.len()).take_while(|&k| edges[k].0 == at).filter(|&k| !used[k]);
-            let Some(k) = ends.min_by(|&i, &j| turn(i).total_cmp(&turn(j))) else { break };
+            let ends = (from..edges.len())
+                .take_while(|&k| edges[k].0 == at)
+                .filter(|&k| !used[k]);
+            let Some(k) = ends.min_by(|&i, &j| turn(i).total_cmp(&turn(j))) else {
+                break;
+            };
             used[k] = true;
             let to = edges[k].1;
             let Some(&i) = place.get(&to) else {
@@ -414,7 +459,9 @@ fn rings(edges: Vec<Edge>) -> Vec<Vec<P>> {
 pub fn polygon(lines: &[Vec<LatLon>]) -> Vec<Vec<LatLon>> {
     let degrees = |r: Vec<P>| {
         let lon = |x: i64| if x > TURN / 2 { x - TURN } else { x };
-        r.into_iter().map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0) as f64 / DEGREE as f64)).collect()
+        r.into_iter()
+            .map(|p| (p.1 as f64 / DEGREE as f64, lon(p.0) as f64 / DEGREE as f64))
+            .collect()
     };
     grid_rings(lines).into_iter().map(degrees).collect()
 }
@@ -434,7 +481,9 @@ fn grid_rings(lines: &[Vec<LatLon>]) -> Vec<Vec<P>> {
             let by = (r[0].0 - west).div_euclid(TURN) * TURN;
             r.iter_mut().for_each(|p| p.0 -= by);
         }
-        all.iter().flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect()
+        all.iter()
+            .flat_map(|r| r.windows(2).map(|w| (w[0], w[1])))
+            .collect()
     } else {
         at_dateline(&all)
     };
@@ -454,7 +503,14 @@ mod tests {
     }
 
     fn on_grid(rings: &[Vec<LatLon>]) -> Vec<Vec<P>> {
-        rings.iter().map(|r| r.iter().map(|p| ((p.1 * 1e7).round() as i64, (p.0 * 1e7).round() as i64)).collect()).collect()
+        rings
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|p| ((p.1 * 1e7).round() as i64, (p.0 * 1e7).round() as i64))
+                    .collect()
+            })
+            .collect()
     }
 
     fn area(r: &[P]) -> i128 {
@@ -473,53 +529,128 @@ mod tests {
     }
 
     fn assert_simple(rings: &[Vec<P>]) {
-        let edges: Vec<Edge> = rings.iter().flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect();
+        let edges: Vec<Edge> = rings
+            .iter()
+            .flat_map(|r| r.windows(2).map(|w| (w[0], w[1])))
+            .collect();
         assert_eq!(cut(edges.clone()).len(), edges.len());
         assert_eq!(directed(cut(edges.clone())).len(), edges.len());
         for r in rings {
             let mut points = r[1..].to_vec();
             points.sort_unstable();
             points.dedup();
-            assert!(r.len() > 3 && r[0] == r[r.len() - 1] && points.len() == r.len() - 1, "{r:?}");
+            assert!(
+                r.len() > 3 && r[0] == r[r.len() - 1] && points.len() == r.len() - 1,
+                "{r:?}"
+            );
             assert_eq!(r[0], points[0], "{r:?}");
         }
     }
 
     #[test]
     fn rings_get_their_directions() {
-        let (square, back): ([LatLon; 4], [LatLon; 4]) = ([(1.0, 1.0), (1.02, 1.0), (1.02, 1.02), (1.0, 1.02)], [(1.0, 1.0), (1.0, 1.02), (1.02, 1.02), (1.02, 1.0)]);
-        let want = vec![vec![(1.0, 1.0), (1.0, 1.02), (1.02, 1.02), (1.02, 1.0), (1.0, 1.0)]];
+        let (square, back): ([LatLon; 4], [LatLon; 4]) = (
+            [(1.0, 1.0), (1.02, 1.0), (1.02, 1.02), (1.0, 1.02)],
+            [(1.0, 1.0), (1.0, 1.02), (1.02, 1.02), (1.02, 1.0)],
+        );
+        let want = vec![vec![
+            (1.0, 1.0),
+            (1.0, 1.02),
+            (1.02, 1.02),
+            (1.02, 1.0),
+            (1.0, 1.0),
+        ]];
         assert_eq!(poly(&[&square]), want);
         assert_eq!(poly(&[&back]), want);
         let mut closed = back.to_vec();
         closed.push(back[0]);
         assert_eq!(poly(&[&closed]), want);
-        let inner: Vec<LatLon> = square.iter().map(|p| (p.0 / 2.0 + 0.505, p.1 / 2.0 + 0.505)).collect();
-        let island: Vec<LatLon> = square.iter().map(|p| (p.0 / 5.0 + 0.806, p.1 / 5.0 + 0.806)).collect();
+        let inner: Vec<LatLon> = square
+            .iter()
+            .map(|p| (p.0 / 2.0 + 0.505, p.1 / 2.0 + 0.505))
+            .collect();
+        let island: Vec<LatLon> = square
+            .iter()
+            .map(|p| (p.0 / 5.0 + 0.806, p.1 / 5.0 + 0.806))
+            .collect();
         let far: Vec<LatLon> = square.iter().map(|p| (p.0 + 1.0, p.1 + 1.0)).collect();
         let got = on_grid(&poly(&[&inner, &island, &far, &square]));
         assert_simple(&got);
-        assert_eq!(got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(), [1, 1, 1, -1]);
-        assert_eq!((got[0][0], got[3][0]), ((10_000_000, 10_000_000), (10_050_000, 10_050_000)));
-        assert!(poly(&[]).is_empty() && poly(&[&[(1.0, 1.0)]]).is_empty() && poly(&[&[(1.0, 1.0), (1.0, 1.02)]]).is_empty());
-        assert!(poly(&[&[(1.0, 1.0), (1.0, 1.01), (1.0, 1.02), (1.0, 1.0)]]).is_empty() && poly(&[&square, &back]).is_empty());
+        assert_eq!(
+            got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(),
+            [1, 1, 1, -1]
+        );
+        assert_eq!(
+            (got[0][0], got[3][0]),
+            ((10_000_000, 10_000_000), (10_050_000, 10_050_000))
+        );
+        assert!(
+            poly(&[]).is_empty()
+                && poly(&[&[(1.0, 1.0)]]).is_empty()
+                && poly(&[&[(1.0, 1.0), (1.0, 1.02)]]).is_empty()
+        );
+        assert!(
+            poly(&[&[(1.0, 1.0), (1.0, 1.01), (1.0, 1.02), (1.0, 1.0)]]).is_empty()
+                && poly(&[&square, &back]).is_empty()
+        );
     }
 
     #[test]
     fn rings_that_cross_or_touch_are_split() {
-        let got = on_grid(&poly(&[&[(1.0, 1.0), (1.01, 1.01), (1.0, 1.01), (1.01, 1.0)]]));
+        let got = on_grid(&poly(&[&[
+            (1.0, 1.0),
+            (1.01, 1.01),
+            (1.0, 1.01),
+            (1.01, 1.0),
+        ]]));
         assert_simple(&got);
-        assert_eq!(got.iter().map(|r| (r.len(), area(r))).collect::<Vec<_>>(), [(4, 5_000_000_000); 2]);
-        let square = |at: f64| [(at, at), (at + 0.01, at), (at + 0.01, at + 0.01), (at, at + 0.01)];
+        assert_eq!(
+            got.iter().map(|r| (r.len(), area(r))).collect::<Vec<_>>(),
+            [(4, 5_000_000_000); 2]
+        );
+        let square = |at: f64| {
+            [
+                (at, at),
+                (at + 0.01, at),
+                (at + 0.01, at + 0.01),
+                (at, at + 0.01),
+            ]
+        };
         let got = on_grid(&poly(&[&square(1.0), &square(1.005)]));
         assert_simple(&got);
-        assert_eq!((got.len(), got.iter().map(|r| area(r)).sum::<i128>()), (2, 30_000_000_000));
-        assert_eq!(poly(&[&square(1.0), &[(1.0, 1.01), (1.01, 1.01), (1.01, 1.02), (1.0, 1.02)]]).len(), 1);
+        assert_eq!(
+            (got.len(), got.iter().map(|r| area(r)).sum::<i128>()),
+            (2, 30_000_000_000)
+        );
+        assert_eq!(
+            poly(&[
+                &square(1.0),
+                &[(1.0, 1.01), (1.01, 1.01), (1.01, 1.02), (1.0, 1.02)]
+            ])
+            .len(),
+            1
+        );
         assert_eq!(poly(&[&square(1.0), &square(1.01)]).len(), 2);
-        let got = on_grid(&poly(&[&square(1.0), &[(1.0, 1.0), (1.005, 1.0025), (1.005, 1.005)]]));
+        let got = on_grid(&poly(&[
+            &square(1.0),
+            &[(1.0, 1.0), (1.005, 1.0025), (1.005, 1.005)],
+        ]));
         assert_simple(&got);
-        assert_eq!(got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(), [1, -1]);
-        assert_eq!(poly(&[&[(1.0, 1.0), (1.01, 1.0), (1.01, 1.01), (1.02, 1.02), (1.01, 1.01), (1.0, 1.01)]]), poly(&[&square(1.0)]));
+        assert_eq!(
+            got.iter().map(|r| area(r).signum()).collect::<Vec<_>>(),
+            [1, -1]
+        );
+        assert_eq!(
+            poly(&[&[
+                (1.0, 1.0),
+                (1.01, 1.0),
+                (1.01, 1.01),
+                (1.02, 1.02),
+                (1.01, 1.01),
+                (1.0, 1.01)
+            ]]),
+            poly(&[&square(1.0)])
+        );
     }
 
     #[test]
@@ -565,33 +696,75 @@ mod tests {
         for round in 0..2000 {
             let step = [2.0, 7.0, 1000.0][next(3) as usize] * 1e-7;
             let size = 3 + next(8);
-            let lines: Vec<Vec<LatLon>> = (0..1 + next(3)).map(|_| (0..2 + next(7)).map(|_| (next(size) as f64 * step, next(size) as f64 * step)).collect()).collect();
-            let given: Vec<Vec<P>> = on_grid(&lines).into_iter().map(|mut r| { r.push(r[0]); r }).collect();
+            let lines: Vec<Vec<LatLon>> = (0..1 + next(3))
+                .map(|_| {
+                    (0..2 + next(7))
+                        .map(|_| (next(size) as f64 * step, next(size) as f64 * step))
+                        .collect()
+                })
+                .collect();
+            let given: Vec<Vec<P>> = on_grid(&lines)
+                .into_iter()
+                .map(|mut r| {
+                    r.push(r[0]);
+                    r
+                })
+                .collect();
             let result = polygon(&lines);
             let got = on_grid(&result);
             assert_simple(&got);
             split += (got.len() > lines.len()) as u32;
             for _ in 0..if step > 1e-5 { 50 } else { 0 } {
                 let p = (next(size * 1000) as i64, next(size * 1000) as i64);
-                let edge = |r: &Vec<P>| r.windows(2).any(|w| {
-                    let (a, b) = (w[0], w[1]);
-                    side(a, b, p).unsigned_abs() <= 4 * ((b.0 - a.0).abs() + (b.1 - a.1).abs()) as u128
-                });
+                let edge = |r: &Vec<P>| {
+                    r.windows(2).any(|w| {
+                        let (a, b) = (w[0], w[1]);
+                        side(a, b, p).unsigned_abs()
+                            <= 4 * ((b.0 - a.0).abs() + (b.1 - a.1).abs()) as u128
+                    })
+                };
                 if !given.iter().any(edge) {
                     let (odd, winding) = (below(&given, p).0 % 2, below(&got, p));
-                    assert_eq!((winding.0 % 2, winding.1), (odd, odd), "{round}: {lines:?} at {p:?} gives {got:?}");
+                    assert_eq!(
+                        (winding.0 % 2, winding.1),
+                        (odd, odd),
+                        "{round}: {lines:?} at {p:?} gives {got:?}"
+                    );
                 }
             }
             let east = |l: &Vec<LatLon>, at: f64| -> Vec<LatLon> {
-                l.iter().map(|p| {
-                    let lon = ((p.1 + at) * 1e7).round() / 1e7;
-                    (p.0, if lon > 180.0 { ((lon - 360.0) * 1e7).round() / 1e7 } else { lon })
-                }).collect()
+                l.iter()
+                    .map(|p| {
+                        let lon = ((p.1 + at) * 1e7).round() / 1e7;
+                        (
+                            p.0,
+                            if lon > 180.0 {
+                                ((lon - 360.0) * 1e7).round() / 1e7
+                            } else {
+                                lon
+                            },
+                        )
+                    })
+                    .collect()
             };
-            let across = polygon(&lines.iter().map(|l| east(l, 180.0 - 2.0 * step)).collect::<Vec<_>>());
-            let want: Vec<Vec<LatLon>> = result.iter().map(|l| east(l, 180.0 - 2.0 * step)).collect();
-            let same = |a: &LatLon, b: &LatLon| a.0 == b.0 && (a.1 == b.1 || a.1.abs() == 180.0 && b.1.abs() == 180.0);
-            assert!(across.len() == want.len() && across.iter().zip(&want).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))), "{round}: {across:?} {want:?}");
+            let across = polygon(
+                &lines
+                    .iter()
+                    .map(|l| east(l, 180.0 - 2.0 * step))
+                    .collect::<Vec<_>>(),
+            );
+            let want: Vec<Vec<LatLon>> =
+                result.iter().map(|l| east(l, 180.0 - 2.0 * step)).collect();
+            let same = |a: &LatLon, b: &LatLon| {
+                a.0 == b.0 && (a.1 == b.1 || a.1.abs() == 180.0 && b.1.abs() == 180.0)
+            };
+            assert!(
+                across.len() == want.len()
+                    && across.iter().zip(&want).all(
+                        |(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+                    ),
+                "{round}: {across:?} {want:?}"
+            );
         }
         assert!(split > 300, "{split}");
     }
@@ -602,27 +775,78 @@ mod tests {
         let (u, v) = (cartesian(47.0, 9.0), cartesian(47.0, 19.0));
         let normal = u.cross(&v);
         let north: Vec<&LatLon> = got[0].iter().filter(|p| p.0 >= 47.0).collect();
-        assert!(north.len() > 60 && north.iter().all(|p| normal.dot(&cartesian(p.0, p.1)).abs() < 1e-8));
+        assert!(
+            north.len() > 60
+                && north
+                    .iter()
+                    .all(|p| normal.dot(&cartesian(p.0, p.1)).abs() < 1e-8)
+        );
         assert!(north.iter().any(|p| p.0 > 47.1));
-        for line in [[(80.0, 0.0), (80.0, 180.0), (80.0, -90.0)], [(80.0, 0.0), (80.0, 180.0), (80.0, 90.0)], [(0.0, 0.0), (0.0, 180.0), (0.0, 90.0)], [(90.0, 0.0), (-90.0, 0.0), (0.0, 50.0)]] {
+        for line in [
+            [(80.0, 0.0), (80.0, 180.0), (80.0, -90.0)],
+            [(80.0, 0.0), (80.0, 180.0), (80.0, 90.0)],
+            [(0.0, 0.0), (0.0, 180.0), (0.0, 90.0)],
+            [(90.0, 0.0), (-90.0, 0.0), (0.0, 50.0)],
+        ] {
             let got = poly(&[&line]);
-            assert!(got.len() == 1 && got[0].iter().any(|p| p.0 == 90.0), "{line:?} {got:?}");
-            let (west, east) = got[0].iter().fold((180.0f64, -180.0f64), |b, p| (b.0.min(p.1), b.1.max(p.1)));
-            assert_eq!((west, east), if line[2].1 < 0.0 { (-180.0, 0.0) } else { (0.0, line[1].1.max(line[2].1)) }, "{line:?}");
+            assert!(
+                got.len() == 1 && got[0].iter().any(|p| p.0 == 90.0),
+                "{line:?} {got:?}"
+            );
+            let (west, east) = got[0]
+                .iter()
+                .fold((180.0f64, -180.0f64), |b, p| (b.0.min(p.1), b.1.max(p.1)));
+            assert_eq!(
+                (west, east),
+                if line[2].1 < 0.0 {
+                    (-180.0, 0.0)
+                } else {
+                    (0.0, line[1].1.max(line[2].1))
+                },
+                "{line:?}"
+            );
         }
-        assert_eq!(poly(&[&[(90.0, 0.0), (89.98, 0.0), (89.98, 1.0)]]), [[(89.98, 0.0), (89.98, 1.0), (90.0, 1.0), (90.0, 0.0), (89.98, 0.0)]]);
+        assert_eq!(
+            poly(&[&[(90.0, 0.0), (89.98, 0.0), (89.98, 1.0)]]),
+            [[
+                (89.98, 0.0),
+                (89.98, 1.0),
+                (90.0, 1.0),
+                (90.0, 0.0),
+                (89.98, 0.0)
+            ]]
+        );
     }
 
     #[test]
     fn edges_nearly_halfway_around_the_globe_follow_a_great_circle() {
-        for (a, b) in [((47.0, 9.0), (-47.0, -171.0 + 5e-7)), ((0.0, 0.0), (4e-7, 180.0 - 4e-7)), ((-30.0, 100.0), (30.0 + 2e-7, -80.0 + 2e-7))] {
-            let line: Vec<_> = [vec![a], arc(a, b), vec![b]].concat().iter().map(|p| cartesian(p.0, p.1)).collect();
+        for (a, b) in [
+            ((47.0, 9.0), (-47.0, -171.0 + 5e-7)),
+            ((0.0, 0.0), (4e-7, 180.0 - 4e-7)),
+            ((-30.0, 100.0), (30.0 + 2e-7, -80.0 + 2e-7)),
+        ] {
+            let line: Vec<_> = [vec![a], arc(a, b), vec![b]]
+                .concat()
+                .iter()
+                .map(|p| cartesian(p.0, p.1))
+                .collect();
             let normal = line[0].cross(&line[line.len() / 2]);
-            assert!(line.len() > 8900 && line.iter().all(|p| normal.dot(p).abs() < 1e-8), "{a:?} {b:?}");
-            assert!(line.windows(2).all(|w| w[0].dot(&w[1]) > 0.0201f64.to_radians().cos()), "{a:?} {b:?}");
+            assert!(
+                line.len() > 8900 && line.iter().all(|p| normal.dot(p).abs() < 1e-8),
+                "{a:?} {b:?}"
+            );
+            assert!(
+                line.windows(2)
+                    .all(|w| w[0].dot(&w[1]) > 0.0201f64.to_radians().cos()),
+                "{a:?} {b:?}"
+            );
         }
         let start = std::time::Instant::now();
-        assert_simple(&on_grid(&poly(&[&[(47.0, 9.0), (-47.0, -171.0 + 5e-7), (47.0, 69.0)]])));
+        assert_simple(&on_grid(&poly(&[&[
+            (47.0, 9.0),
+            (-47.0, -171.0 + 5e-7),
+            (47.0, 69.0),
+        ]])));
         assert!(start.elapsed().as_secs_f64() < 3.0, "{:?}", start.elapsed());
     }
 
@@ -644,12 +868,26 @@ mod tests {
         };
         let one = size(&[corners.to_vec()]);
         for n in [2, 3, 12, 13, 40] {
-            let lines: Vec<Vec<LatLon>> = (0..n).map(|_| corners.iter().map(|p| (p.0 + digit(), p.1 + digit())).collect()).collect();
+            let lines: Vec<Vec<LatLon>> = (0..n)
+                .map(|_| {
+                    corners
+                        .iter()
+                        .map(|p| (p.0 + digit(), p.1 + digit()))
+                        .collect()
+                })
+                .collect();
             let start = std::time::Instant::now();
             let all = size(&lines);
-            assert!(start.elapsed().as_secs_f64() < 3.0, "{n}: {:?}", start.elapsed());
+            assert!(
+                start.elapsed().as_secs_f64() < 3.0,
+                "{n}: {:?}",
+                start.elapsed()
+            );
             // an even number leaves slivers between the lines
-            assert!((all / one - (n % 2) as f64).abs() < 1e-4, "{n}: {all} {one}");
+            assert!(
+                (all / one - (n % 2) as f64).abs() < 1e-4,
+                "{n}: {all} {one}"
+            );
         }
     }
 
@@ -657,13 +895,22 @@ mod tests {
     fn edges_on_one_meridian_only_check_their_neighbours() {
         let mut edges: Vec<Edge> = (0..8000).rev().map(|y| ((0, y + 1), (0, y))).collect();
         odd(&mut edges);
-        let pairs = (0..edges.len()).map(|i| candidates(&edges, i).count()).sum::<usize>();
+        let pairs = (0..edges.len())
+            .map(|i| candidates(&edges, i).count())
+            .sum::<usize>();
         assert_eq!(pairs, edges.len() - 1);
     }
 
     #[test]
     fn time_does_not_grow_with_the_square() {
-        let mut line: Vec<LatLon> = (0..100).map(|i| (if i % 2 == 0 { -60.0 } else { 60.0 }, -150.0 + 3.0 * i as f64)).collect();
+        let mut line: Vec<LatLon> = (0..100)
+            .map(|i| {
+                (
+                    if i % 2 == 0 { -60.0 } else { 60.0 },
+                    -150.0 + 3.0 * i as f64,
+                )
+            })
+            .collect();
         line.extend([(-70.0, 150.0), (-70.0, -150.0)]);
         let start = std::time::Instant::now();
         let got = poly(&[&line]);
@@ -677,7 +924,12 @@ mod tests {
         let across = rect(179.97, -179.97);
         let beside = rect(179.94, 179.97);
         let far = rect(-0.04, 0.04);
-        let hole = [(0.01, -179.999), (0.01, -179.99), (0.03, -179.99), (0.03, -179.999)];
+        let hole = [
+            (0.01, -179.999),
+            (0.01, -179.99),
+            (0.03, -179.99),
+            (0.03, -179.999),
+        ];
         let joined = poly(&[&across, &beside]);
         let with_hole = poly(&[&across, &hole]);
         assert_eq!((joined.len(), with_hole.len()), (1, 2));
@@ -711,17 +963,39 @@ mod tests {
             x ^= x << 17;
             (x >> 11) % n
         };
-        let size = |line: &[LatLon]| grid_rings(&[line.to_vec()]).iter().map(|r| area(r)).sum::<i128>() as f64 / 2e14;
+        let size = |line: &[LatLon]| {
+            grid_rings(&[line.to_vec()])
+                .iter()
+                .map(|r| area(r))
+                .sum::<i128>() as f64
+                / 2e14
+        };
         for round in 0..40 {
             // not symmetric to the equator, where both poles can be as near
-            let mut p = || ([-90.0, -61.0, -32.0, 1.0, 29.0, 58.0, 90.0][next(7) as usize], next(13) as f64 * 30.0 - 180.0);
+            let mut p = || {
+                (
+                    [-90.0, -61.0, -32.0, 1.0, 29.0, 58.0, 90.0][next(7) as usize],
+                    next(13) as f64 * 30.0 - 180.0,
+                )
+            };
             let line: Vec<LatLon> = (0..4).map(|_| p()).collect();
             let want = size(&line);
-            let far = (p().0, if line[3].1 > 0.0 { line[3].1 - 180.0 } else { line[3].1 + 180.0 });
+            let far = (
+                p().0,
+                if line[3].1 > 0.0 {
+                    line[3].1 - 180.0
+                } else {
+                    line[3].1 + 180.0
+                },
+            );
             let spur = [&line[..], &[far, line[3]]].concat();
             let back: Vec<LatLon> = line.iter().rev().copied().collect();
             for other in [spur, back, [&line[2..], &line[..2]].concat()] {
-                assert!((size(&other) - want).abs() < 0.01, "{round}: {line:?} {want}, {other:?} {}", size(&other));
+                assert!(
+                    (size(&other) - want).abs() < 0.01,
+                    "{round}: {line:?} {want}, {other:?} {}",
+                    size(&other)
+                );
             }
         }
     }
@@ -734,7 +1008,10 @@ mod tests {
         let twice = poly(&[&[a, b, c, a, b, c, a, d, e, f, d, e, f, d]]);
         let three = poly(&[&[a, b, c, a, b, c, a, b, c, a, d, e, f, d, e, f, d, e, f, d]]);
         assert!(!once.is_empty());
-        assert!(three.iter().flatten().all(|p| p.1.abs() <= 180.0), "{three:?}");
+        assert!(
+            three.iter().flatten().all(|p| p.1.abs() <= 180.0),
+            "{three:?}"
+        );
         assert!(twice.is_empty(), "{twice:?}");
         assert_eq!(three, once);
     }
@@ -742,20 +1019,51 @@ mod tests {
     #[test]
     fn rings_around_a_pole() {
         for (lat, pole) in [(80.0, 90.0), (-80.0, -90.0)] {
-            for order in [[0.0, 120.0, -120.0], [0.0, -120.0, 120.0], [170.0, 50.0, -70.0]] {
+            for order in [
+                [0.0, 120.0, -120.0],
+                [0.0, -120.0, 120.0],
+                [170.0, 50.0, -70.0],
+            ] {
                 let ring = order.map(|lon| (lat, lon));
                 let got = poly(&[&ring]);
                 let grid = on_grid(&got);
                 assert_simple(&grid);
-                assert!(got.len() == 1 && area(&grid[0]) > 0 && got[0].contains(&(pole, 180.0)) && got[0].contains(&(pole, -180.0)));
+                assert!(
+                    got.len() == 1
+                        && area(&grid[0]) > 0
+                        && got[0].contains(&(pole, 180.0))
+                        && got[0].contains(&(pole, -180.0))
+                );
                 for at in [0.0, 180.0, 170.0] {
-                    let east = |by: f64| if at + by > 180.0 { at + by - 360.0 } else { at + by };
-                    let hole = [(lat * 1.06, at - 2.0), (lat * 1.06, east(2.0)), (lat * 1.08, at)];
+                    let east = |by: f64| {
+                        if at + by > 180.0 {
+                            at + by - 360.0
+                        } else {
+                            at + by
+                        }
+                    };
+                    let hole = [
+                        (lat * 1.06, at - 2.0),
+                        (lat * 1.06, east(2.0)),
+                        (lat * 1.08, at),
+                    ];
                     let got = on_grid(&poly(&[&ring, &hole]));
                     assert_simple(&got);
-                    let inside = |lat: f64, lon: f64| below(&got, ((lon * 1e7) as i64, (lat * 1e7) as i64));
+                    let inside =
+                        |lat: f64, lon: f64| below(&got, ((lon * 1e7) as i64, (lat * 1e7) as i64));
                     let middle = lat * 1.065;
-                    assert_eq!([inside(middle, at - 0.1), inside(middle, east(0.1)), inside(middle, 90.3), inside(lat * 1.1, at - 0.1), inside(0.0, 90.3)].map(|n| (n.0 % 2, n.1)), [(0, 0), (0, 0), (1, 1), (1, 1), (0, 0)], "{lat} {order:?} {at}");
+                    assert_eq!(
+                        [
+                            inside(middle, at - 0.1),
+                            inside(middle, east(0.1)),
+                            inside(middle, 90.3),
+                            inside(lat * 1.1, at - 0.1),
+                            inside(0.0, 90.3)
+                        ]
+                        .map(|n| (n.0 % 2, n.1)),
+                        [(0, 0), (0, 0), (1, 1), (1, 1), (0, 0)],
+                        "{lat} {order:?} {at}"
+                    );
                 }
             }
         }

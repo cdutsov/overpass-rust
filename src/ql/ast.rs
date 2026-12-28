@@ -47,7 +47,15 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: OutFormat::Xml, timeout: 180, maxsize: None, bbox: None, date: NOW, diff_from: None, augmented: false }
+        Settings {
+            out: OutFormat::Xml,
+            timeout: 180,
+            maxsize: None,
+            bbox: None,
+            date: NOW,
+            diff_from: None,
+            augmented: false,
+        }
     }
 }
 
@@ -152,14 +160,27 @@ pub enum Filter {
     /// `[k!=a|b]`
     Ne(String, Vec<String>),
     /// `[k~v]`
-    Regex { key: String, re: String, flags: Flags, neg: bool },
+    Regex {
+        key: String,
+        re: String,
+        flags: Flags,
+        neg: bool,
+    },
     /// `[~k~v]`
-    KeyRegex { key: String, value: String, flags: Flags },
+    KeyRegex {
+        key: String,
+        value: String,
+        flags: Flags,
+    },
     /// `[!~k]`: no key matches
     NotKeyRegex(String),
     BBox(BBox),
     Ids(Vec<Id>),
-    Around { input: Option<String>, radius: f64, points: Vec<(f64, f64)> },
+    Around {
+        input: Option<String>,
+        radius: f64,
+        points: Vec<(f64, f64)>,
+    },
     Poly(Vec<(f64, f64)>),
     Newer(i64),
     User(Vec<String>),
@@ -169,16 +190,28 @@ pub enum Filter {
     /// `(uid_touched:…)`
     UidTouched(Vec<u32>),
     /// `(changed)`, `(changed:a)`, `(changed:a,b)`; `NOW` for an absent date.
-    Changed { since: Stamp, until: Stamp },
+    Changed {
+        since: Stamp,
+        until: Stamp,
+    },
     /// `(area)`, `(area.s)`, `(area:id)`
-    Area { set: String, id: Option<Id> },
+    Area {
+        set: String,
+        id: Option<Id>,
+    },
     Pivot(String),
     /// `(<)`, `(<<)`, `(>)`, `(>>)` on the default set
     RecurseOp(RecurseOp),
     If(Expr),
     /// `(w:1,-1)` and `way(bn:2)` carry vertex positions instead of a role.
     /// `way_cnt`/`way_link` carry the inclusive range in `count`.
-    Recurse { kind: RecurseFilter, input: String, role: Option<String>, positions: Option<Vec<i64>>, count: Option<(u32, u32)> },
+    Recurse {
+        kind: RecurseFilter,
+        input: String,
+        role: Option<String>,
+        positions: Option<Vec<i64>>,
+        count: Option<(u32, u32)>,
+    },
     /// `.a` input set
     Input(String),
 }
@@ -219,7 +252,15 @@ pub enum Order {
 
 impl Default for OutOpts {
     fn default() -> Self {
-        OutOpts { mode: OutMode::Body, geom: GeomMode::None, order: Order::Id, limit: None, geom_bbox: None, count: false, noids: false }
+        OutOpts {
+            mode: OutMode::Body,
+            geom: GeomMode::None,
+            order: Order::Id,
+            limit: None,
+            geom_bbox: None,
+            count: false,
+            noids: false,
+        }
     }
 }
 
@@ -241,28 +282,82 @@ pub enum MakeKey {
     Geom,
     /// `:: = e` (convert) or `S:: = e`: one tag per key of the source,
     /// with `::` in `e` standing for the current key's value
-    Generic { from: Option<String> },
+    Generic {
+        from: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
-    Query { types: Types, filters: Vec<Filter> },
+    Query {
+        types: Types,
+        filters: Vec<Filter>,
+    },
     Union(Vec<Stmt>),
     Difference(Box<Stmt>, Box<Stmt>),
-    Recurse { op: RecurseOp, input: String },
-    Item { set: String },
-    Out { input: String, opts: OutOpts },
-    Foreach { input: String, var: Option<String>, body: Vec<Stmt> },
-    For { input: String, var: Option<String>, key: Expr, body: Vec<Stmt> },
-    If { cond: Expr, then: Vec<Stmt>, els: Vec<Stmt> },
-    Complete { input: String, var: Option<String>, limit: Option<u64>, body: Vec<Stmt> },
-    IsIn { input: String, coord: Option<(f64, f64)> },
-    MapToArea { input: String },
-    Make { name: String, entries: Vec<MakeEntry> },
-    Convert { input: String, name: String, entries: Vec<MakeEntry> },
-    Retro { date: Expr, body: Vec<Stmt> },
-    Timeline { etype: ElemType, id: Id, version: u32 },
-    Compare { input: String, delta: Option<Expr>, body: Vec<Stmt> },
+    Recurse {
+        op: RecurseOp,
+        input: String,
+    },
+    Item {
+        set: String,
+    },
+    Out {
+        input: String,
+        opts: OutOpts,
+    },
+    Foreach {
+        input: String,
+        var: Option<String>,
+        body: Vec<Stmt>,
+    },
+    For {
+        input: String,
+        var: Option<String>,
+        key: Expr,
+        body: Vec<Stmt>,
+    },
+    If {
+        cond: Expr,
+        then: Vec<Stmt>,
+        els: Vec<Stmt>,
+    },
+    Complete {
+        input: String,
+        var: Option<String>,
+        limit: Option<u64>,
+        body: Vec<Stmt>,
+    },
+    IsIn {
+        input: String,
+        coord: Option<(f64, f64)>,
+    },
+    MapToArea {
+        input: String,
+    },
+    Make {
+        name: String,
+        entries: Vec<MakeEntry>,
+    },
+    Convert {
+        input: String,
+        name: String,
+        entries: Vec<MakeEntry>,
+    },
+    Retro {
+        date: Expr,
+        body: Vec<Stmt>,
+    },
+    Timeline {
+        etype: ElemType,
+        id: Id,
+        version: u32,
+    },
+    Compare {
+        input: String,
+        delta: Option<Expr>,
+        body: Vec<Stmt>,
+    },
     /// Statements reserved for later phases; executing them fails.
     Unsupported(String),
 }
@@ -299,9 +394,16 @@ pub enum Expr {
     /// Function call on the current element: `id()`, `is_tag("k")`, ...
     Call(String, Vec<Expr>),
     /// Aggregator over a set: `a.count(nodes)`, `u(t["k"])`, `set(...)`.
-    Agg { set: Option<String>, name: String, args: Vec<Expr> },
+    Agg {
+        set: Option<String>,
+        name: String,
+        args: Vec<Expr>,
+    },
     /// `_.val`: key stored on a set (written by `for`)
-    SetProp { set: String, prop: String },
+    SetProp {
+        set: String,
+        prop: String,
+    },
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>),

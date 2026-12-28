@@ -66,7 +66,11 @@ pub struct Appender<'d> {
 
 impl<'d> Appender<'d> {
     pub fn new(txn: WriteTxn<'d>, memory: usize) -> Self {
-        Appender { txn: Some(txn), written: 0, checkpoint: Some(checkpoint_bytes(memory)) }
+        Appender {
+            txn: Some(txn),
+            written: 0,
+            checkpoint: Some(checkpoint_bytes(memory)),
+        }
     }
 
     /// An appender that writes everything in the transaction it got: readers
@@ -74,7 +78,11 @@ impl<'d> Appender<'d> {
     /// (a rebuild of tables that queries read). LMDB writes the pages of a
     /// large transaction to the file as it goes.
     pub fn one_transaction(txn: WriteTxn<'d>) -> Self {
-        Appender { txn: Some(txn), written: 0, checkpoint: None }
+        Appender {
+            txn: Some(txn),
+            written: 0,
+            checkpoint: None,
+        }
     }
 
     pub fn txn(&mut self) -> &mut WriteTxn<'d> {
@@ -103,7 +111,12 @@ impl<'d> Appender<'d> {
 }
 
 /// Pack sorted records into chunks of `table` (keys strictly increasing).
-pub fn write_chunks<T: Chunked>(app: &mut Appender, table: Table, merged: &mut Merged, decode: impl Fn(&[u8], &[u8]) -> Result<T>) -> Result<()> {
+pub fn write_chunks<T: Chunked>(
+    app: &mut Appender,
+    table: Table,
+    merged: &mut Merged,
+    decode: impl Fn(&[u8], &[u8]) -> Result<T>,
+) -> Result<()> {
     let mut items: Vec<T> = Vec::new();
     let mut raw = 0usize;
     while let Some((k, v)) = merged.next()? {
@@ -118,7 +131,12 @@ pub fn write_chunks<T: Chunked>(app: &mut Appender, table: Table, merged: &mut M
     flush_chunks(app, table, &mut items, true)
 }
 
-fn flush_chunks<T: Chunked>(app: &mut Appender, table: Table, items: &mut Vec<T>, last: bool) -> Result<()> {
+fn flush_chunks<T: Chunked>(
+    app: &mut Appender,
+    table: Table,
+    items: &mut Vec<T>,
+    last: bool,
+) -> Result<()> {
     if items.is_empty() {
         return Ok(());
     }
@@ -146,13 +164,20 @@ pub fn write_ids(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result<
     while let Some((k, v)) = merged.next()? {
         let id = u64::from_be_bytes(k.try_into()?);
         if last == Some(id) {
-            bail!("{} {id} occurs twice; the import needs a file with one version per element, or --history for a file with several", kind.elem_type().name());
+            bail!(
+                "{} {id} occurs twice; the import needs a file with one version per element, or --history for a file with several",
+                kind.elem_type().name()
+            );
         }
         last = Some(id);
         let b = id >> codec::ID_BUCKET_BITS;
         if b != bucket {
             if !entries.is_empty() {
-                app.append(Raw::Ids(kind), &bucket.to_be_bytes(), &codec::encode_id_bucket(&entries))?;
+                app.append(
+                    Raw::Ids(kind),
+                    &bucket.to_be_bytes(),
+                    &codec::encode_id_bucket(&entries),
+                )?;
                 entries.clear();
             }
             bucket = b;
@@ -160,7 +185,11 @@ pub fn write_ids(app: &mut Appender, kind: Kind, merged: &mut Merged) -> Result<
         entries.push(((id & mask) as u16, Cell::from_bytes(v)));
     }
     if !entries.is_empty() {
-        app.append(Raw::Ids(kind), &bucket.to_be_bytes(), &codec::encode_id_bucket(&entries))?;
+        app.append(
+            Raw::Ids(kind),
+            &bucket.to_be_bytes(),
+            &codec::encode_id_bucket(&entries),
+        )?;
     }
     Ok(())
 }
@@ -182,21 +211,26 @@ pub fn write_tags(app: &mut Appender, table: Raw, merged: &mut Merged) -> Result
         part.size = 0;
         Ok(())
     }
-    let mut part = Part { p: Vec::new(), groups: Vec::new(), size: 0 };
+    let mut part = Part {
+        p: Vec::new(),
+        groups: Vec::new(),
+        size: 0,
+    };
     // Group being collected: (cell, ids).
     let mut cur: Option<(Cell, Vec<Id>)> = None;
-    let close = |app: &mut Appender, part: &mut Part, cur: &mut Option<(Cell, Vec<Id>)>| -> Result<()> {
-        if let Some((cell, mut ids)) = cur.take() {
-            ids.dedup();
-            let g = codec::tag_group_size(&ids);
-            if !part.groups.is_empty() && part.size + g > codec::ENTRY_MAX {
-                emit(app, table, part)?;
+    let close =
+        |app: &mut Appender, part: &mut Part, cur: &mut Option<(Cell, Vec<Id>)>| -> Result<()> {
+            if let Some((cell, mut ids)) = cur.take() {
+                ids.dedup();
+                let g = codec::tag_group_size(&ids);
+                if !part.groups.is_empty() && part.size + g > codec::ENTRY_MAX {
+                    emit(app, table, part)?;
+                }
+                part.size += g;
+                part.groups.push((cell, ids));
             }
-            part.size += g;
-            part.groups.push((cell, ids));
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     while let Some((k, _)) = merged.next()? {
         if k.len() < 15 {
             bail!("corrupt tag record");
@@ -268,9 +302,16 @@ pub(crate) fn write_changes(app: &mut Appender, merged: &mut Merged) -> Result<(
     // (kind, hour) of the bucket being collected, and its seconds.
     let mut bucket: Option<(u8, Stamp)> = None;
     let mut groups: Vec<(u16, Vec<Id>)> = Vec::new();
-    let flush = |app: &mut Appender, bucket: Option<(u8, Stamp)>, groups: &mut Vec<(u16, Vec<Id>)>| -> Result<()> {
+    let flush = |app: &mut Appender,
+                 bucket: Option<(u8, Stamp)>,
+                 groups: &mut Vec<(u16, Vec<Id>)>|
+     -> Result<()> {
         if let (Some((kind, hour)), false) = (bucket, groups.is_empty()) {
-            app.append(Raw::Changes(Kind::ALL[kind as usize]), &hour.to_be_bytes(), &codec::encode_change_bucket(groups))?;
+            app.append(
+                Raw::Changes(Kind::ALL[kind as usize]),
+                &hour.to_be_bytes(),
+                &codec::encode_change_bucket(groups),
+            )?;
             groups.clear();
         }
         Ok(())
@@ -330,14 +371,22 @@ fn get_u32(r: &mut Reader) -> Result<u32> {
 }
 
 fn get_rect(r: &mut Reader) -> Result<Rect> {
-    Ok(Rect { y0: get_u32(r)?, x0: get_u32(r)?, y1: get_u32(r)?, x1: get_u32(r)? })
+    Ok(Rect {
+        y0: get_u32(r)?,
+        x0: get_u32(r)?,
+        y1: get_u32(r)?,
+        x1: get_u32(r)?,
+    })
 }
 
 pub(crate) fn split_key(k: &[u8]) -> Result<(Cell, Id)> {
     if k.len() != 13 {
         bail!("corrupt chunk record key");
     }
-    Ok((Cell::from_bytes(&k[..5]), u64::from_be_bytes(k[5..].try_into()?)))
+    Ok((
+        Cell::from_bytes(&k[..5]),
+        u64::from_be_bytes(k[5..].try_into()?),
+    ))
 }
 
 pub(crate) fn node_record(n: &Node) -> Vec<u8> {
@@ -353,7 +402,12 @@ fn node_from(k: &[u8], v: &[u8]) -> Result<Node> {
     let mut r = Reader::new(v);
     let y = get_u32(&mut r)?;
     let x = get_u32(&mut r)?;
-    Ok(Node { id, pos: Pt { y, x }, tags: get_tags(&mut r)?, expires: NOW })
+    Ok(Node {
+        id,
+        pos: Pt { y, x },
+        tags: get_tags(&mut r)?,
+        expires: NOW,
+    })
 }
 
 pub(crate) fn way_record(w: &Way) -> Vec<u8> {
@@ -376,7 +430,11 @@ fn way_from(k: &[u8], v: &[u8]) -> Result<Way> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
     let flags = r.varint()?;
-    let bbox = if flags & 2 != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
+    let bbox = if flags & 2 != 0 {
+        Rect::EMPTY
+    } else {
+        get_rect(&mut r)?
+    };
     let n = r.varint()? as usize;
     let mut nodes = Vec::with_capacity(n.min(r.remaining()));
     let mut p = 0i64;
@@ -384,7 +442,14 @@ fn way_from(k: &[u8], v: &[u8]) -> Result<Way> {
         p = p.wrapping_add(r.zigzag()?);
         nodes.push(p as Id);
     }
-    Ok(Way { id, nodes, tags: get_tags(&mut r)?, bbox, missing: flags & 1 != 0, expires: NOW })
+    Ok(Way {
+        id,
+        nodes,
+        tags: get_tags(&mut r)?,
+        bbox,
+        missing: flags & 1 != 0,
+        expires: NOW,
+    })
 }
 
 pub(crate) fn rel_record(rel: &Relation) -> Vec<u8> {
@@ -407,7 +472,11 @@ fn rel_from(k: &[u8], v: &[u8]) -> Result<Relation> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
     let flags = r.varint()?;
-    let bbox = if flags & 2 != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
+    let bbox = if flags & 2 != 0 {
+        Rect::EMPTY
+    } else {
+        get_rect(&mut r)?
+    };
     let n = r.varint()? as usize;
     let mut members = Vec::with_capacity(n.min(r.remaining()));
     for _ in 0..n {
@@ -416,9 +485,20 @@ fn rel_from(k: &[u8], v: &[u8]) -> Result<Relation> {
             bail!("corrupt relation record");
         }
         let mid = r.varint()?;
-        members.push(Member { mtype: ElemType::from_code(t as u8), id: mid, role: r.str_ref()?.into() });
+        members.push(Member {
+            mtype: ElemType::from_code(t as u8),
+            id: mid,
+            role: r.str_ref()?.into(),
+        });
     }
-    Ok(Relation { id, members, tags: get_tags(&mut r)?, bbox, spatial: flags & 1 != 0, expires: NOW })
+    Ok(Relation {
+        id,
+        members,
+        tags: get_tags(&mut r)?,
+        bbox,
+        spatial: flags & 1 != 0,
+        expires: NOW,
+    })
 }
 
 pub fn area_record(a: &Area) -> Vec<u8> {
@@ -438,13 +518,22 @@ pub fn area_record(a: &Area) -> Vec<u8> {
 pub fn area_from(k: &[u8], v: &[u8]) -> Result<Area> {
     let (_, id) = split_key(k)?;
     let mut r = Reader::new(v);
-    let bbox = if r.varint()? != 0 { Rect::EMPTY } else { get_rect(&mut r)? };
+    let bbox = if r.varint()? != 0 {
+        Rect::EMPTY
+    } else {
+        get_rect(&mut r)?
+    };
     let n = r.varint()? as usize;
     let mut used = Vec::with_capacity(n.min(r.remaining()));
     for _ in 0..n {
         used.push(r.varint()? as u32);
     }
-    Ok(Area { id, tags: get_tags(&mut r)?, used, bbox })
+    Ok(Area {
+        id,
+        tags: get_tags(&mut r)?,
+        used,
+        bbox,
+    })
 }
 
 fn meta_record(m: &Meta) -> Vec<u8> {
@@ -459,7 +548,12 @@ fn meta_record(m: &Meta) -> Vec<u8> {
 fn meta_from(k: &[u8], v: &[u8]) -> Result<MetaRec> {
     let (cell, id) = split_key(k)?;
     let mut r = Reader::new(v);
-    let meta = Meta { version: r.varint()? as u32, timestamp: r.zigzag()?, changeset: r.varint()?, uid: r.varint()? as u32 };
+    let meta = Meta {
+        version: r.varint()? as u32,
+        timestamp: r.zigzag()?,
+        changeset: r.varint()?,
+        uid: r.varint()? as u32,
+    };
     Ok(MetaRec { cell, id, meta })
 }
 
@@ -503,7 +597,18 @@ impl IdTable {
     pub(crate) fn create(tmp: &Path, name: &str, width: usize) -> Result<IdTable> {
         let path = tmp.join(format!("{name}.bin"));
         let f = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        Ok(IdTable { path, tmp: tmp.to_path_buf(), width, out: Some(BufWriter::with_capacity(1 << 20, f)), records: 0, index: Vec::new(), block_len: 0, last: None, unsorted: None, map: None })
+        Ok(IdTable {
+            path,
+            tmp: tmp.to_path_buf(),
+            width,
+            out: Some(BufWriter::with_capacity(1 << 20, f)),
+            records: 0,
+            index: Vec::new(),
+            block_len: 0,
+            last: None,
+            unsorted: None,
+            map: None,
+        })
     }
 
     pub(crate) fn push(&mut self, id: Id, value: &[u8]) -> Result<()> {
@@ -540,7 +645,9 @@ impl IdTable {
 
     /// Finish writing; lookups work from now on.
     pub(crate) fn freeze(&mut self) -> Result<()> {
-        let Some(out) = self.out.take() else { return Ok(()) };
+        let Some(out) = self.out.take() else {
+            return Ok(());
+        };
         let file = out.into_inner().map_err(|e| e.into_error())?;
         if let Some(mut s) = self.unsorted.take() {
             // Feed the records written so far to the sorter, then rewrite.
@@ -580,7 +687,12 @@ impl IdTable {
     }
 
     fn view(&self) -> Option<IdView<'_>> {
-        Some(IdView { map: self.map.as_ref()?, index: &self.index, records: self.records, rw: 4 + self.width })
+        Some(IdView {
+            map: self.map.as_ref()?,
+            index: &self.index,
+            records: self.records,
+            rw: 4 + self.width,
+        })
     }
 
     /// Values of many ids at once. `refs` holds (id, slot) pairs, the result
@@ -588,11 +700,20 @@ impl IdTable {
     /// ranges, so the reads go forward through the file: one at a time, each
     /// lookup in a table larger than memory is a random read (the planet node
     /// table is 130 GB).
-    pub(crate) fn get_many<T: Copy + Send>(&self, refs: Vec<(Id, u32)>, decode: impl Fn(&[u8]) -> T + Sync) -> Vec<Option<T>> {
+    pub(crate) fn get_many<T: Copy + Send>(
+        &self,
+        refs: Vec<(Id, u32)>,
+        decode: impl Fn(&[u8]) -> T + Sync,
+    ) -> Vec<Option<T>> {
         // The lookups mostly wait for the disk: more threads than the
         // default pool keep more reads in flight.
         static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-        let pool = POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(LOOKUP_THREADS).build().ok());
+        let pool = POOL.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(LOOKUP_THREADS)
+                .build()
+                .ok()
+        });
         let decode = &decode;
         match pool {
             Some(p) => p.install(|| self.get_many_in(refs, decode)),
@@ -600,7 +721,11 @@ impl IdTable {
         }
     }
 
-    fn get_many_in<T: Copy + Send>(&self, mut refs: Vec<(Id, u32)>, decode: impl Fn(&[u8]) -> T + Sync) -> Vec<Option<T>> {
+    fn get_many_in<T: Copy + Send>(
+        &self,
+        mut refs: Vec<(Id, u32)>,
+        decode: impl Fn(&[u8]) -> T + Sync,
+    ) -> Vec<Option<T>> {
         use rayon::prelude::*;
         let mut out = vec![None; refs.len()];
         let Some(view) = self.view() else { return out };
@@ -641,7 +766,8 @@ impl<'a> IdView<'a> {
     /// `hint` is the block of the previous lookup (lookups tend to stay in one block).
     fn get(&self, id: Id, hint: &mut usize) -> Option<&'a [u8]> {
         let n = self.index.len();
-        let within = |b: usize| self.index[b].0 <= id && self.index.get(b + 1).is_none_or(|nb| id < nb.0);
+        let within =
+            |b: usize| self.index[b].0 <= id && self.index.get(b + 1).is_none_or(|nb| id < nb.0);
         let b = if *hint < n && within(*hint) {
             *hint
         } else {
@@ -694,7 +820,10 @@ impl Locations {
     }
 
     fn decode(v: &[u8]) -> Pt {
-        Pt { y: u32::from_le_bytes(v[..4].try_into().unwrap()), x: u32::from_le_bytes(v[4..8].try_into().unwrap()) }
+        Pt {
+            y: u32::from_le_bytes(v[..4].try_into().unwrap()),
+            x: u32::from_le_bytes(v[4..8].try_into().unwrap()),
+        }
     }
 
     fn get_many(&self, refs: Vec<(Id, u32)>) -> Vec<Option<Pt>> {
@@ -708,7 +837,10 @@ struct WayBoxes(IdTable);
 impl WayBoxes {
     fn set(&mut self, id: Id, bbox: &Rect, complete: bool) -> Result<()> {
         let mut v = [0u8; 20];
-        for (i, x) in [bbox.y0, bbox.x0, bbox.y1, bbox.x1, complete as u32].iter().enumerate() {
+        for (i, x) in [bbox.y0, bbox.x0, bbox.y1, bbox.x1, complete as u32]
+            .iter()
+            .enumerate()
+        {
             v[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
         }
         self.0.push(id, &v)
@@ -716,7 +848,15 @@ impl WayBoxes {
 
     fn decode(s: &[u8]) -> (Rect, bool) {
         let u = |i: usize| u32::from_le_bytes(s[4 * i..4 * i + 4].try_into().unwrap());
-        (Rect { y0: u(0), x0: u(1), y1: u(2), x1: u(3) }, u(4) != 0)
+        (
+            Rect {
+                y0: u(0),
+                x0: u(1),
+                y1: u(2),
+                x1: u(3),
+            },
+            u(4) != 0,
+        )
     }
 
     fn get_many(&self, refs: Vec<(Id, u32)>) -> Vec<Option<(Rect, bool)>> {
@@ -769,7 +909,8 @@ impl<'d> Loader<'d> {
         if !db.is_empty()? {
             bail!("the bulk import needs an empty database");
         }
-        std::fs::create_dir_all(&opts.tmp).with_context(|| format!("creating {}", opts.tmp.display()))?;
+        std::fs::create_dir_all(&opts.tmp)
+            .with_context(|| format!("creating {}", opts.tmp.display()))?;
         let mut txn = db.write()?;
         txn.set_info(IMPORT_RUNNING, "1")?;
         // Areas built while the database was empty are not those of this data.
@@ -814,7 +955,11 @@ impl<'d> Loader<'d> {
         Phase {
             kind,
             data: Sorter::new(tmp, &format!("{p}-data"), m * 45 / 100),
-            meta: Sorter::new(tmp, &format!("{p}-meta"), if opts.meta { m * 15 / 100 } else { 0 }),
+            meta: Sorter::new(
+                tmp,
+                &format!("{p}-meta"),
+                if opts.meta { m * 15 / 100 } else { 0 },
+            ),
             ids: Sorter::new(tmp, &format!("{p}-ids"), m / 10),
             tags: Sorter::new(tmp, &format!("{p}-tags"), m * 2 / 10),
         }
@@ -839,7 +984,12 @@ impl<'d> Loader<'d> {
 
     fn write_phase(&mut self, ph: Phase) -> Result<()> {
         let kind = ph.kind;
-        crate::say!("import: {} elements read, writing {} tables ({:.0?})", self.elements, kind.elem_type().name(), self.start.elapsed());
+        crate::say!(
+            "import: {} elements read, writing {} tables ({:.0?})",
+            self.elements,
+            kind.elem_type().name(),
+            self.start.elapsed()
+        );
         let app = &mut self.app;
         // Ids first: they reveal duplicate elements before anything else is written.
         write_ids(app, kind, &mut ph.ids.finish()?)?;
@@ -855,7 +1005,15 @@ impl<'d> Loader<'d> {
         app.checkpoint()
     }
 
-    pub(crate) fn add_common(&mut self, cell: Cell, id: Id, tags: &Tags, meta: Option<Meta>, user: Option<String>, record: Vec<u8>) -> Result<()> {
+    pub(crate) fn add_common(
+        &mut self,
+        cell: Cell,
+        id: Id,
+        tags: &Tags,
+        meta: Option<Meta>,
+        user: Option<String>,
+        record: Vec<u8>,
+    ) -> Result<()> {
         let key = chunk_key(cell, id);
         self.phase.data.push(&key, &record)?;
         self.phase.ids.push(&id.to_be_bytes(), &cell.to_bytes())?;
@@ -881,7 +1039,11 @@ impl<'d> Loader<'d> {
 
     pub fn add(&mut self, c: Change) -> Result<()> {
         if c.delete {
-            bail!("{} {} is deleted: the import needs a plain OSM file, not a change file", elem_name(&c.elem), c.elem.id());
+            bail!(
+                "{} {} is deleted: the import needs a plain OSM file, not a change file",
+                elem_name(&c.elem),
+                c.elem.id()
+            );
         }
         let stage = match &c.elem {
             Elem::Node(_) => 0,
@@ -889,14 +1051,22 @@ impl<'d> Loader<'d> {
             Elem::Relation(_) => 2,
         };
         if stage < self.stage {
-            bail!("{} {} follows elements of a later type: the import needs nodes, then ways, then relations (sort the file with `osmium sort`)", elem_name(&c.elem), c.elem.id());
+            bail!(
+                "{} {} follows elements of a later type: the import needs nodes, then ways, then relations (sort the file with `osmium sort`)",
+                elem_name(&c.elem),
+                c.elem.id()
+            );
         }
         while self.stage < stage {
             self.next_stage()?;
         }
         self.elements += 1;
         if self.elements % 50_000_000 == 0 {
-            crate::say!("import: {} elements read ({:.0?})", self.elements, self.start.elapsed());
+            crate::say!(
+                "import: {} elements read ({:.0?})",
+                self.elements,
+                self.start.elapsed()
+            );
         }
         match c.elem {
             Elem::Node(n) => {
@@ -972,7 +1142,11 @@ impl<'d> Loader<'d> {
         let wbox = self.ways.get_many(wrefs);
         let (mut ni, mut wi) = (npos.iter(), wbox.iter());
         for (mut r, meta, user) in batch {
-            (r.bbox, r.spatial) = relation_geometry(&r, |_| ni.next().copied().flatten(), |_| wi.next().copied().flatten());
+            (r.bbox, r.spatial) = relation_geometry(
+                &r,
+                |_| ni.next().copied().flatten(),
+                |_| wi.next().copied().flatten(),
+            );
             for m in &r.members {
                 let mut k = Vec::with_capacity(18);
                 k.push(m.mtype.code());
@@ -1004,7 +1178,10 @@ impl<'d> Loader<'d> {
     }
 
     /// `finish`, with more tables written by `extra` before the commit.
-    pub(crate) fn finish_with(mut self, extra: impl FnOnce(&mut Appender) -> Result<()>) -> Result<()> {
+    pub(crate) fn finish_with(
+        mut self,
+        extra: impl FnOnce(&mut Appender) -> Result<()>,
+    ) -> Result<()> {
         while self.stage < 2 {
             self.next_stage()?;
         }
@@ -1056,9 +1233,14 @@ mod tests {
         let db = Db::open(&dir).unwrap();
         let mut app = Appender::new(db.write().unwrap(), 64 << 20);
         for i in 0..1100u64 {
-            app.append(Raw::Ids(Kind::Node), &i.to_be_bytes(), &[7; 16 << 10]).unwrap();
+            app.append(Raw::Ids(Kind::Node), &i.to_be_bytes(), &[7; 16 << 10])
+                .unwrap();
         }
-        assert!(app.written < 2 << 20, "{} bytes are not committed", app.written);
+        assert!(
+            app.written < 2 << 20,
+            "{} bytes are not committed",
+            app.written
+        );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

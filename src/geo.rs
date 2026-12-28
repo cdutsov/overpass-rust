@@ -56,10 +56,16 @@ pub struct Pt {
 
 impl Pt {
     pub fn from_ll(lat: f64, lon: f64) -> Pt {
-        Pt { y: ilat(lat), x: x_of_ilon(ilon(lon)) }
+        Pt {
+            y: ilat(lat),
+            x: x_of_ilon(ilon(lon)),
+        }
     }
     pub fn from_ilat_ilon(ilat: u32, ilon: i32) -> Pt {
-        Pt { y: ilat, x: x_of_ilon(ilon) }
+        Pt {
+            y: ilat,
+            x: x_of_ilon(ilon),
+        }
     }
     pub fn lat(&self) -> f64 {
         lat_of(self.y)
@@ -93,11 +99,26 @@ impl Rect {
         !self.is_empty() && self.x1 - self.x0 >= 1_800_000_000
     }
 
-    pub const EMPTY: Rect = Rect { y0: u32::MAX, x0: u32::MAX, y1: 0, x1: 0 };
-    pub const WORLD: Rect = Rect { y0: 0, x0: 0, y1: u32::MAX, x1: u32::MAX };
+    pub const EMPTY: Rect = Rect {
+        y0: u32::MAX,
+        x0: u32::MAX,
+        y1: 0,
+        x1: 0,
+    };
+    pub const WORLD: Rect = Rect {
+        y0: 0,
+        x0: 0,
+        y1: u32::MAX,
+        x1: u32::MAX,
+    };
 
     pub fn point(p: Pt) -> Rect {
-        Rect { y0: p.y, x0: p.x, y1: p.y, x1: p.x }
+        Rect {
+            y0: p.y,
+            x0: p.x,
+            y1: p.y,
+            x1: p.x,
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.y0 > self.y1 || self.x0 > self.x1
@@ -130,12 +151,22 @@ impl Rect {
         if self.is_empty() {
             return *self;
         }
-        Rect { y0: self.y0.saturating_sub(m), x0: self.x0.saturating_sub(m), y1: self.y1.saturating_add(m), x1: self.x1.saturating_add(m) }
+        Rect {
+            y0: self.y0.saturating_sub(m),
+            x0: self.x0.saturating_sub(m),
+            y1: self.y1.saturating_add(m),
+            x1: self.x1.saturating_add(m),
+        }
     }
 
     /// The part of the box within `o`, if any.
     pub fn clip(&self, o: &Rect) -> Option<Rect> {
-        let r = Rect { y0: self.y0.max(o.y0), x0: self.x0.max(o.x0), y1: self.y1.min(o.y1), x1: self.x1.min(o.x1) };
+        let r = Rect {
+            y0: self.y0.max(o.y0),
+            x0: self.x0.max(o.x0),
+            y1: self.y1.min(o.y1),
+            x1: self.x1.min(o.x1),
+        };
         (!r.is_empty()).then_some(r)
     }
 
@@ -144,7 +175,11 @@ impl Rect {
         if self.is_empty() {
             return *self;
         }
-        Rect { y0: self.y0.saturating_sub(m), y1: self.y1.saturating_add(m), ..*self }
+        Rect {
+            y0: self.y0.saturating_sub(m),
+            y1: self.y1.saturating_add(m),
+            ..*self
+        }
     }
 
     /// The box that holds the great-circle edges of an element whose nodes
@@ -191,11 +226,26 @@ impl BBox {
         let y0 = ilat(self.south);
         let y1 = ilat(self.north);
         if self.west <= self.east {
-            vec![Rect { y0, y1, x0: x_of_ilon(ilon(self.west)), x1: x_of_ilon(ilon(self.east)) }]
+            vec![Rect {
+                y0,
+                y1,
+                x0: x_of_ilon(ilon(self.west)),
+                x1: x_of_ilon(ilon(self.east)),
+            }]
         } else {
             vec![
-                Rect { y0, y1, x0: x_of_ilon(ilon(self.west)), x1: x_of_ilon(ilon(180.0)) },
-                Rect { y0, y1, x0: x_of_ilon(ilon(-180.0)), x1: x_of_ilon(ilon(self.east)) },
+                Rect {
+                    y0,
+                    y1,
+                    x0: x_of_ilon(ilon(self.west)),
+                    x1: x_of_ilon(ilon(180.0)),
+                },
+                Rect {
+                    y0,
+                    y1,
+                    x0: x_of_ilon(ilon(-180.0)),
+                    x1: x_of_ilon(ilon(self.east)),
+                },
             ]
         }
     }
@@ -264,10 +314,16 @@ pub struct Cell {
 
 impl Cell {
     /// Cell used for elements without any geometry.
-    pub const NONE: Cell = Cell { level: 255, code: 0 };
+    pub const NONE: Cell = Cell {
+        level: 255,
+        code: 0,
+    };
 
     pub fn tile(tile: u32) -> Cell {
-        Cell { level: MAX_LEVEL, code: tile }
+        Cell {
+            level: MAX_LEVEL,
+            code: tile,
+        }
     }
 
     pub fn to_bytes(self) -> [u8; 5] {
@@ -276,7 +332,10 @@ impl Cell {
     }
 
     pub fn from_bytes(b: &[u8]) -> Cell {
-        Cell { level: b[0], code: u32::from_be_bytes([b[1], b[2], b[3], b[4]]) }
+        Cell {
+            level: b[0],
+            code: u32::from_be_bytes([b[1], b[2], b[3], b[4]]),
+        }
     }
 
     /// Key space rectangle this element may extend into: the anchor cell plus
@@ -321,7 +380,10 @@ pub fn cell_at(level: u8, p: Pt) -> Cell {
     let shift = 32 - level as u32;
     let cy = (p.y >> shift) << (16 - level as u32);
     let cx = (p.x >> shift) << (16 - level as u32);
-    Cell { level, code: morton(cy, cx) }
+    Cell {
+        level,
+        code: morton(cy, cx),
+    }
 }
 
 /// Inclusive range of level-16 Morton codes within one level.
@@ -340,7 +402,11 @@ pub fn level_ranges(level: u8, r: &Rect, loose: bool) -> Vec<CodeRange> {
         return Vec::new();
     }
     if level == 0 {
-        return vec![CodeRange { level: 0, lo: 0, hi: 0 }];
+        return vec![CodeRange {
+            level: 0,
+            lo: 0,
+            hi: 0,
+        }];
     }
     let shift = 32 - level as u32;
     let mut cy0 = r.y0 >> shift;
@@ -371,7 +437,11 @@ pub fn level_ranges(level: u8, r: &Rect, loose: bool) -> Vec<CodeRange> {
             let full = ny0 >= cy0 && ny1 <= cy1 && nx0 >= cx0 && nx1 <= cx1;
             if full || d == lv || coarse {
                 let base = morton(cy << (16 - d), cx << (16 - d));
-                let width = if d == 0 { u32::MAX } else { (1u32 << (2 * (16 - d))) - 1 };
+                let width = if d == 0 {
+                    u32::MAX
+                } else {
+                    (1u32 << (2 * (16 - d))) - 1
+                };
                 out.push((base, base + width));
             } else {
                 for (sy, sx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -408,7 +478,11 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         return Vec::new();
     }
     if level == 0 {
-        return vec![CodeRange { level: 0, lo: 0, hi: 0 }];
+        return vec![CodeRange {
+            level: 0,
+            lo: 0,
+            hi: 0,
+        }];
     }
     let shift = 32 - level as u32;
     let lv = level as u32;
@@ -428,8 +502,10 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
     cells.sort_unstable();
     cells.dedup();
     let budget = MAX_RANGES_PER_LEVEL.saturating_mul(cells.len());
-    let meets = |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[2] && n[0] <= c[2] && c[1] <= n[3] && n[1] <= c[3];
-    let holds = |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[0] && n[2] <= c[2] && c[1] <= n[1] && n[3] <= c[3];
+    let meets =
+        |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[2] && n[0] <= c[2] && c[1] <= n[3] && n[1] <= c[3];
+    let holds =
+        |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[0] && n[2] <= c[2] && c[1] <= n[1] && n[3] <= c[3];
     let mut out: Vec<(u32, u32)> = Vec::new();
     // Nodes of one depth: (cy, cx) and their rectangles in `idx[a..b]`.
     let mut idx: Vec<u32> = (0..cells.len() as u32).collect();
@@ -440,23 +516,42 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         let mut next = Vec::new();
         let mut next_idx: Vec<u32> = Vec::new();
         for &(cy, cx, a, b) in &frontier {
-            let node = [cy << span, cx << span, ((cy + 1) << span) - 1, ((cx + 1) << span) - 1];
+            let node = [
+                cy << span,
+                cx << span,
+                ((cy + 1) << span) - 1,
+                ((cx + 1) << span) - 1,
+            ];
             let list = &idx[a..b];
             let full = d == lv
                 || coarse
                 || list.iter().any(|&i| holds(&cells[i as usize], &node))
-                || (list.len() <= 8 && union_holds(&node, list.iter().map(|&i| &cells[i as usize])));
+                || (list.len() <= 8
+                    && union_holds(&node, list.iter().map(|&i| &cells[i as usize])));
             if full {
                 let base = morton(cy << (16 - d), cx << (16 - d));
-                let width = if d == 0 { u32::MAX } else { (1u32 << (2 * (16 - d))) - 1 };
+                let width = if d == 0 {
+                    u32::MAX
+                } else {
+                    (1u32 << (2 * (16 - d))) - 1
+                };
                 out.push((base, base + width));
                 continue;
             }
             for (sy, sx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let (ny, nx) = (cy * 2 + sy, cx * 2 + sx);
-                let child = [ny << (span - 1), nx << (span - 1), ((ny + 1) << (span - 1)) - 1, ((nx + 1) << (span - 1)) - 1];
+                let child = [
+                    ny << (span - 1),
+                    nx << (span - 1),
+                    ((ny + 1) << (span - 1)) - 1,
+                    ((nx + 1) << (span - 1)) - 1,
+                ];
                 let start = next_idx.len();
-                next_idx.extend(list.iter().copied().filter(|&i| meets(&cells[i as usize], &child)));
+                next_idx.extend(
+                    list.iter()
+                        .copied()
+                        .filter(|&i| meets(&cells[i as usize], &child)),
+                );
                 if next_idx.len() > start {
                     next.push((ny, nx, start, next_idx.len()));
                 }
@@ -511,7 +606,12 @@ fn union_holds<'a>(node: &[u32; 4], rs: impl Iterator<Item = &'a [u32; 4]> + Clo
     let (ys, xs) = (&mut ys[..ny], &mut xs[..nx]);
     ys.sort_unstable();
     xs.sort_unstable();
-    ys.iter().all(|&y| xs.iter().all(|&x| rs.clone().any(|c| c[0] <= y && y <= c[2] && c[1] <= x && x <= c[3])))
+    ys.iter().all(|&y| {
+        xs.iter().all(|&x| {
+            rs.clone()
+                .any(|c| c[0] <= y && y <= c[2] && c[1] <= x && x <= c[3])
+        })
+    })
 }
 
 /// Sort ranges by level and start and merge overlapping or adjacent ones.
@@ -533,8 +633,14 @@ pub fn merge_ranges(mut r: Vec<CodeRange>) -> Vec<CodeRange> {
 /// The cells in both lists of ranges, each sorted by level and start with
 /// the ranges of a level apart (as `merge_ranges` leaves them).
 pub fn intersect_ranges(a: &[CodeRange], b: &[CodeRange]) -> Vec<CodeRange> {
-    debug_assert!(a.windows(2).all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo)));
-    debug_assert!(b.windows(2).all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo)));
+    debug_assert!(
+        a.windows(2)
+            .all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo))
+    );
+    debug_assert!(
+        b.windows(2)
+            .all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo))
+    );
     let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -549,7 +655,11 @@ pub fn intersect_ranges(a: &[CodeRange], b: &[CodeRange]) -> Vec<CodeRange> {
         }
         let (lo, hi) = (x.lo.max(y.lo), x.hi.min(y.hi));
         if lo <= hi {
-            out.push(CodeRange { level: x.level, lo, hi });
+            out.push(CodeRange {
+                level: x.level,
+                lo,
+                hi,
+            });
         }
         if x.hi < y.hi {
             i += 1;
@@ -563,7 +673,10 @@ pub fn intersect_ranges(a: &[CodeRange], b: &[CodeRange]) -> Vec<CodeRange> {
 /// Whether a cell lies in one of the ranges (sorted by level and start).
 pub fn cell_in_ranges(cell: Cell, ranges: &[CodeRange]) -> bool {
     let i = ranges.partition_point(|r| (r.level, r.hi) < (cell.level, cell.code));
-    i < ranges.len() && ranges[i].level == cell.level && ranges[i].lo <= cell.code && cell.code <= ranges[i].hi
+    i < ranges.len()
+        && ranges[i].level == cell.level
+        && ranges[i].lo <= cell.code
+        && cell.code <= ranges[i].hi
 }
 
 /// Ranges over all levels for elements stored in the loose quadtree.
@@ -588,7 +701,9 @@ pub fn great_circle_dist(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
         return 0.0;
     }
     let mut sp = ((lat2 - lat1) * DEG_TO_ARC).cos()
-        + (lat1 * DEG_TO_ARC).cos() * (lat2 * DEG_TO_ARC).cos() * (((lon2 - lon1) * DEG_TO_ARC).cos() - 1.0);
+        + (lat1 * DEG_TO_ARC).cos()
+            * (lat2 * DEG_TO_ARC).cos()
+            * (((lon2 - lon1) * DEG_TO_ARC).cos() - 1.0);
     if sp > 1.0 {
         sp = 1.0;
     }
@@ -603,7 +718,11 @@ impl V3 {
         self.0 * o.0 + self.1 * o.1 + self.2 * o.2
     }
     pub fn cross(&self, o: &V3) -> V3 {
-        V3(self.1 * o.2 - self.2 * o.1, self.2 * o.0 - self.0 * o.2, self.0 * o.1 - self.1 * o.0)
+        V3(
+            self.1 * o.2 - self.2 * o.1,
+            self.2 * o.0 - self.0 * o.2,
+            self.0 * o.1 - self.1 * o.0,
+        )
     }
     pub fn add(&self, o: &V3) -> V3 {
         V3(self.0 + o.0, self.1 + o.1, self.2 + o.2)
@@ -631,13 +750,24 @@ pub struct Segment {
 
 impl Segment {
     pub fn new(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> Segment {
-        Segment::with_cartesian((lat1, lon1), (lat2, lon2), cartesian(lat1, lon1), cartesian(lat2, lon2))
+        Segment::with_cartesian(
+            (lat1, lon1),
+            (lat2, lon2),
+            cartesian(lat1, lon1),
+            cartesian(lat2, lon2),
+        )
     }
 
     /// As `new`, with the `cartesian` of the ends given (the vertices of a
     /// line are the ends of two segments).
     pub fn with_cartesian(a: (f64, f64), b: (f64, f64), ca: V3, cb: V3) -> Segment {
-        Segment { a, b, ca, cb, norm: ca.cross(&cb) }
+        Segment {
+            a,
+            b,
+            ca,
+            cb,
+            norm: ca.cross(&cb),
+        }
     }
 
     /// Distance from a point to the great circle through the segment.
@@ -665,7 +795,8 @@ impl Segment {
     /// Shortest distance from a point to the segment.
     pub fn dist(&self, lat: f64, lon: f64) -> f64 {
         let p = cartesian(lat, lon);
-        let d_end = great_circle_dist(lat, lon, self.a.0, self.a.1).min(great_circle_dist(lat, lon, self.b.0, self.b.1));
+        let d_end = great_circle_dist(lat, lon, self.a.0, self.a.1)
+            .min(great_circle_dist(lat, lon, self.b.0, self.b.1));
         if self.norm.dot(&self.norm) > 0.0 && self.foot_within(&p) {
             d_end.min(self.line_dist(&p))
         } else {
@@ -789,7 +920,12 @@ mod tests {
     /// Ends are stored on the 1e-7 grid and read back as C++ reads them.
     #[test]
     fn box_edges_as_cpp_0_7_62_4() {
-        let bb = |s, w, n, e| BBox { south: s, west: w, north: n, east: e };
+        let bb = |s, w, n, e| BBox {
+            south: s,
+            west: w,
+            north: n,
+            east: e,
+        };
         let p = |lat: f64, lon: f64| {
             let q = Pt::from_ll(lat, lon);
             (q.lat(), q.lon())
@@ -802,18 +938,32 @@ mod tests {
         // a way along the edge, both ends east and west of the box
         let seg = |l| (p(l, 0.0), p(l, 1.0));
         let (a, b) = seg(below);
-        assert!(bbox_intersects(&bb(below, 0.4, below + 0.1, 0.6), a, b), "south {below}");
+        assert!(
+            bbox_intersects(&bb(below, 0.4, below + 0.1, 0.6), a, b),
+            "south {below}"
+        );
         let (a, b) = seg(above);
-        assert!(bbox_intersects(&bb(above - 0.1, 0.4, above, 0.6), a, b), "north {above}");
+        assert!(
+            bbox_intersects(&bb(above - 0.1, 0.4, above, 0.6), a, b),
+            "north {above}"
+        );
         // a box of zero height on the way
         let (a, b) = seg(0.1);
         assert!(bbox_intersects(&bb(0.1, 0.4, 0.1, 0.6), a, b));
         // edges given with 8 decimals: 4e-8 off the way is inside, 6e-8 and one grid unit are not
         for (south, inside) in [(0.10000004, true), (0.10000006, false), (0.1000001, false)] {
-            assert_eq!(bbox_intersects(&bb(south, 0.4, 0.2, 0.6), a, b), inside, "south {south}");
+            assert_eq!(
+                bbox_intersects(&bb(south, 0.4, 0.2, 0.6), a, b),
+                inside,
+                "south {south}"
+            );
         }
         for (north, inside) in [(0.09999996, true), (0.09999994, false), (0.0999999, false)] {
-            assert_eq!(bbox_intersects(&bb(0.0, 0.4, north, 0.6), a, b), inside, "north {north}");
+            assert_eq!(
+                bbox_intersects(&bb(0.0, 0.4, north, 0.6), a, b),
+                inside,
+                "north {north}"
+            );
         }
         // west and east edges (longitudes are read back exactly)
         let (a, b) = (p(0.0, 0.4), p(0.3, 0.4));
@@ -830,21 +980,48 @@ mod tests {
         assert!(!bbox_intersects(&bb(0.1, 0.4, 0.2, 0.6), a, b));
         // crossing ways are still clipped at the edges
         let bx = bb(1.0, 1.0, 2.0, 2.0);
-        assert!(!bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 0.9)), "west of the box");
-        assert!(bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 3.0)), "through the box");
-        assert!(!bbox_intersects(&bx, p(0.0, 1.5), p(0.99, 1.5)), "south of the box");
-        assert!(!bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 0.5)), "north to south, west of the box");
-        assert!(bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 3.0)), "north to south, through");
+        assert!(
+            !bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 0.9)),
+            "west of the box"
+        );
+        assert!(
+            bbox_intersects(&bx, p(0.0, 0.0), p(3.0, 3.0)),
+            "through the box"
+        );
+        assert!(
+            !bbox_intersects(&bx, p(0.0, 1.5), p(0.99, 1.5)),
+            "south of the box"
+        );
+        assert!(
+            !bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 0.5)),
+            "north to south, west of the box"
+        );
+        assert!(
+            bbox_intersects(&bx, p(3.0, 0.0), p(0.0, 3.0)),
+            "north to south, through"
+        );
         // a box across the antimeridian, a way along its south edge
         let am = bb(0.1, 170.0, 0.2, -170.0);
         assert!(!bbox_intersects(&am, p(0.1, 160.0), p(0.1, 165.0)));
         assert!(bbox_intersects(&am, p(0.1, 175.0), p(0.1, 178.0)));
         assert!(bbox_intersects(&am, p(0.1, -178.0), p(0.1, -175.0)));
         // a way across the antimeridian along the edge of a box across it
-        assert!(bbox_intersects(&bb(0.1, 179.5, 0.2, -179.5), p(0.1, 179.0), p(0.1, -179.0)));
+        assert!(bbox_intersects(
+            &bb(0.1, 179.5, 0.2, -179.5),
+            p(0.1, 179.0),
+            p(0.1, -179.0)
+        ));
         // a box at the pole
-        assert!(bbox_intersects(&bb(89.9, 0.4, 90.0, 0.6), p(90.0, 0.0), p(90.0, 1.0)));
-        assert!(bbox_intersects(&bb(-90.0, 0.4, -89.9, 0.6), p(-90.0, 0.0), p(-90.0, 1.0)));
+        assert!(bbox_intersects(
+            &bb(89.9, 0.4, 90.0, 0.6),
+            p(90.0, 0.0),
+            p(90.0, 1.0)
+        ));
+        assert!(bbox_intersects(
+            &bb(-90.0, 0.4, -89.9, 0.6),
+            p(-90.0, 0.0),
+            p(-90.0, 1.0)
+        ));
     }
 
     /// Away from the edges, the tolerance changes nothing: random segments and
@@ -906,20 +1083,49 @@ mod tests {
         };
         let (mut checked, mut hits) = (0, 0);
         while checked < 200_000 {
-            let (s, n) = { let (a, b) = (r(-89.0, 89.0), r(0.0, 5.0)); (a, (a + b).min(90.0)) };
+            let (s, n) = {
+                let (a, b) = (r(-89.0, 89.0), r(0.0, 5.0));
+                (a, (a + b).min(90.0))
+            };
             let w = r(-180.0, 180.0);
-            let e = if r(0.0, 1.0) < 0.2 { r(-180.0, 180.0) } else { (w + r(0.0, 5.0)).min(180.0) };
-            let b = BBox { south: s, west: w, north: n, east: e };
+            let e = if r(0.0, 1.0) < 0.2 {
+                r(-180.0, 180.0)
+            } else {
+                (w + r(0.0, 5.0)).min(180.0)
+            };
+            let b = BBox {
+                south: s,
+                west: w,
+                north: n,
+                east: e,
+            };
             let c = (r(s - 3.0, n + 3.0).clamp(-90.0, 90.0), r(-180.0, 180.0));
-            let to = (r(c.0 - 4.0, c.0 + 4.0).clamp(-90.0, 90.0), if r(0.0, 1.0) < 0.05 { r(-180.0, 180.0) } else { (c.1 + r(-4.0, 4.0)).clamp(-180.0, 180.0) });
+            let to = (
+                r(c.0 - 4.0, c.0 + 4.0).clamp(-90.0, 90.0),
+                if r(0.0, 1.0) < 0.05 {
+                    r(-180.0, 180.0)
+                } else {
+                    (c.1 + r(-4.0, 4.0)).clamp(-180.0, 180.0)
+                },
+            );
             let near = |v: f64, edges: [f64; 2]| edges.iter().any(|&g| (v - g).abs() < 1e-6);
             if near(c.0, [s, n]) || near(to.0, [s, n]) || near(c.1, [w, e]) || near(to.1, [w, e]) {
                 continue;
             }
             // skip segments whose clipped extent ends within 1e-6 of the west or east edge
             let probe = |b: &BBox| exact(b, c, to);
-            let widen = BBox { south: s, west: w - 1e-6, north: n, east: e + 1e-6 };
-            let narrow = BBox { south: s, west: w + 1e-6, north: n, east: e - 1e-6 };
+            let widen = BBox {
+                south: s,
+                west: w - 1e-6,
+                north: n,
+                east: e + 1e-6,
+            };
+            let narrow = BBox {
+                south: s,
+                west: w + 1e-6,
+                north: n,
+                east: e - 1e-6,
+            };
             if (w > e || e - w > 3e-6) && probe(&widen) != probe(&narrow) {
                 continue;
             }
@@ -931,10 +1137,14 @@ mod tests {
         assert!(hits > 10_000, "{hits}");
     }
 
-
     #[test]
     fn bbox_intersects_quantized_south_edge() {
-        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let b = BBox {
+            south: 0.1,
+            west: 0.4,
+            north: 0.2,
+            east: 0.6,
+        };
         let lat = lat_of(ilat(0.1));
         assert!(lat < b.south);
         assert!(bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
@@ -942,7 +1152,12 @@ mod tests {
 
     #[test]
     fn bbox_intersects_quantized_north_edge() {
-        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let b = BBox {
+            south: 0.1,
+            west: 0.4,
+            north: 0.2,
+            east: 0.6,
+        };
         let lat = lat_of(ilat(0.2));
         assert!(lat > b.north);
         assert!(bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
@@ -950,7 +1165,12 @@ mod tests {
 
     #[test]
     fn bbox_intersects_rejects_segments_beyond_tolerance() {
-        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let b = BBox {
+            south: 0.1,
+            west: 0.4,
+            north: 0.2,
+            east: 0.6,
+        };
         for lat in [lat_of(ilat(0.1 - 2e-7)), lat_of(ilat(0.2 + 2e-7))] {
             assert!(!bbox_intersects(&b, (lat, 0.0), (lat, 1.0)));
         }
@@ -958,7 +1178,12 @@ mod tests {
 
     #[test]
     fn bbox_intersects_nearly_horizontal_edges() {
-        let b = BBox { south: 0.1, west: 0.4, north: 0.2, east: 0.6 };
+        let b = BBox {
+            south: 0.1,
+            west: 0.4,
+            north: 0.2,
+            east: 0.6,
+        };
         // Ends less than EPS apart must not be extrapolated to the edge.
         for (a, z) in [(0.1 - 6e-8, 0.1 - 4e-8), (0.2 + 6e-8, 0.2 + 4e-8)] {
             assert!(bbox_intersects(&b, (a, 0.0), (z, 1.0)));
@@ -970,9 +1195,36 @@ mod tests {
     fn bbox_intersects_antimeridian() {
         for (from, to) in [((0.0, 179.0), (0.0, -179.0)), ((0.0, -179.0), (0.0, 179.0))] {
             assert!(bbox_across(from, to));
-            assert!(bbox_intersects(&BBox { south: -1.0, west: 170.0, north: 1.0, east: -170.0 }, from, to));
-            assert!(!bbox_intersects(&BBox { south: -1.0, west: -178.0, north: 1.0, east: 178.0 }, from, to));
-            assert!(bbox_intersects(&BBox { south: -1.0, west: -180.0, north: 1.0, east: 180.0 }, from, to));
+            assert!(bbox_intersects(
+                &BBox {
+                    south: -1.0,
+                    west: 170.0,
+                    north: 1.0,
+                    east: -170.0
+                },
+                from,
+                to
+            ));
+            assert!(!bbox_intersects(
+                &BBox {
+                    south: -1.0,
+                    west: -178.0,
+                    north: 1.0,
+                    east: 178.0
+                },
+                from,
+                to
+            ));
+            assert!(bbox_intersects(
+                &BBox {
+                    south: -1.0,
+                    west: -180.0,
+                    north: 1.0,
+                    east: 180.0
+                },
+                from,
+                to
+            ));
         }
     }
 
@@ -995,7 +1247,11 @@ mod tests {
                 for _ in 0..next(6) {
                     let level = next(3) as u8;
                     let lo = next(200);
-                    r.push(CodeRange { level, lo, hi: lo + next(40) });
+                    r.push(CodeRange {
+                        level,
+                        lo,
+                        hi: lo + next(40),
+                    });
                 }
                 lists.push(merge_ranges(r));
             }
@@ -1010,14 +1266,33 @@ mod tests {
             }
         }
         // a box over a country and a box beside it: what both hold lies in each
-        let a = loose_ranges(&BBox { south: 55.0, west: 11.0, north: 69.0, east: 24.2 }.rects()[0]);
-        let b = loose_ranges(&BBox { south: 55.0, west: 24.5, north: 69.0, east: 31.0 }.rects()[0]);
+        let a = loose_ranges(
+            &BBox {
+                south: 55.0,
+                west: 11.0,
+                north: 69.0,
+                east: 24.2,
+            }
+            .rects()[0],
+        );
+        let b = loose_ranges(
+            &BBox {
+                south: 55.0,
+                west: 24.5,
+                north: 69.0,
+                east: 31.0,
+            }
+            .rects()[0],
+        );
         let (a, b) = (merge_ranges(a), merge_ranges(b));
         let both = intersect_ranges(&a, &b);
         assert!(!both.is_empty() && both.len() < a.len() + b.len());
         for r in &both {
             for code in [r.lo, r.hi, r.lo + (r.hi - r.lo) / 2] {
-                let c = Cell { level: r.level, code };
+                let c = Cell {
+                    level: r.level,
+                    code,
+                };
                 assert!(cell_in_ranges(c, &a) && cell_in_ranges(c, &b), "{c:?}");
             }
         }
@@ -1027,7 +1302,12 @@ mod tests {
 
     #[test]
     fn quantization_roundtrip() {
-        for (lat, lon) in [(51.25, 7.15), (-89.9999999, -179.9999999), (0.0, 0.0), (45.1234567, -12.7654321)] {
+        for (lat, lon) in [
+            (51.25, 7.15),
+            (-89.9999999, -179.9999999),
+            (0.0, 0.0),
+            (45.1234567, -12.7654321),
+        ] {
             let p = Pt::from_ll(lat, lon);
             assert!((p.lat() - lat).abs() < 1e-7);
             assert!((p.lon() - lon).abs() < 1e-7);
@@ -1074,13 +1354,22 @@ mod tests {
 
     #[test]
     fn anchor_cell_contains_rect() {
-        let r = Rect { y0: 1_000_000_000, x0: 2_000_000_000, y1: 1_000_300_000, x1: 2_000_100_000 };
+        let r = Rect {
+            y0: 1_000_000_000,
+            x0: 2_000_000_000,
+            y1: 1_000_300_000,
+            x1: 2_000_100_000,
+        };
         let c = anchor_cell(&r);
         let lr = c.loose_rect();
         assert!(lr.y0 <= r.y0 && lr.x0 <= r.x0 && lr.y1 >= r.y1 && lr.x1 >= r.x1);
         // and the query ranges for r find the anchor
         let ranges = loose_ranges(&r);
-        assert!(ranges.iter().any(|cr| cr.level == c.level && cr.lo <= c.code && c.code <= cr.hi));
+        assert!(
+            ranges
+                .iter()
+                .any(|cr| cr.level == c.level && cr.lo <= c.code && c.code <= cr.hi)
+        );
     }
 
     #[test]
@@ -1119,11 +1408,18 @@ mod tests {
                 // ends at about the same latitude half the time: an arc
                 // between them reaches past them
                 let la = next() * 170.0 - 85.0;
-                let lb = if next() < 0.5 { la + (next() - 0.5) * d * 0.01 } else { next() * 170.0 - 85.0 };
+                let lb = if next() < 0.5 {
+                    la + (next() - 0.5) * d * 0.01
+                } else {
+                    next() * 170.0 - 85.0
+                };
                 let lo = next() * (360.0 - d) - 180.0;
                 let (s, n) = Segment::new(la, lo, lb, lo + d).lat_extent();
                 let out = (la.min(lb) - s).max(n - la.max(lb));
-                assert!(out <= bulge, "level {level}: {la} {lb} {d}: {out} > {bulge}");
+                assert!(
+                    out <= bulge,
+                    "level {level}: {la} {lb} {d}: {out} > {bulge}"
+                );
             }
             // the largest bulge: ends `width` apart at tan(p) = sqrt(c), north and south
             let d = (width as f64 / 1e7).min(179.999);
@@ -1131,7 +1427,10 @@ mod tests {
             for p in [p, -p] {
                 let (s, n) = Segment::new(p, -d / 2.0, p, d / 2.0).lat_extent();
                 let out = (p - s).max(n - p);
-                assert!(out <= bulge && out >= bulge - 3e-7, "level {level}: {p} {d}: {out} {bulge}");
+                assert!(
+                    out <= bulge && out >= bulge - 3e-7,
+                    "level {level}: {p} {d}: {out} {bulge}"
+                );
             }
         }
         assert_eq!(arc_bulge(0), 2);
@@ -1143,13 +1442,23 @@ mod tests {
     /// and empty boxes stay empty.
     #[test]
     fn arc_box_holds_the_edges() {
-        for (la, lb, lo, d) in [(60.0, 60.0, 0.0, 20.0), (-60.0, -60.0, -20.0, 20.0), (48.4124, 48.4124, -7.65, 20.0), (10.0, 30.0, 100.0, 179.0), (0.0, 0.0, 5.0, 90.0), (45.0, 45.0, 1.0, 0.001)] {
+        for (la, lb, lo, d) in [
+            (60.0, 60.0, 0.0, 20.0),
+            (-60.0, -60.0, -20.0, 20.0),
+            (48.4124, 48.4124, -7.65, 20.0),
+            (10.0, 30.0, 100.0, 179.0),
+            (0.0, 0.0, 5.0, 90.0),
+            (45.0, 45.0, 1.0, 0.001),
+        ] {
             let (a, b) = (Pt::from_ll(la, lo), Pt::from_ll(lb, lo + d));
             let mut r = Rect::point(a);
             r.extend(b);
             let (s, n) = Segment::new(a.lat(), a.lon(), b.lat(), b.lon()).lat_extent();
             let arc = r.arc_box();
-            assert!(arc.y0 as f64 <= (s + 91.0) * 1e7 && (n + 91.0) * 1e7 <= arc.y1 as f64, "{la} {lb} {lo} {d}");
+            assert!(
+                arc.y0 as f64 <= (s + 91.0) * 1e7 && (n + 91.0) * 1e7 <= arc.y1 as f64,
+                "{la} {lb} {lo} {d}"
+            );
             assert_eq!((arc.x0, arc.x1), (r.x0, r.x1));
         }
         assert!(Rect::EMPTY.arc_box().is_empty());

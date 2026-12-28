@@ -1,13 +1,15 @@
 //! Comparing sets at two times for `[diff:]`, `[adiff:]` and `compare`: a port
 //! of `Set_Comparison` (`data/set_comparison.cc`) and `data/diff_set.cc`.
 
-use super::set::{Derived, HasId, Set};
 use super::print::{clip_member_way, clip_way, inside_clip, way_geom};
+use super::set::{Derived, HasId, Set};
 use super::{Engine, Held, Slot, geom::way_vertices_by_state};
 use crate::geo::{BBox, Pt};
 use crate::model::*;
 use crate::output::flags::*;
-use crate::output::{GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds};
+use crate::output::{
+    GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds,
+};
 use crate::ql::ast::{Expr, OutOpts, Stmt};
 use crate::update::Stored;
 use anyhow::Result;
@@ -50,7 +52,12 @@ pub struct Comparison {
 
 impl Comparison {
     fn new(lhs: Slot, lhs_time: Stamp) -> Comparison {
-        Comparison { lhs, lhs_time, in_loop: false, stored: None }
+        Comparison {
+            lhs,
+            lhs_time,
+            in_loop: false,
+            stored: None,
+        }
     }
 }
 
@@ -88,7 +95,9 @@ pub struct Entry<T: Compared> {
 }
 
 fn entries_bytes<'a, T: Compared + 'a>(v: impl IntoIterator<Item = &'a Entry<T>>) -> u64 {
-    v.into_iter().map(|e| e.elem.mem_size() + std::mem::size_of::<Meta>() as u64 + T::geom_bytes(&e.geom)).sum()
+    v.into_iter()
+        .map(|e| e.elem.mem_size() + std::mem::size_of::<Meta>() as u64 + T::geom_bytes(&e.geom))
+        .sum()
 }
 
 pub type Pair<T> = (Entry<T>, Entry<T>);
@@ -109,7 +118,12 @@ impl DiffSet {
         fn pairs<T: Compared>(v: &[Pair<T>]) -> u64 {
             v.iter().map(|(a, b)| entries_bytes([a, b])).sum()
         }
-        let derived: u64 = self.lhs_derived.iter().chain(&self.rhs_derived).map(Derived::approx_bytes).sum();
+        let derived: u64 = self
+            .lhs_derived
+            .iter()
+            .chain(&self.rhs_derived)
+            .map(Derived::approx_bytes)
+            .sum();
         pairs(&self.nodes) + pairs(&self.ways) + pairs(&self.rels) + derived
     }
 }
@@ -132,7 +146,12 @@ impl Compared for Node {
         0
     }
     fn blank(id: Id) -> Node {
-        Node { id, pos: Pt { y: 0, x: 0 }, tags: Tags::new(), expires: 0 }
+        Node {
+            id,
+            pos: Pt { y: 0, x: 0 },
+            tags: Tags::new(),
+            expires: 0,
+        }
     }
     fn same_shape(&self, o: &Node) -> bool {
         self.pos == o.pos
@@ -151,7 +170,14 @@ impl Compared for Way {
         std::mem::size_of_val(&**g) as u64
     }
     fn blank(id: Id) -> Way {
-        Way { id, nodes: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, missing: false, expires: 0 }
+        Way {
+            id,
+            nodes: Vec::new(),
+            tags: Tags::new(),
+            bbox: crate::geo::Rect::EMPTY,
+            missing: false,
+            expires: 0,
+        }
     }
     fn same_shape(&self, o: &Way) -> bool {
         self.nodes == o.nodes
@@ -167,10 +193,20 @@ impl Compared for Way {
 impl Compared for Relation {
     type Geom = Vec<Vec<Option<Pt>>>;
     fn geom_bytes(g: &Self::Geom) -> u64 {
-        std::mem::size_of_val(&**g) as u64 + g.iter().map(|m| std::mem::size_of_val(&**m) as u64).sum::<u64>()
+        std::mem::size_of_val(&**g) as u64
+            + g.iter()
+                .map(|m| std::mem::size_of_val(&**m) as u64)
+                .sum::<u64>()
     }
     fn blank(id: Id) -> Relation {
-        Relation { id, members: Vec::new(), tags: Tags::new(), bbox: crate::geo::Rect::EMPTY, spatial: false, expires: 0 }
+        Relation {
+            id,
+            members: Vec::new(),
+            tags: Tags::new(),
+            bbox: crate::geo::Rect::EMPTY,
+            spatial: false,
+            expires: 0,
+        }
     }
     fn same_shape(&self, o: &Relation) -> bool {
         self.members == o.members
@@ -187,7 +223,12 @@ impl Compared for Relation {
 /// with an id in `ids` (sorted): attic elements do not count at `NOW`.
 /// Current elements come first, both kinds by id.
 fn selected<'a, T: Compared>(s: &'a Set, now: bool, ids: Option<&[Id]>) -> Vec<&'a T> {
-    let mut v: Vec<&T> = T::of_set(s).iter().filter(|e| !(now && e.expires() != NOW) && ids.is_none_or(|l| l.binary_search(&e.id()).is_ok())).collect();
+    let mut v: Vec<&T> = T::of_set(s)
+        .iter()
+        .filter(|e| {
+            !(now && e.expires() != NOW) && ids.is_none_or(|l| l.binary_search(&e.id()).is_ok())
+        })
+        .collect();
     v.sort_by_key(|e| e.expires() != NOW);
     v
 }
@@ -209,7 +250,15 @@ fn compare_entries<T: Compared>(lhs: &mut [Entry<T>], rhs: Vec<Entry<T>>, out: &
         let id = r.elem.id();
         let i = lhs.partition_point(|l| l.elem.id() < id);
         match lhs.get_mut(i).filter(|l| l.elem.id() == id) {
-            None => out.push((Entry { side: Side::Absent, elem: T::blank(id), meta: Meta::default(), geom: T::Geom::default() }, r)),
+            None => out.push((
+                Entry {
+                    side: Side::Absent,
+                    elem: T::blank(id),
+                    meta: Meta::default(),
+                    geom: T::Geom::default(),
+                },
+                r,
+            )),
             Some(l) => {
                 let differs = l.side != Side::Present
                     || !l.elem.same_shape(&r.elem)
@@ -229,7 +278,10 @@ fn compare_entries<T: Compared>(lhs: &mut [Entry<T>], rhs: Vec<Entry<T>>, out: &
 /// elements that differ only in id cancel too, after those with the same id.
 fn diff_derived(lhs: &[Derived], rhs: &[Derived], out: &mut DiffSet) {
     fn tags(d: &Derived) -> impl PartialEq + std::fmt::Debug + '_ {
-        d.tags.iter().filter(|t| t.0 != "_next" && t.0 != "_previous").collect::<Vec<_>>()
+        d.tags
+            .iter()
+            .filter(|t| t.0 != "_next" && t.0 != "_previous")
+            .collect::<Vec<_>>()
     }
     // both sides are sorted by id
     let (mut l, mut r) = (Vec::new(), Vec::new());
@@ -248,11 +300,16 @@ fn diff_derived(lhs: &[Derived], rhs: &[Derived], out: &mut DiffSet) {
         open.entry(content(d)).or_default().push_back(d);
     }
     for d in r {
-        if open.get_mut(&content(d)).and_then(|v| v.pop_front()).is_none() {
+        if open
+            .get_mut(&content(d))
+            .and_then(|v| v.pop_front())
+            .is_none()
+        {
             out.rhs_derived.push(d.clone());
         }
     }
-    out.lhs_derived.extend(open.into_values().flatten().cloned());
+    out.lhs_derived
+        .extend(open.into_values().flatten().cloned());
     out.lhs_derived.sort_by_key(|d| d.id);
 }
 
@@ -297,7 +354,12 @@ fn rel_out(r: &Relation, g: &[Vec<Option<Pt>>], fl: u32) -> GeomOut {
         // Unlike ways, relations without any position get the box of the
         // position that stands for none.
         let none = Pt { y: 0, x: 0 };
-        let b = double_coords(g.iter().flatten().flatten().copied()).unwrap_or((none.lat(), none.lon(), none.lat(), none.lon()));
+        let b = double_coords(g.iter().flatten().flatten().copied()).unwrap_or((
+            none.lat(),
+            none.lon(),
+            none.lat(),
+            none.lon(),
+        ));
         return box_geom(Some(b), fl);
     }
     let ll = |p: &Option<Pt>| p.map(|q| (q.lat(), q.lon()));
@@ -326,10 +388,23 @@ impl<'s, W: Write> Engine<'s, W> {
     fn node_entries(&self, s: &Set, ids: Option<&[Id]>) -> Result<Vec<Entry<Node>>> {
         let elems = selected::<Node>(s, self.f.time() == NOW, ids);
         let metas = self.f.metas_of(&elems)?;
-        Ok(elems.into_iter().map(|n| Entry { side: Side::Present, elem: n.clone(), meta: metas.get(&(n.id, n.expires)).copied().unwrap_or_default(), geom: () }).collect())
+        Ok(elems
+            .into_iter()
+            .map(|n| Entry {
+                side: Side::Present,
+                elem: n.clone(),
+                meta: metas.get(&(n.id, n.expires)).copied().unwrap_or_default(),
+                geom: (),
+            })
+            .collect())
     }
 
-    fn way_entries(&self, s: &Set, ids: Option<&[Id]>, clip: Option<&BBox>) -> Result<Vec<Entry<Way>>> {
+    fn way_entries(
+        &self,
+        s: &Set,
+        ids: Option<&[Id]>,
+        clip: Option<&BBox>,
+    ) -> Result<Vec<Entry<Way>>> {
         let elems = selected::<Way>(s, self.f.time() == NOW, ids);
         let metas = self.f.metas_of(&elems)?;
         let mut verts = way_vertices_by_state(&self.f, &elems)?;
@@ -341,12 +416,22 @@ impl<'s, W: Write> Engine<'s, W> {
                     Some(b) => clip_way(&v, b),
                     None => v,
                 };
-                Entry { side: Side::Present, elem: w.clone(), meta: metas.get(&(w.id, w.expires)).copied().unwrap_or_default(), geom }
+                Entry {
+                    side: Side::Present,
+                    elem: w.clone(),
+                    meta: metas.get(&(w.id, w.expires)).copied().unwrap_or_default(),
+                    geom,
+                }
             })
             .collect())
     }
 
-    fn rel_entries(&self, s: &Set, ids: Option<&[Id]>, clip: Option<&BBox>) -> Result<Vec<Entry<Relation>>> {
+    fn rel_entries(
+        &self,
+        s: &Set,
+        ids: Option<&[Id]>,
+        clip: Option<&BBox>,
+    ) -> Result<Vec<Entry<Relation>>> {
         let elems = selected::<Relation>(s, self.f.time() == NOW, ids);
         let metas = self.f.metas_of(&elems)?;
         let (npos, wverts) = self.member_geometry(&elems)?;
@@ -357,7 +442,11 @@ impl<'s, W: Write> Engine<'s, W> {
                     .members
                     .iter()
                     .map(|m| match m.mtype {
-                        ElemType::Node => vec![npos.get(&m.id).copied().filter(|p| clip.is_none_or(|b| inside_clip(*p, b)))],
+                        ElemType::Node => vec![
+                            npos.get(&m.id)
+                                .copied()
+                                .filter(|p| clip.is_none_or(|b| inside_clip(*p, b))),
+                        ],
                         ElemType::Way => {
                             let v = wverts.get(&m.id).cloned().unwrap_or_default();
                             match clip {
@@ -372,7 +461,12 @@ impl<'s, W: Write> Engine<'s, W> {
                 if let Some(m) = &self.f.limits.mem {
                     m.add(Relation::geom_bytes(&geom))?;
                 }
-                Ok(Entry { side: Side::Present, elem: r.clone(), meta: metas.get(&(r.id, r.expires)).copied().unwrap_or_default(), geom })
+                Ok(Entry {
+                    side: Side::Present,
+                    elem: r.clone(),
+                    meta: metas.get(&(r.id, r.expires)).copied().unwrap_or_default(),
+                    geom,
+                })
             })
             .collect()
     }
@@ -391,14 +485,39 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// The latest version of each id by `at`, deletions included.
     fn metas_at<T: Stored>(&self, ids: &[Id], at: Stamp) -> Result<HashMap<Id, Meta>> {
-        Ok(self.f.versions::<T>(ids)?.into_iter().filter_map(|(id, v)| v.into_iter().filter(|m| stamp_of(m.timestamp) <= at).max_by_key(|m| m.timestamp).map(|m| (id, m))).collect())
+        Ok(self
+            .f
+            .versions::<T>(ids)?
+            .into_iter()
+            .filter_map(|(id, v)| {
+                v.into_iter()
+                    .filter(|m| stamp_of(m.timestamp) <= at)
+                    .max_by_key(|m| m.timestamp)
+                    .map(|m| (id, m))
+            })
+            .collect())
     }
 
     /// What remains of the left side (`clear_nodes` and its siblings). An
     /// element there may have gone or only left the set at `exists_at`.
-    fn finish_pairs<T: Compared>(&self, lhs: &[Entry<T>], out: &mut Vec<Pair<T>>, deletions: bool, exists_at: Stamp) -> Result<()> {
-        let blank = |id: Id, side: Side, meta: Meta| Entry { side, elem: T::blank(id), meta, geom: T::Geom::default() };
-        let left: Vec<Entry<T>> = lhs.iter().filter(|e| e.side != Side::Absent).cloned().collect();
+    fn finish_pairs<T: Compared>(
+        &self,
+        lhs: &[Entry<T>],
+        out: &mut Vec<Pair<T>>,
+        deletions: bool,
+        exists_at: Stamp,
+    ) -> Result<()> {
+        let blank = |id: Id, side: Side, meta: Meta| Entry {
+            side,
+            elem: T::blank(id),
+            meta,
+            geom: T::Geom::default(),
+        };
+        let left: Vec<Entry<T>> = lhs
+            .iter()
+            .filter(|e| e.side != Side::Absent)
+            .cloned()
+            .collect();
         if !deletions {
             for e in left {
                 let id = e.elem.id();
@@ -412,15 +531,30 @@ impl<'s, W: Write> Engine<'s, W> {
         let metas = self.metas_at::<T>(&ids, self.diff_to)?;
         for e in left {
             let id = e.elem.id();
-            let side = if found.binary_search(&id).is_ok() { Side::Elsewhere } else { Side::Absent };
-            out.push((e, blank(id, side, metas.get(&id).copied().unwrap_or_default())));
+            let side = if found.binary_search(&id).is_ok() {
+                Side::Elsewhere
+            } else {
+                Side::Absent
+            };
+            out.push((
+                e,
+                blank(id, side, metas.get(&id).copied().unwrap_or_default()),
+            ));
         }
-        let ids: Vec<Id> = out.iter().filter(|p| p.0.side == Side::Absent).map(|p| p.1.elem.id()).collect();
+        let ids: Vec<Id> = out
+            .iter()
+            .filter(|p| p.0.side == Side::Absent)
+            .map(|p| p.1.elem.id())
+            .collect();
         let found = self.existing_at::<T>(&ids, self.diff_from)?;
         let metas = self.metas_at::<T>(&ids, self.diff_from)?;
         for (a, b) in out.iter_mut().filter(|p| p.0.side == Side::Absent) {
             let id = b.elem.id();
-            a.side = if found.binary_search(&id).is_ok() { Side::Elsewhere } else { Side::Absent };
+            a.side = if found.binary_search(&id).is_ok() {
+                Side::Elsewhere
+            } else {
+                Side::Absent
+            };
             a.elem = T::blank(id);
             if let Some(m) = metas.get(&id) {
                 a.meta = *m;
@@ -432,7 +566,14 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// `compare_to_lhs`. With `ids` only these elements (one sorted list per
     /// type) count, and derived elements do not.
-    fn compare_sets(&self, c: &mut Comparison, rhs: &Set, clip: Option<&BBox>, ids: Option<[&[Id]; 3]>, deletions: bool) -> Result<DiffSet> {
+    fn compare_sets(
+        &self,
+        c: &mut Comparison,
+        rhs: &Set,
+        clip: Option<&BBox>,
+        ids: Option<[&[Id]; 3]>,
+        deletions: bool,
+    ) -> Result<DiffSet> {
         // The entries copy both sides, and the pairs copy elements of the entries.
         for side in [&*c.lhs.whole().set, rhs, rhs] {
             self.f.limits.account(&side.nodes)?;
@@ -442,12 +583,22 @@ impl<'s, W: Write> Engine<'s, W> {
         let rhs_time = self.f.time();
         let (n, w, r) = (ids.map(|i| i[0]), ids.map(|i| i[1]), ids.map(|i| i[2]));
         self.f.set_time(c.lhs_time);
-        let lhs = (|| Ok::<_, anyhow::Error>((self.node_entries(&c.lhs.whole().set, n)?, self.way_entries(&c.lhs.whole().set, w, clip)?, self.rel_entries(&c.lhs.whole().set, r, clip)?)))();
+        let lhs = (|| {
+            Ok::<_, anyhow::Error>((
+                self.node_entries(&c.lhs.whole().set, n)?,
+                self.way_entries(&c.lhs.whole().set, w, clip)?,
+                self.rel_entries(&c.lhs.whole().set, r, clip)?,
+            ))
+        })();
         self.f.set_time(rhs_time);
         let (ln, lw, lr) = lhs?;
         let mut out = DiffSet::default();
         let mut st = match c.stored.take() {
-            None => LeftSide { nodes: ln, ways: lw, rels: lr },
+            None => LeftSide {
+                nodes: ln,
+                ways: lw,
+                rels: lr,
+            },
             Some((mut st, _)) => {
                 compare_entries(&mut st.nodes, ln, &mut out.nodes);
                 compare_entries(&mut st.ways, lw, &mut out.ways);
@@ -474,24 +625,41 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// `compare_to_lhs` with an evaluator: elements count if its value
     /// differs between the two sides.
-    fn compare_delta(&self, c: &mut Comparison, rhs: &Set, delta: &Expr, deletions: bool) -> Result<DiffSet> {
+    fn compare_delta(
+        &self,
+        c: &mut Comparison,
+        rhs: &Set,
+        delta: &Expr,
+        deletions: bool,
+    ) -> Result<DiffSet> {
         let rhs_time = self.f.time();
         self.f.set_time(c.lhs_time);
         let lhs_values = self.eval_elements(&c.lhs.whole().set, delta);
         self.f.set_time(rhs_time);
         let lhs_values = lhs_values?;
         let rhs_values = self.eval_elements(rhs, delta)?;
-        let changed: Vec<Vec<Id>> = lhs_values.into_iter().zip(rhs_values).map(|(l, r)| changed_values(l, r)).collect();
+        let changed: Vec<Vec<Id>> = lhs_values
+            .into_iter()
+            .zip(rhs_values)
+            .map(|(l, r)| changed_values(l, r))
+            .collect();
         // Elements that did not change are gone from the left side for good.
         let mut lhs = (*c.lhs.whole().set).clone();
-        lhs.nodes.retain(|e| changed[0].binary_search(&e.id).is_ok());
+        lhs.nodes
+            .retain(|e| changed[0].binary_search(&e.id).is_ok());
         lhs.ways.retain(|e| changed[1].binary_search(&e.id).is_ok());
         lhs.rels.retain(|e| changed[2].binary_search(&e.id).is_ok());
         lhs.nodes.shrink_to_fit();
         lhs.ways.shrink_to_fit();
         lhs.rels.shrink_to_fit();
         c.lhs = self.new_slot(Rc::new(lhs));
-        self.compare_sets(c, rhs, None, Some([&changed[0], &changed[1], &changed[2]]), deletions)
+        self.compare_sets(
+            c,
+            rhs,
+            None,
+            Some([&changed[0], &changed[1], &changed[2]]),
+            deletions,
+        )
     }
 
     /// `out` in the two passes of a diff (`Print_Statement::execute_comparison`).
@@ -500,7 +668,9 @@ impl<'s, W: Write> Engine<'s, W> {
         if let Some(d) = self.lookup_diff(input) {
             return self.print_diff(&d, opts, deletions);
         }
-        let Some(slot) = self.lookup_set_slot(input).cloned() else { return Ok(()) };
+        let Some(slot) = self.lookup_set_slot(input).cloned() else {
+            return Ok(());
+        };
         let key = s as *const Stmt as usize;
         if self.action == Action::CollectLhs {
             if let Some(c) = self.comparisons.get_mut(&key) {
@@ -510,15 +680,24 @@ impl<'s, W: Write> Engine<'s, W> {
                 }
                 return Ok(());
             }
-            self.comparisons.insert(key, Comparison::new(slot, self.f.time()));
+            self.comparisons
+                .insert(key, Comparison::new(slot, self.f.time()));
             return Ok(());
         }
-        let Some(mut c) = self.comparisons.remove(&key) else { return Ok(()) };
+        let Some(mut c) = self.comparisons.remove(&key) else {
+            return Ok(());
+        };
         if c.in_loop {
             self.comparisons.insert(key, c);
             return Ok(());
         }
-        let d = self.compare_sets(&mut c, &slot.whole().set, opts.geom_bbox.as_ref(), None, deletions);
+        let d = self.compare_sets(
+            &mut c,
+            &slot.whole().set,
+            opts.geom_bbox.as_ref(),
+            None,
+            deletions,
+        );
         self.comparisons.insert(key, c);
         let d = d?;
         self.check_memory(d.approx_bytes())?;
@@ -526,16 +705,27 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// The `compare` statement.
-    pub fn compare(&mut self, s: &Stmt, input: &str, delta: Option<&Expr>, body: &[Stmt]) -> Result<()> {
-        let Some(slot) = self.lookup_set_slot(input).cloned() else { return Ok(()) };
+    pub fn compare(
+        &mut self,
+        s: &Stmt,
+        input: &str,
+        delta: Option<&Expr>,
+        body: &[Stmt],
+    ) -> Result<()> {
+        let Some(slot) = self.lookup_set_slot(input).cloned() else {
+            return Ok(());
+        };
         let key = s as *const Stmt as usize;
         match self.action {
             Action::CollectLhs => {
-                self.comparisons.insert(key, Comparison::new(slot, self.f.time()));
+                self.comparisons
+                    .insert(key, Comparison::new(slot, self.f.time()));
                 self.set(&s.into, Set::default());
             }
             Action::CollectRhs { deletions } => {
-                let Some(mut c) = self.comparisons.remove(&key) else { return Ok(()) };
+                let Some(mut c) = self.comparisons.remove(&key) else {
+                    return Ok(());
+                };
                 let d = match delta {
                     Some(e) => self.compare_delta(&mut c, &slot.whole().set, e, deletions),
                     None => self.compare_sets(&mut c, &slot.whole().set, None, None, deletions),
@@ -543,7 +733,8 @@ impl<'s, W: Write> Engine<'s, W> {
                 self.comparisons.insert(key, c);
                 let d = d?;
                 drop(slot);
-                let sides = (!body.is_empty()).then(|| [from_set(&d), to_set(&d)].map(|s| self.new_slot(Rc::new(s))));
+                let sides = (!body.is_empty())
+                    .then(|| [from_set(&d), to_set(&d)].map(|s| self.new_slot(Rc::new(s))));
                 self.set_diff(&s.into, d);
                 if let Some([old, new]) = sides {
                     self.reset_mem_budget();
@@ -558,7 +749,14 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// Run the block of `compare` on one side of its difference.
-    fn show_side(&mut self, name: &str, side: Slot, action: Action, at: Stamp, body: &[Stmt]) -> Result<()> {
+    fn show_side(
+        &mut self,
+        name: &str,
+        side: Slot,
+        action: Action,
+        at: Stamp,
+        body: &[Stmt],
+    ) -> Result<()> {
         let (saved_action, saved_time) = (self.action, self.f.time());
         let keys = self.set_keys.clone();
         self.push_frame();
@@ -573,22 +771,43 @@ impl<'s, W: Write> Engine<'s, W> {
         r
     }
 
-    fn print_side<T: Compared>(&mut self, e: &Entry<T>, fl: u32, geom: &GeomOut, item: Item) -> Result<()> {
+    fn print_side<T: Compared>(
+        &mut self,
+        e: &Entry<T>,
+        fl: u32,
+        geom: &GeomOut,
+        item: Item,
+    ) -> Result<()> {
         let user = self.f.user_name(e.meta.uid)?;
-        let meta = MetaOut { meta: e.meta, user: user.as_deref() };
+        let meta = MetaOut {
+            meta: e.meta,
+            user: user.as_deref(),
+        };
         self.p.item(&item, fl, geom, Some(&meta))?;
         Ok(())
     }
 
     fn print_deleted<T: Compared>(&mut self, name: &str, e: &Entry<T>, fl: u32) -> Result<()> {
         let user = self.f.user_name(e.meta.uid)?;
-        let meta = MetaOut { meta: e.meta, user: user.as_deref() };
-        self.p.deleted_item(name, e.elem.id(), e.side != Side::Absent, fl, &meta)?;
+        let meta = MetaOut {
+            meta: e.meta,
+            user: user.as_deref(),
+        };
+        self.p
+            .deleted_item(name, e.elem.id(), e.side != Side::Absent, fl, &meta)?;
         Ok(())
     }
 
     /// `print_nodes`, `print_ways`, `print_relations`.
-    fn print_pairs<T: Compared>(&mut self, name: &str, pairs: &[Pair<T>], fl: u32, deletions: bool, show: impl Fn(&Entry<T>) -> (GeomOut, u32), item: impl for<'x> Fn(&'x Entry<T>) -> Item<'x>) -> Result<()> {
+    fn print_pairs<T: Compared>(
+        &mut self,
+        name: &str,
+        pairs: &[Pair<T>],
+        fl: u32,
+        deletions: bool,
+        show: impl Fn(&Entry<T>) -> (GeomOut, u32),
+        item: impl for<'x> Fn(&'x Entry<T>) -> Item<'x>,
+    ) -> Result<()> {
         for (a, b) in pairs {
             if b.side != Side::Present {
                 let (g, f) = show(a);
@@ -624,19 +843,73 @@ impl<'s, W: Write> Engine<'s, W> {
         // `out count` keeps its tags for the count alone.
         let fl = super::print::out_flags(o) & if o.count { !TAGS } else { !0 };
         // A node of which only the id is known does not have a position to show.
-        self.print_pairs("node", &d.nodes, fl, deletions, |e| (GeomOut::default(), if e.side == Side::Elsewhere { !ANY_POS } else { !0 }), |e| Item::Node(&e.elem))?;
-        self.print_pairs("way", &d.ways, fl, deletions, |e| (way_out(&e.geom, fl), !0), |e| Item::Way(&e.elem))?;
-        self.print_pairs("relation", &d.rels, fl, deletions, |e| (rel_out(&e.elem, &e.geom, fl), !0), |e| Item::Relation(&e.elem))?;
+        self.print_pairs(
+            "node",
+            &d.nodes,
+            fl,
+            deletions,
+            |e| {
+                (
+                    GeomOut::default(),
+                    if e.side == Side::Elsewhere {
+                        !ANY_POS
+                    } else {
+                        !0
+                    },
+                )
+            },
+            |e| Item::Node(&e.elem),
+        )?;
+        self.print_pairs(
+            "way",
+            &d.ways,
+            fl,
+            deletions,
+            |e| (way_out(&e.geom, fl), !0),
+            |e| Item::Way(&e.elem),
+        )?;
+        self.print_pairs(
+            "relation",
+            &d.rels,
+            fl,
+            deletions,
+            |e| (rel_out(&e.elem, &e.geom, fl), !0),
+            |e| Item::Relation(&e.elem),
+        )?;
         for x in &d.lhs_derived {
             self.p.raw("<action type=\"delete\">\n<old>\n");
-            let g = GeomOut { derived: x.geom.clone(), ..Default::default() };
-            self.p.item(&Item::Derived { tname: &x.tname, id: x.id, tags: TagList::Pairs(&x.tags) }, fl, &g, None)?;
+            let g = GeomOut {
+                derived: x.geom.clone(),
+                ..Default::default()
+            };
+            self.p.item(
+                &Item::Derived {
+                    tname: &x.tname,
+                    id: x.id,
+                    tags: TagList::Pairs(&x.tags),
+                },
+                fl,
+                &g,
+                None,
+            )?;
             self.p.raw("</old>\n</action>\n");
         }
         for x in &d.rhs_derived {
             self.p.raw("<action type=\"create\">\n");
-            let g = GeomOut { derived: x.geom.clone(), ..Default::default() };
-            self.p.item(&Item::Derived { tname: &x.tname, id: x.id, tags: TagList::Pairs(&x.tags) }, fl, &g, None)?;
+            let g = GeomOut {
+                derived: x.geom.clone(),
+                ..Default::default()
+            };
+            self.p.item(
+                &Item::Derived {
+                    tname: &x.tname,
+                    id: x.id,
+                    tags: TagList::Pairs(&x.tags),
+                },
+                fl,
+                &g,
+                None,
+            )?;
             self.p.raw("</action>\n");
         }
         Ok(())
@@ -671,7 +944,11 @@ fn changed_values(mut lhs: Vec<(Id, String)>, rhs: Vec<(Id, String)>) -> Vec<Id>
 /// The set of the old side of a difference (`Diff_Set::make_from_set`).
 fn from_set(d: &DiffSet) -> Set {
     fn side<T: Compared + HasId>(v: &[Pair<T>], out: &mut Vec<T>) {
-        out.extend(v.iter().filter(|p| p.0.side != Side::Absent).map(|p| p.0.elem.clone()));
+        out.extend(
+            v.iter()
+                .filter(|p| p.0.side != Side::Absent)
+                .map(|p| p.0.elem.clone()),
+        );
         super::set::sort_dedup(out);
     }
     let mut s = Set::default();
@@ -684,7 +961,11 @@ fn from_set(d: &DiffSet) -> Set {
 /// The set of the new side of a difference (`Diff_Set::make_to_set`).
 fn to_set(d: &DiffSet) -> Set {
     fn side<T: Compared + HasId>(v: &[Pair<T>], out: &mut Vec<T>) {
-        out.extend(v.iter().filter(|p| p.1.side == Side::Present).map(|p| p.1.elem.clone()));
+        out.extend(
+            v.iter()
+                .filter(|p| p.1.side == Side::Present)
+                .map(|p| p.1.elem.clone()),
+        );
         super::set::sort_dedup(out);
     }
     let mut s = Set::default();
@@ -701,15 +982,28 @@ mod tests {
     #[test]
     fn equal_deriveds_cancel_in_set_order() {
         let set = |n: Id| {
-            (1..=n).map(|id| Derived { tname: "x".into(), id, tags: Default::default(), geom: None }).collect::<Vec<_>>()
+            (1..=n)
+                .map(|id| Derived {
+                    tname: "x".into(),
+                    id,
+                    tags: Default::default(),
+                    geom: None,
+                })
+                .collect::<Vec<_>>()
         };
         let mut out = DiffSet::default();
         diff_derived(&set(40), &set(42), &mut out);
         assert!(out.lhs_derived.is_empty());
-        assert_eq!(out.rhs_derived.iter().map(|d| d.id).collect::<Vec<_>>(), [41, 42]);
+        assert_eq!(
+            out.rhs_derived.iter().map(|d| d.id).collect::<Vec<_>>(),
+            [41, 42]
+        );
         let mut out = DiffSet::default();
         diff_derived(&set(42), &set(40), &mut out);
         assert!(out.rhs_derived.is_empty());
-        assert_eq!(out.lhs_derived.iter().map(|d| d.id).collect::<Vec<_>>(), [41, 42]);
+        assert_eq!(
+            out.lhs_derived.iter().map(|d| d.id).collect::<Vec<_>>(),
+            [41, 42]
+        );
     }
 }
