@@ -31,10 +31,105 @@ use std::time::{Duration, Instant};
 /// A stored set. Names, frames and unions can share it.
 #[derive(Clone)]
 struct Slot {
-    set: Rc<Set>,
-    held: Rc<Held>,
+    value: StoredSet,
     /// The result of `compare`: the name does not hold a set then.
     diff: Option<Rc<diff::DiffSet>>,
+}
+
+/// Only a deferred union needs the list and the cache.
+#[derive(Clone)]
+enum StoredSet {
+    Single(Part),
+    Union(Rc<Parts>),
+}
+
+/// Sets whose union is the stored set. A union that adds little to a large
+/// set leaves them apart, and the first statement that reads the elements
+/// merges them: `foreach { (._; .all;)->.all; }` would copy all elements
+/// collected so far in each round.
+struct Parts {
+    /// Empty once `whole` is there.
+    list: std::cell::RefCell<Vec<Part>>,
+    whole: std::cell::OnceCell<Part>,
+}
+
+#[derive(Clone)]
+struct Part {
+    set: Rc<Set>,
+    held: Rc<Held>,
+}
+
+impl Slot {
+    fn whole(&self) -> &Part {
+        match &self.value {
+            StoredSet::Single(p) => p,
+            StoredSet::Union(u) => u.whole.get_or_init(|| Part::merged(u.list.take(), false)),
+        }
+    }
+
+    fn same_set(&self, other: &Slot) -> bool {
+        match (&self.value, &other.value) {
+            (StoredSet::Single(a), StoredSet::Single(b)) => Rc::ptr_eq(&a.set, &b.set),
+            (StoredSet::Union(a), StoredSet::Union(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn append_to(&self, parts: &mut Vec<Part>) {
+        match &self.value {
+            StoredSet::Single(p) => parts.push(p.clone()),
+            StoredSet::Union(u) => match u.whole.get() {
+                Some(p) => parts.push(p.clone()),
+                None => parts.extend_from_slice(&u.list.borrow()),
+            },
+        }
+    }
+}
+
+impl Part {
+    fn new(set: Rc<Set>, bytes: u64, mem: Option<std::sync::Arc<fetch::MemBudget>>) -> Part {
+        Part { set, held: Rc::new(Held::new(bytes, mem)) }
+    }
+
+    /// The union of `parts`, in one pass.
+    fn merged(mut parts: Vec<Part>, historical: bool) -> Part {
+        if parts.len() == 1 {
+            return parts.pop().unwrap();
+        }
+        let (len, bytes) = size(&parts);
+        #[cfg(test)]
+        MERGED.set(MERGED.get() + len);
+        let mem = parts.first().and_then(|p| p.held.mem.clone());
+        let mut set = Set::union_all(parts.into_iter().map(|p| p.set).collect(), historical);
+        if !set.derived.is_sorted_by_key(|d| d.id) {
+            set.derived.sort_by_key(|d| d.id);
+        }
+        // Without a double element it is the sum of the parts: a loop that
+        // adds one element per round would count all of them each round.
+        let bytes = if set.len() == len { bytes } else { set.approx_bytes() };
+        #[cfg(test)]
+        assert_eq!(bytes, set.approx_bytes());
+        Part::new(Rc::new(set), bytes, mem)
+    }
+}
+
+/// Elements and bytes of the parts.
+fn size(parts: &[Part]) -> (usize, u64) {
+    #[cfg(test)]
+    SIZED.set(SIZED.get() + parts.len());
+    parts.iter().fold((0, 0), |(len, bytes), p| (len + p.set.len(), bytes + p.held.bytes))
+}
+
+/// Merges small parts of a set until each part is more than twice as large as
+/// the next smaller one. So few parts are left, and an element is copied a few
+/// times, not in each round of a loop. The largest part stays as it is.
+fn join_small(parts: &mut Vec<Part>) {
+    loop {
+        parts.sort_by_key(|p| std::cmp::Reverse(p.set.len()));
+        let Some(i) = (1..parts.len().max(2) - 1).find(|&i| parts[i].set.len() <= 2 * parts[i + 1].set.len()) else { return };
+        let pair = parts.drain(i..i + 2).collect();
+        parts.push(Part::merged(pair, false));
+    }
 }
 
 /// The bytes of a stored set, counted against the memory limit until the
@@ -42,6 +137,15 @@ struct Slot {
 struct Held {
     bytes: u64,
     mem: Option<std::sync::Arc<fetch::MemBudget>>,
+}
+
+impl Held {
+    fn new(bytes: u64, mem: Option<std::sync::Arc<fetch::MemBudget>>) -> Held {
+        if let Some(m) = &mem {
+            m.sets.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+        Held { bytes, mem }
+    }
 }
 
 impl Drop for Held {
@@ -162,6 +266,10 @@ thread_local! {
     static MEMORY_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Ids that members of unions did not read (`recurse::split_known`).
     static KNOWN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Parts visited when counting elements and bytes.
+    static SIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Elements of the parts that were merged (`Part::merged`).
+    static MERGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `st`, a member of a union into `into` followed by the member
@@ -684,7 +792,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     pub fn lookup(&self, name: &str) -> Option<&Rc<Set>> {
-        self.lookup_set_slot(name).map(|s| &s.set)
+        self.lookup_set_slot(name).map(|s| &s.whole().set)
     }
 
     /// The slot of `name`, unless it holds the result of `compare`. A clone
@@ -711,7 +819,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn lookup_from(&self, depth: usize, name: &str) -> Option<&Rc<Set>> {
-        self.frames[..depth].iter().rev().find_map(|f| f.get(name)).filter(|s| s.diff.is_none()).map(|s| &s.set)
+        self.frames[..depth].iter().rev().find_map(|f| f.get(name)).filter(|s| s.diff.is_none()).map(|s| &s.whole().set)
     }
 
     pub fn set(&mut self, name: &str, s: Set) {
@@ -732,16 +840,20 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn slot(&self, set: Rc<Set>, bytes: u64) -> Slot {
-        Slot { set, held: Rc::new(self.hold(bytes)), diff: None }
+        Self::single(Part::new(set, bytes, self.f.limits.mem.clone()))
+    }
+
+    fn single(part: Part) -> Slot {
+        Slot { value: StoredSet::Single(part), diff: None }
+    }
+
+    fn stored(&self, list: Vec<Part>) -> Slot {
+        Slot { value: StoredSet::Union(Rc::new(Parts { list: list.into(), whole: Default::default() })), diff: None }
     }
 
     /// Count bytes against the memory limit until the result is dropped.
     fn hold(&self, bytes: u64) -> Held {
-        let mem = self.f.limits.mem.clone();
-        if let Some(m) = &mem {
-            m.sets.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-        }
-        Held { bytes, mem }
+        Held::new(bytes, self.f.limits.mem.clone())
     }
 
     /// Store a set that is already stored under another name (or in another
@@ -933,8 +1045,8 @@ impl<'s, W: Write> Engine<'s, W> {
         const MANY_PARTS: usize = 64;
         self.frames.push(HashMap::new());
         self.take_into_frame(into);
-        let mut acc: Option<Slot> = None;
-        let mut parts: Vec<Slot> = Vec::with_capacity(stmts.len().min(64));
+        let mut acc: Option<Part> = None;
+        let mut parts: Vec<Part> = Vec::with_capacity(stmts.len().min(64));
         let (mut parts_len, mut parts_bytes) = (0usize, 0u64);
         let mut last: Option<Slot> = None;
         for (i, st) in stmts.iter().enumerate() {
@@ -948,14 +1060,16 @@ impl<'s, W: Write> Engine<'s, W> {
             let done = self.exec(st);
             self.known.clear();
             done?;
-            let Some(part) = self.lookup_set_slot(&st.into).cloned() else { continue };
-            if last.as_ref().is_some_and(|l| Rc::ptr_eq(&l.set, &part.set)) {
+            let Some(slot) = self.lookup_set_slot(&st.into).cloned() else { continue };
+            if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
-            last = Some(part.clone());
-            parts_len += part.set.len();
-            parts_bytes += part.held.bytes;
-            parts.push(part);
+            let start = parts.len();
+            slot.append_to(&mut parts);
+            last = Some(slot);
+            let (len, bytes) = size(&parts[start..]);
+            parts_len += len;
+            parts_bytes += bytes;
             let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
             let many = parts.len() >= MANY_PARTS && parts_len > 2 * acc_len + 100_000;
             // Past half the limit the parts are merged once they are a
@@ -966,7 +1080,8 @@ impl<'s, W: Write> Engine<'s, W> {
             if i + 1 == stmts.len() || (acc.is_none() && parts.len() == 1) || (!many && !large && parts_bytes <= self.memory_limit() / 4) {
                 continue;
             }
-            acc = Some(self.merged(acc.take(), &mut parts, acc_len + parts_len, acc_bytes + parts_bytes));
+            let all = acc.take().into_iter().chain(parts.drain(..)).collect();
+            acc = Some(Part::merged(all, self.f.has_read_history()));
             (parts_len, parts_bytes) = (0, 0);
             self.check_memory(0)?;
             self.check()?;
@@ -976,28 +1091,32 @@ impl<'s, W: Write> Engine<'s, W> {
         // the name of the union is then held by `parts` alone, and its
         // elements move into the result.
         self.pop_and_leak(Some(into));
-        let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
-        let slot = match acc {
-            Some(a) if parts.is_empty() => a,
-            acc => self.merged(acc, &mut parts, acc_len + parts_len, acc_bytes + parts_bytes),
+        if let Some(a) = acc {
+            parts.insert(0, a);
+        }
+        // Each pass of join_small sorts the remaining parts. Merge a wide
+        // union in one pass even when most of its members are small.
+        let slot = if parts.is_empty() {
+            self.slot(Rc::default(), 0)
+        } else if parts.len() < MANY_PARTS && self.can_wait(&parts) {
+            join_small(&mut parts);
+            self.stored(parts)
+        } else {
+            Self::single(Part::merged(parts, self.f.has_read_history()))
         };
         self.set_slot(into, slot);
         Ok(())
     }
 
-    /// The union of `acc` and `parts`, which hold `len` elements of `bytes`.
-    fn merged(&self, acc: Option<Slot>, parts: &mut Vec<Slot>, len: usize, bytes: u64) -> Slot {
-        let sets: Vec<Rc<Set>> = acc.into_iter().chain(parts.drain(..)).map(|p| p.set).collect();
-        let mut set = Set::union_all(sets, self.f.has_read_history());
-        if !set.derived.is_sorted_by_key(|d| d.id) {
-            set.derived.sort_by_key(|d| d.id);
-        }
-        // Without a double element it is the sum of the parts: a loop that
-        // adds one element per round would count all of them each round.
-        let bytes = if set.len() == len { bytes } else { set.approx_bytes() };
-        #[cfg(test)]
-        assert_eq!(bytes, set.approx_bytes());
-        self.slot(Rc::new(set), bytes)
+    /// Whether the union of the parts can wait until it is read (`Parts`): one
+    /// is large, and the others hold a quarter of its elements at most. A
+    /// double element counts twice until then, so there has to be memory.
+    fn can_wait(&self, parts: &[Part]) -> bool {
+        const LARGE: usize = 100;
+        let large = parts.iter().map(|p| p.set.len()).max().unwrap_or(0);
+        parts.len() > 1 && large >= LARGE && (size(parts).0 - large) * 4 <= large
+            && !self.f.has_read_history() && parts.iter().all(|p| p.set.derived.is_empty())
+            && self.stored_bytes() <= self.memory_limit() / 4
     }
 
     fn difference(&mut self, a: &Stmt, b: &Stmt, into: &str) -> Result<()> {
@@ -1005,7 +1124,7 @@ impl<'s, W: Write> Engine<'s, W> {
         self.exec(a)?;
         let left = self.lookup_set_slot(&a.into).cloned();
         self.exec(b)?;
-        let acc = left.map_or_else(Set::default, |l| l.set.minus(&self.get(&b.into)));
+        let acc = left.map_or_else(Set::default, |l| l.whole().set.minus(&self.get(&b.into)));
         self.pop_and_leak(Some(into));
         self.set(into, acc);
         Ok(())
@@ -1015,7 +1134,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let src = self.lookup_set_slot(input).cloned().unwrap_or_else(|| self.slot(Rc::default(), 0));
         self.set_rc(var, Rc::default());
         self.frames.push(HashMap::new());
-        let elems = eval::ordered(&src.set);
+        let elems = eval::ordered(&src.whole().set);
         let _list = self.hold(std::mem::size_of_val(&*elems) as u64);
         self.check_memory(0)?;
         for el in elems {

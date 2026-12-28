@@ -434,7 +434,7 @@ impl<'s, W: Write> Engine<'s, W> {
     /// type) count, and derived elements do not.
     fn compare_sets(&self, c: &mut Comparison, rhs: &Set, clip: Option<&BBox>, ids: Option<[&[Id]; 3]>, deletions: bool) -> Result<DiffSet> {
         // The entries copy both sides, and the pairs copy elements of the entries.
-        for side in [&*c.lhs.set, rhs, rhs] {
+        for side in [&*c.lhs.whole().set, rhs, rhs] {
             self.f.limits.account(&side.nodes)?;
             self.f.limits.account(&side.ways)?;
             self.f.limits.account(&side.rels)?;
@@ -442,7 +442,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let rhs_time = self.f.time();
         let (n, w, r) = (ids.map(|i| i[0]), ids.map(|i| i[1]), ids.map(|i| i[2]));
         self.f.set_time(c.lhs_time);
-        let lhs = (|| Ok::<_, anyhow::Error>((self.node_entries(&c.lhs.set, n)?, self.way_entries(&c.lhs.set, w, clip)?, self.rel_entries(&c.lhs.set, r, clip)?)))();
+        let lhs = (|| Ok::<_, anyhow::Error>((self.node_entries(&c.lhs.whole().set, n)?, self.way_entries(&c.lhs.whole().set, w, clip)?, self.rel_entries(&c.lhs.whole().set, r, clip)?)))();
         self.f.set_time(rhs_time);
         let (ln, lw, lr) = lhs?;
         let mut out = DiffSet::default();
@@ -467,7 +467,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let held = self.hold(st.approx_bytes());
         c.stored = Some((st, held));
         if ids.is_none() {
-            diff_derived(&c.lhs.set.derived, &rhs.derived, &mut out);
+            diff_derived(&c.lhs.whole().set.derived, &rhs.derived, &mut out);
         }
         Ok(out)
     }
@@ -477,13 +477,13 @@ impl<'s, W: Write> Engine<'s, W> {
     fn compare_delta(&self, c: &mut Comparison, rhs: &Set, delta: &Expr, deletions: bool) -> Result<DiffSet> {
         let rhs_time = self.f.time();
         self.f.set_time(c.lhs_time);
-        let lhs_values = self.eval_elements(&c.lhs.set, delta);
+        let lhs_values = self.eval_elements(&c.lhs.whole().set, delta);
         self.f.set_time(rhs_time);
         let lhs_values = lhs_values?;
         let rhs_values = self.eval_elements(rhs, delta)?;
         let changed: Vec<Vec<Id>> = lhs_values.into_iter().zip(rhs_values).map(|(l, r)| changed_values(l, r)).collect();
         // Elements that did not change are gone from the left side for good.
-        let mut lhs = (*c.lhs.set).clone();
+        let mut lhs = (*c.lhs.whole().set).clone();
         lhs.nodes.retain(|e| changed[0].binary_search(&e.id).is_ok());
         lhs.ways.retain(|e| changed[1].binary_search(&e.id).is_ok());
         lhs.rels.retain(|e| changed[2].binary_search(&e.id).is_ok());
@@ -518,7 +518,7 @@ impl<'s, W: Write> Engine<'s, W> {
             self.comparisons.insert(key, c);
             return Ok(());
         }
-        let d = self.compare_sets(&mut c, &slot.set, opts.geom_bbox.as_ref(), None, deletions);
+        let d = self.compare_sets(&mut c, &slot.whole().set, opts.geom_bbox.as_ref(), None, deletions);
         self.comparisons.insert(key, c);
         let d = d?;
         self.check_memory(d.approx_bytes())?;
@@ -537,8 +537,8 @@ impl<'s, W: Write> Engine<'s, W> {
             Action::CollectRhs { deletions } => {
                 let Some(mut c) = self.comparisons.remove(&key) else { return Ok(()) };
                 let d = match delta {
-                    Some(e) => self.compare_delta(&mut c, &slot.set, e, deletions),
-                    None => self.compare_sets(&mut c, &slot.set, None, None, deletions),
+                    Some(e) => self.compare_delta(&mut c, &slot.whole().set, e, deletions),
+                    None => self.compare_sets(&mut c, &slot.whole().set, None, None, deletions),
                 };
                 self.comparisons.insert(key, c);
                 let d = d?;
