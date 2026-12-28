@@ -1,6 +1,7 @@
 //! Loading files into the database.
 
 use crate::bulk::{self, BulkOptions, Loader};
+use crate::bulk_history::HistoryLoader;
 use crate::model::{Id, format_timestamp, stamp_of};
 use crate::store::Db;
 use crate::update::pbf::PbfHeader;
@@ -27,6 +28,21 @@ pub struct ImportReport {
     pub skipped: Vec<String>,
     /// Relations that the applied changes touched (`update::areas::update`).
     pub touched_relations: BTreeSet<Id>,
+}
+
+impl ImportReport {
+    /// Count a file that went through a bulk loader.
+    fn add_load(&mut self, elements: usize, max_timestamp: i64) {
+        self.elements += elements;
+        self.max_timestamp = self.max_timestamp.max(max_timestamp);
+        self.batches += 1;
+    }
+
+    fn set_replication(&mut self, header: Option<PbfHeader>) {
+        if header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
+            self.replication = header;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -202,99 +218,170 @@ pub fn import_file(db: &Db, path: &Path, report: &mut ImportReport) -> Result<()
 /// loader (any size up to the planet); otherwise the content is applied as
 /// changes in one transaction.
 pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+    let opts = options_for(path, opts)?;
+    let empty = db.is_empty()?;
+    if empty && !opts.history && !is_change_file(path) {
+        load_data(db, path, &opts, report)
+    } else if empty && opts.history && std::env::var("OVERPASS_HISTORY_BATCHED").is_err() {
+        // OVERPASS_HISTORY_BATCHED asks for the batched path (to compare them).
+        load_history(db, path, &opts, report)
+    } else {
+        apply_file(db, path, &opts, empty, report)
+    }
+}
+
+/// The options with what the name of the file implies.
+fn options_for(path: &Path, opts: &ImportOptions) -> Result<ImportOptions> {
     let history = opts.history || is_history_file(path);
     let attic = opts.attic || history;
     if attic && !opts.meta {
         anyhow::bail!("attic data needs meta data: --attic and --meta no exclude each other");
     }
-    if !is_change_file(path) && !history && db.is_empty()? {
-        let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-        let mut loader = Loader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: opts.meta, attic })?;
-        let header = read_changes(path, false, &mut |c| loader.add(c))?;
-        report.elements += loader.elements;
-        report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
-        report.batches += 1;
-        loader.finish()?;
-        let _ = std::fs::remove_dir(&tmp);
-        if header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
-            report.replication = header;
-        }
-        return Ok(());
-    }
-    let empty = db.is_empty()?;
-    // A history file into an empty database: the bulk history loader, unless
-    // OVERPASS_HISTORY_BATCHED asks for the batched path (to compare them).
-    if history && empty && std::env::var("OVERPASS_HISTORY_BATCHED").is_err() {
-        let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-        let mut loader = crate::bulk_history::HistoryLoader::new(db, BulkOptions { tmp: tmp.clone(), memory: opts.memory, meta: true, attic: true })?;
-        let header = read_history(path, opts.since, &mut |c| loader.add(c))?;
-        report.elements += loader.elements;
-        report.max_timestamp = report.max_timestamp.max(loader.max_timestamp);
-        report.batches += 1;
-        loader.finish()?;
-        let _ = std::fs::remove_dir(&tmp);
-        report_skipped();
-        if header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
-            report.replication = header;
-        }
-        return Ok(());
-    }
-    let mut txn = db.write()?;
-    if !opts.meta {
-        txn.set_info("meta", "no")?;
-    }
-    if attic {
-        if !empty && !txn.has_attic()? {
-            anyhow::bail!("the database at {} does not keep attic data; import into an empty database", db.path().display());
-        }
-        txn.enable_attic()?;
-    }
+    Ok(ImportOptions { attic, history, ..opts.clone() })
+}
+
+fn read_file(path: &Path, opts: &ImportOptions, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
+    if opts.history { read_history(path, opts.since, sink) } else { read_changes(path, false, sink) }
+}
+
+fn bulk_options(db: &Db, opts: &ImportOptions) -> BulkOptions {
+    let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
+    BulkOptions { tmp, memory: opts.memory, meta: opts.meta, attic: opts.attic }
+}
+
+fn load_data(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+    let bulk = bulk_options(db, opts);
+    let tmp = bulk.tmp.clone();
+    let mut loader = Loader::new(db, bulk)?;
+    let header = read_file(path, opts, &mut |c| loader.add(c))?;
+    report.add_load(loader.elements, loader.max_timestamp);
+    loader.finish()?;
+    let _ = std::fs::remove_dir(&tmp);
+    report.set_replication(header);
+    Ok(())
+}
+
+fn load_history(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+    let bulk = bulk_options(db, opts);
+    let tmp = bulk.tmp.clone();
+    let mut loader = HistoryLoader::new(db, bulk)?;
+    let header = read_file(path, opts, &mut |c| loader.add(c))?;
+    report.add_load(loader.elements, loader.max_timestamp);
+    loader.finish()?;
+    let _ = std::fs::remove_dir(&tmp);
+    report_skipped();
+    report.set_replication(header);
+    Ok(())
+}
+
+/// Apply the content of a file as changes.
+fn apply_file(db: &Db, path: &Path, opts: &ImportOptions, empty: bool, report: &mut ImportReport) -> Result<()> {
     // A history file loaded into an empty database commits every
     // OVERPASS_COMMIT_CHANGES changes (default 10 million): in one transaction
     // LMDB spills the dirty pages of a large import to the file and reads them
     // back again and again. Until the end the database is marked as an
     // unfinished import, which readers and later imports refuse.
-    let steps = history && empty;
-    let commit_every: usize = std::env::var("OVERPASS_COMMIT_CHANGES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000_000);
-    if steps {
-        txn.set_info(crate::store::IMPORT_RUNNING, "1")?;
-    }
-    let size = batch_size();
-    let mut batch: Vec<Change> = Vec::with_capacity(size.min(1 << 20));
-    let mut txn = Some(txn);
-    let mut since_commit = 0usize;
-    let start = std::time::Instant::now();
-    let read = |sink: &mut dyn FnMut(Change) -> Result<()>| if history { read_history(path, opts.since, sink) } else { read_changes(path, false, sink) };
-    let header = read(&mut |c| {
-        // The versions of an element stay in one batch: split over two, the
-        // second would find a state the first cut at a later node or member
-        // change, and take it back (`rewind`) with a coarser result.
-        let same_element = history && batch.last().is_some_and(|l: &Change| l.elem.id() == c.elem.id() && std::mem::discriminant(&l.elem) == std::mem::discriminant(&c.elem));
-        if batch.len() >= size && !same_element {
-            since_commit += batch.len();
-            apply_batch(txn.as_mut().expect("open transaction"), &mut batch, report)?;
-            if steps && commit_every > 0 && since_commit >= commit_every {
-                txn.take().expect("open transaction").commit()?;
-                txn = Some(db.write()?);
-                since_commit = 0;
-                crate::say!("import: {} versions applied ({:.0?})", report.elements, start.elapsed());
-            }
-        }
-        batch.push(c);
-        Ok(())
-    })?;
-    let mut txn = txn.expect("open transaction");
-    apply_batch(&mut txn, &mut batch, report)?;
+    let steps = opts.history && empty;
+    let txn = begin(db, opts, empty, steps)?;
+    let mut batches = Batches::new(db, txn, opts.history, if steps { commit_size() } else { 0 }, report);
+    let header = read_file(path, opts, &mut |c| batches.add(c))?;
+    let mut txn = batches.finish()?;
     // Taken, so that the next file does not build these areas again.
     update::areas::update(&mut txn, &std::mem::take(&mut report.touched_relations))?;
     if steps {
         txn.delete_info(crate::store::IMPORT_RUNNING)?;
     }
     report_skipped();
-    if history && header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
-        report.replication = header;
+    if opts.history {
+        report.set_replication(header);
     }
     txn.commit()
+}
+
+/// The first transaction, with the settings of the database.
+fn begin<'d>(db: &'d Db, opts: &ImportOptions, empty: bool, steps: bool) -> Result<crate::store::WriteTxn<'d>> {
+    let mut txn = db.write()?;
+    if !opts.meta {
+        txn.set_info("meta", "no")?;
+    }
+    if opts.attic {
+        keep_attic(db, &mut txn, empty)?;
+    }
+    if steps {
+        txn.set_info(crate::store::IMPORT_RUNNING, "1")?;
+    }
+    Ok(txn)
+}
+
+fn keep_attic(db: &Db, txn: &mut crate::store::WriteTxn, empty: bool) -> Result<()> {
+    if !empty && !txn.has_attic()? {
+        anyhow::bail!("the database at {} does not keep attic data; import into an empty database", db.path().display());
+    }
+    txn.enable_attic()
+}
+
+fn commit_size() -> usize {
+    std::env::var("OVERPASS_COMMIT_CHANGES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000_000)
+}
+
+/// Applies the changes of a file in batches.
+struct Batches<'d, 'r> {
+    db: &'d Db,
+    /// None only between a commit and the next transaction.
+    txn: Option<crate::store::WriteTxn<'d>>,
+    history: bool,
+    size: usize,
+    batch: Vec<Change>,
+    /// Changes per transaction; 0: one transaction for all.
+    commit_every: usize,
+    since_commit: usize,
+    start: std::time::Instant,
+    report: &'r mut ImportReport,
+}
+
+impl<'d, 'r> Batches<'d, 'r> {
+    fn new(db: &'d Db, txn: crate::store::WriteTxn<'d>, history: bool, commit_every: usize, report: &'r mut ImportReport) -> Self {
+        let size = batch_size();
+        Batches { db, txn: Some(txn), history, size, batch: Vec::with_capacity(size.min(1 << 20)), commit_every, since_commit: 0, start: std::time::Instant::now(), report }
+    }
+
+    fn add(&mut self, c: Change) -> Result<()> {
+        // The versions of an element stay in one batch: split over two, the
+        // second would find a state the first cut at a later node or member
+        // change, and take it back (`rewind`) with a coarser result.
+        let together = self.history && self.batch.last().is_some_and(|l| same_element(l, &c));
+        if self.batch.len() >= self.size && !together {
+            self.since_commit += self.batch.len();
+            self.apply()?;
+            if self.commit_every > 0 && self.since_commit >= self.commit_every {
+                self.commit()?;
+            }
+        }
+        self.batch.push(c);
+        Ok(())
+    }
+
+    fn apply(&mut self) -> Result<()> {
+        apply_batch(self.txn.as_mut().expect("open transaction"), &mut self.batch, self.report)
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        self.txn.take().expect("open transaction").commit()?;
+        self.txn = Some(self.db.write()?);
+        self.since_commit = 0;
+        crate::say!("import: {} versions applied ({:.0?})", self.report.elements, self.start.elapsed());
+        Ok(())
+    }
+
+    /// Apply the last batch; its transaction is still to commit.
+    fn finish(mut self) -> Result<crate::store::WriteTxn<'d>> {
+        self.apply()?;
+        Ok(self.txn.expect("open transaction"))
+    }
+}
+
+fn same_element(a: &Change, b: &Change) -> bool {
+    a.elem.id() == b.elem.id() && std::mem::discriminant(&a.elem) == std::mem::discriminant(&b.elem)
 }
 
 /// The versions of a history file, element by element; with `since`, each
@@ -323,7 +410,7 @@ fn read_history(path: &Path, since: Option<i64>, sink: &mut dyn FnMut(Change) ->
         Ok(())
     };
     let header = read_changes(path, true, &mut |c| {
-        if elem.last().is_some_and(|l| l.elem.id() != c.elem.id() || std::mem::discriminant(&l.elem) != std::mem::discriminant(&c.elem)) {
+        if elem.last().is_some_and(|l| !same_element(l, &c)) {
             flush(&mut elem, sink)?;
         }
         elem.push(c);
