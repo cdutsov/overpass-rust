@@ -9,15 +9,15 @@ Instructions for coding agents working on overpass-rust, a Rust reimplementation
 cargo build --release --locked
 cargo test --release --locked                       # "unit tests" in CI, with Rust 1.99.1
 cargo test --release --locked -- --ignored          # "random diffs" in CI: the randomized and slow tests
-cargo clippy --locked --all-targets -- -D warnings  # "lint" in CI
+cargo fmt --check                                   # "lint" in CI, with the next command
+cargo clippy --locked --all-targets -- -D warnings
 .github/scripts/phrasing.py                         # "AI phrasing" in CI
 cargo test --release --locked --lib <name>          # one test
 cargo test --release --locked --lib <name> -- --ignored   # a randomized or slow test
 ```
 
 - Test with `--release`. Some queries carry short timeouts that a debug build can exceed.
-- Do not run `cargo fmt`: the code is not formatted with rustfmt, and it would rewrite nearly every file.
-  Match the code around your change.
+- Run `cargo fmt` before you commit. CI rejects code that is not formatted with the rustfmt of Rust 1.99.1.
 - `Cargo.toml` gives the oldest supported Rust version (`rust-version`) and the clippy lints that are off.
 
 To try a change by hand, use the extract in the repository:
