@@ -981,291 +981,345 @@ impl Parser {
         let line = self.line();
         self.expect_p("(")?;
         let f = match self.peek().clone() {
-            Tok::Num(_) | Tok::P("-") => {
-                let first = self.number("Number")?;
-                self.after_clause_number()?;
-                if self.eat_p(")") {
-                    if first <= 0.0 || first.fract() != 0.0 {
-                        return self.static_err(line, "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers.");
-                    }
-                    return Ok(Filter::Ids(vec![first as u64]));
-                }
-                let mut vals = vec![first];
-                while self.eat_p(",") {
-                    vals.push(self.number("Number")?);
-                    self.after_clause_number()?;
-                }
-                if !self.is_p(")") {
-                    return self.expected(")");
-                }
-                if vals.len() != 4 {
-                    return self.err("bbox requires four arguments");
-                }
-                Filter::BBox(self.bbox_static(line, "bbox-query", BBox { south: vals[0], west: vals[1], north: vals[2], east: vals[3] })?)
-            }
-            Tok::P(op @ ("<" | "<<" | ">" | ">>")) => {
-                self.next();
-                if self.is_p(".") {
-                    self.set_name()?;
-                }
-                Filter::RecurseOp(match op {
-                    "<" => RecurseOp::Up,
-                    "<<" => RecurseOp::UpRel,
-                    ">" => RecurseOp::Down,
-                    _ => RecurseOp::DownRel,
-                })
-            }
+            Tok::Num(_) | Tok::P("-") => self.id_or_bbox(line)?,
+            Tok::P(op @ ("<" | "<<" | ">" | ">>")) => self.recurse_op_filter(op)?,
             Tok::Word(w) => {
                 self.next();
-                match w.as_str() {
-                    "id" => {
-                        self.expect_p(":")?;
-                        let mut ids = vec![self.number("OSM element id")?];
-                        while self.eat_p(",") {
-                            ids.push(self.number("OSM element id")?);
-                        }
-                        if types.derived {
-                            return self.static_err(line, "For the attribute \"type\" of the element \"id-query\" the only allowed values are \"node\", \"way\", \"relation\", or \"area\".");
-                        }
-                        if ids.iter().any(|v| *v <= 0.0 || v.fract() != 0.0) {
-                            return self.static_err(line, "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers.");
-                        }
-                        Filter::Ids(ids.into_iter().map(|v| v as u64).collect())
-                    }
-                    "around" => {
-                        let input = if self.is_p(".") { Some(self.set_name()?) } else { None };
-                        if !self.eat_p(":") {
-                            return self.err("around requires the radius as first argument");
-                        }
-                        let radius = self.number("Number")?;
-                        let mut coords = Vec::new();
-                        while self.eat_p(",") {
-                            coords.push(self.number("Number")?);
-                        }
-                        if coords.len() % 2 != 0 {
-                            return self.err("around requires an odd number of arguments");
-                        }
-                        if radius < 0.0 {
-                            return self.static_err(line, "For the attribute \"radius\" of the element \"around\" the only allowed values are nonnegative floats.");
-                        }
-                        let points: Vec<(f64, f64)> = coords.chunks(2).map(|c| (c[0], c[1])).collect();
-                        for (lat, lon) in &points {
-                            if *lat < -90.0 || *lat > 90.0 {
-                                return self.static_err(line, "For the attribute \"lat\" of the element \"around\" the only allowed values are floats between -90.0 and 90.0.");
-                            }
-                            if *lon < -180.0 || *lon > 180.0 {
-                                return self.static_err(line, "For the attribute \"lon\" of the element \"around\" the only allowed values are floats between -180.0 and 180.0.");
-                            }
-                        }
-                        Filter::Around { input, radius, points }
-                    }
-                    "poly" => {
-                        self.expect_p(":")?;
-                        let s = self.text("Value")?;
-                        let nums: Option<Vec<f64>> = s.split_whitespace().map(parse_number).collect();
-                        let Some(nums) = nums.filter(|n| n.len() % 2 == 0 && n.len() >= 6) else {
-                            return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are an even number of float values.");
-                        };
-                        let pts: Vec<(f64, f64)> = nums.chunks(2).map(|c| (c[0], c[1])).collect();
-                        if pts.iter().any(|(lat, lon)| !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon)) {
-                            return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are pairs of latitudes and longitudes.");
-                        }
-                        Filter::Poly(pts)
-                    }
-                    "newer" => {
-                        self.expect_p(":")?;
-                        let s = self.text("Value")?;
-                        let Some(ts) = parse_timestamp(&s) else {
-                            return self.static_err(line, "The attribute \"than\" of the element \"newer\" must be a timestamp of the form \"YYYY-MM-DDThh:mm:ssZ\".");
-                        };
-                        Filter::Newer(ts)
-                    }
-                    "user" => {
-                        self.expect_p(":")?;
-                        let mut names = vec![self.text("Value")?];
-                        while self.eat_p(",") {
-                            names.push(self.text("Value")?);
-                        }
-                        Filter::User(names)
-                    }
-                    "uid" => {
-                        self.expect_p(":")?;
-                        let mut ids = vec![self.number("Value")? as u32];
-                        while self.eat_p(",") {
-                            ids.push(self.number("Value")? as u32);
-                        }
-                        Filter::Uid(ids)
-                    }
-                    "user_touched" | "uid_touched" => {
-                        // C++ reads everything up to the parenthesis, and
-                        // an empty name or an id of 0 is no user.
-                        let none = "Exactly one of the two attributes \"name\" and \"uid\" must be set.";
-                        let mut values = Vec::new();
-                        if self.eat_p(":") {
-                            loop {
-                                match self.peek().clone() {
-                                    Tok::P(")") => values.push((String::new(), false)),
-                                    Tok::Str(v) => {
-                                        self.next();
-                                        values.push((v, true));
-                                    }
-                                    Tok::Word(v) | Tok::Num(v) => {
-                                        self.next();
-                                        values.push((v, false));
-                                    }
-                                    _ => return self.err(format!("Value expected - '{}' found.", self.found())),
-                                }
-                                if !self.eat_p(",") {
-                                    break;
-                                }
-                            }
-                        }
-                        if w == "user_touched" {
-                            if values.is_empty() || values.iter().any(|v| v.0.is_empty()) {
-                                return self.static_err(line, none);
-                            }
-                            Filter::UserTouched(values.into_iter().map(|v| v.0).collect())
-                        } else {
-                            let ids: Vec<u32> = values.iter().map(|(v, quoted)| if *quoted { 0 } else { atoll(v) as u32 }).collect();
-                            if ids.is_empty() || ids.contains(&0) {
-                                return self.static_err(line, none);
-                            }
-                            Filter::UidTouched(ids)
-                        }
-                    }
-                    "changed" => {
-                        let (mut since, mut until) = (None, None);
-                        if self.is_p(",") {
-                            return self.err("Unexpected token \",\" after \"changed\"");
-                        }
-                        if !self.is_p(":") && !self.is_p(")") {
-                            return self.err(format!("Operator expected, but \"{}\"found.", self.found()));
-                        }
-                        if self.eat_p(":") {
-                            if self.is_p(")") {
-                                return self.err("Date required after \"changed\" with colon");
-                            }
-                            since = Some(self.text("Value")?);
-                            until = since.clone();
-                            if self.eat_p(",") {
-                                if self.is_p(")") {
-                                    return self.err("Unexpected token \",\" after \"changed\"");
-                                }
-                                until = Some(self.text("Value")?);
-                                if self.is_p(",") {
-                                    return self.err("Unexpected token \",\" after \"changed\"");
-                                }
-                            }
-                        }
-                        // A date of 19 characters or more, else `NOW`: the
-                        // error below then names it.
-                        let stamp = |v: &Option<String>| v.as_deref().map_or(NOW, |d| if d.len() >= 19 { parse_stamp(d) } else { NOW });
-                        let (s, u) = (stamp(&since), stamp(&until));
-                        if since.is_some() && (s == 0 || s == NOW) {
-                            return self.static_err(line, "The attribute \"since\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
-                        }
-                        if until.is_some() && (u == 0 || u == NOW) {
-                            return self.static_err(line, "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
-                        }
-                        Filter::Changed { since: s, until: u }
-                    }
-                    "area" => {
-                        let set = if self.is_p(".") { self.set_name()? } else { "_".into() };
-                        let id = if self.eat_p(":") {
-                            // C++: atoll, then stored as a 32 bit area id.
-                            let v = atoll(&self.text("Value")?);
-                            if v <= 0 {
-                                return self.static_err(line, "For the attribute \"ref\" of the element \"area-query\" the only allowed values are positive integers.");
-                            }
-                            Some(v as u64 & 0xffff_ffff)
-                        } else {
-                            None
-                        };
-                        Filter::Area { set, id }
-                    }
-                    "pivot" => Filter::Pivot(if self.is_p(".") { self.set_name()? } else { "_".into() }),
-                    "if" => {
-                        self.expect_p(":")?;
-                        Filter::If(self.typed(ECtx::Elem, Ty::Str, "string")?)
-                    }
-                    "w" | "r" | "bn" | "bw" | "br" | "way_cnt" | "way_link" => {
-                        let kind = match w.as_str() {
-                            "w" => RecurseFilter::W,
-                            "r" => RecurseFilter::R,
-                            "bn" => RecurseFilter::Bn,
-                            "bw" => RecurseFilter::Bw,
-                            "way_cnt" => RecurseFilter::WayCnt,
-                            "way_link" => RecurseFilter::WayLink,
-                            _ => RecurseFilter::Br,
-                        };
-                        // Result types each recursion accepts, as the C++ factory checks them.
-                        let is = |n: bool, w: bool, r: bool| types.node == n && types.way == w && types.relation == r && !types.area && !types.derived;
-                        let (ok, msg) = match kind {
-                            RecurseFilter::R => (!types.area && !types.derived && (types.node || types.way || types.relation), "'r' produces nodes, ways, or relations."),
-                            RecurseFilter::W => (is(true, false, false), "'w' produces nodes."),
-                            RecurseFilter::WayCnt => (is(true, false, false), "'way_cnt' produces nodes."),
-                            RecurseFilter::WayLink => (is(true, false, false), "'way_link' produces nodes."),
-                            RecurseFilter::Br => (is(false, false, true), "'br' produces relations."),
-                            RecurseFilter::Bw => (is(false, false, true), "'bw' produces relations."),
-                            RecurseFilter::Bn => (is(false, true, false) || is(false, false, true) || is(false, true, true), "'bn' produces ways or relations."),
-                        };
-                        if !ok {
-                            return self.err(format!("A recursion of type {msg}"));
-                        }
-                        let input = if self.is_p(".") { self.set_name()? } else { "_".into() };
-                        let (mut role, mut positions, mut count) = (None, None, None);
-                        if matches!(kind, RecurseFilter::WayCnt | RecurseFilter::WayLink) {
-                            // `:l`, `:l-u` or `:l-`; without a range nothing matches.
-                            let (mut lower, mut upper) = (1i64, 0i64);
-                            if self.eat_p(":") {
-                                let l = self.text("Value")?;
-                                lower = atoll(&l);
-                                upper = lower;
-                                if self.eat_p("-") {
-                                    upper = if self.is_p(")") { u32::MAX as i64 } else { atoll(&self.text("Value")?) };
-                                }
-                                if lower <= 0 {
-                                    return self.static_err(line, "lower must be an integer greater or equal 1");
-                                }
-                                if upper < lower {
-                                    return self.static_err(line, "upper must be an integer greater or equal lower");
-                                }
-                            }
-                            count = Some((lower.clamp(0, u32::MAX as i64) as u32, upper.clamp(0, u32::MAX as i64) as u32));
-                        } else if self.eat_p(":") {
-                            let mut vals = vec![self.text_or_negative()?];
-                            while self.eat_p(",") {
-                                vals.push(self.text_or_negative()?);
-                            }
-                            if kind == RecurseFilter::R || types.relation {
-                                if kind == RecurseFilter::Bn && types.way {
-                                    return self.err("A recursion of type 'bn' cannot have restrictions.");
-                                }
-                                // Only the first role is used, as in C++.
-                                role = Some(vals.swap_remove(0));
-                            } else {
-                                let mut ps = Vec::with_capacity(vals.len());
-                                for v in &vals {
-                                    match atoll(v) {
-                                        0 => return self.static_err(line, format!("Invalid pos '{v}' in positions list.")),
-                                        p => ps.push(p),
-                                    }
-                                }
-                                positions = Some(ps);
-                            }
-                        }
-                        Filter::Recurse { kind, input, role, positions, count }
-                    }
-                    // `(bbox)` left over when no bbox parameter replaced it.
-                    "bbox" => return self.err("bbox requires four arguments"),
-                    _ => return self.err("Unknown query clause"),
-                }
+                self.named_filter(&w, types, line)?
             }
             Tok::P(")") => bail!("line 0: parse error: Unknown query clause"),
             _ => return self.err("Unknown query clause"),
         };
         self.expect_p(")")?;
         Ok(f)
+    }
+
+    fn named_filter(&mut self, name: &str, types: &Types, line: usize) -> Result<Filter> {
+        match name {
+            "id" => self.id_filter(types, line),
+            "around" => self.around_filter(line),
+            "poly" => self.poly_filter(line),
+            "area" => self.area_filter(line),
+            "pivot" => self.input_set().map(Filter::Pivot),
+            "if" => {
+                self.expect_p(":")?;
+                self.typed(ECtx::Elem, Ty::Str, "string").map(Filter::If)
+            }
+            "newer" | "changed" | "user" | "uid" | "user_touched" | "uid_touched" => self.meta_filter(name, line),
+            // Left over when the request omitted the bbox parameter.
+            "bbox" => self.err("bbox requires four arguments"),
+            _ => self.recurse_filter(name, types, line),
+        }
+    }
+
+    fn input_set(&mut self) -> Result<String> {
+        if self.is_p(".") { self.set_name() } else { Ok("_".into()) }
+    }
+
+    fn comma_list<T>(&mut self, item: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let mut values = vec![item(self)?];
+        while self.eat_p(",") {
+            values.push(item(self)?);
+        }
+        Ok(values)
+    }
+
+    fn id_or_bbox(&mut self, line: usize) -> Result<Filter> {
+        let vals = self.comma_list(|p| {
+            let n = p.number("Number")?;
+            p.after_clause_number()?;
+            Ok(n)
+        })?;
+        if !self.is_p(")") {
+            return self.expected(")");
+        }
+        match vals.as_slice() {
+            [_] => self.checked_ids(line, vals),
+            &[south, west, north, east] => {
+                self.bbox_static(line, "bbox-query", BBox { south, west, north, east }).map(Filter::BBox)
+            }
+            _ => self.err("bbox requires four arguments"),
+        }
+    }
+
+    fn id_filter(&mut self, types: &Types, line: usize) -> Result<Filter> {
+        self.expect_p(":")?;
+        let ids = self.comma_list(|p| p.number("OSM element id"))?;
+        if types.derived {
+            return self.static_err(line, "For the attribute \"type\" of the element \"id-query\" the only allowed values are \"node\", \"way\", \"relation\", or \"area\".");
+        }
+        self.checked_ids(line, ids)
+    }
+
+    fn checked_ids(&self, line: usize, ids: Vec<f64>) -> Result<Filter> {
+        if ids.iter().any(|v| *v <= 0.0 || v.fract() != 0.0) {
+            return self.static_err(line, "For the attribute \"ref\" of the element \"id-query\" the only allowed values are positive integers.");
+        }
+        Ok(Filter::Ids(ids.into_iter().map(|v| v as u64).collect()))
+    }
+
+    fn around_filter(&mut self, line: usize) -> Result<Filter> {
+        let input = if self.is_p(".") { Some(self.set_name()?) } else { None };
+        if !self.eat_p(":") {
+            return self.err("around requires the radius as first argument");
+        }
+        let radius = self.number("Number")?;
+        let mut coords = Vec::new();
+        while self.eat_p(",") {
+            coords.push(self.number("Number")?);
+        }
+        if coords.len() % 2 != 0 {
+            return self.err("around requires an odd number of arguments");
+        }
+        if radius < 0.0 {
+            return self.static_err(line, "For the attribute \"radius\" of the element \"around\" the only allowed values are nonnegative floats.");
+        }
+        let points: Vec<(f64, f64)> = coords.chunks(2).map(|c| (c[0], c[1])).collect();
+        self.check_around_points(line, &points)?;
+        Ok(Filter::Around { input, radius, points })
+    }
+
+    fn check_around_points(&self, line: usize, points: &[(f64, f64)]) -> Result<()> {
+        for (lat, lon) in points {
+            if *lat < -90.0 || *lat > 90.0 {
+                return self.static_err(line, "For the attribute \"lat\" of the element \"around\" the only allowed values are floats between -90.0 and 90.0.");
+            }
+            if *lon < -180.0 || *lon > 180.0 {
+                return self.static_err(line, "For the attribute \"lon\" of the element \"around\" the only allowed values are floats between -180.0 and 180.0.");
+            }
+        }
+        Ok(())
+    }
+
+    fn poly_filter(&mut self, line: usize) -> Result<Filter> {
+        self.expect_p(":")?;
+        let s = self.text("Value")?;
+        let nums: Option<Vec<f64>> = s.split_whitespace().map(parse_number).collect();
+        let Some(nums) = nums.filter(|n| n.len() % 2 == 0 && n.len() >= 6) else {
+            return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are an even number of float values.");
+        };
+        let pts: Vec<(f64, f64)> = nums.chunks(2).map(|c| (c[0], c[1])).collect();
+        if pts.iter().any(|(lat, lon)| !(-90.0..=90.0).contains(lat) || !(-180.0..=180.0).contains(lon)) {
+            return self.static_err(line, "For the attribute \"bounds\" of the element \"polygon-query\" the only allowed values are pairs of latitudes and longitudes.");
+        }
+        Ok(Filter::Poly(pts))
+    }
+
+    fn area_filter(&mut self, line: usize) -> Result<Filter> {
+        let set = self.input_set()?;
+        let id = if self.eat_p(":") {
+            // C++: atoll, then stored as a 32 bit area id.
+            let v = atoll(&self.text("Value")?);
+            if v <= 0 {
+                return self.static_err(line, "For the attribute \"ref\" of the element \"area-query\" the only allowed values are positive integers.");
+            }
+            Some(v as u64 & 0xffff_ffff)
+        } else {
+            None
+        };
+        Ok(Filter::Area { set, id })
+    }
+
+    fn meta_filter(&mut self, name: &str, line: usize) -> Result<Filter> {
+        match name {
+            "newer" => self.newer_filter(line),
+            "changed" => self.changed_filter(line),
+            "user" => {
+                self.expect_p(":")?;
+                self.comma_list(|p| p.text("Value")).map(Filter::User)
+            }
+            "uid" => {
+                self.expect_p(":")?;
+                self.comma_list(|p| p.number("Value").map(|v| v as u32)).map(Filter::Uid)
+            }
+            _ => self.touched_filter(name, line),
+        }
+    }
+
+    fn newer_filter(&mut self, line: usize) -> Result<Filter> {
+        self.expect_p(":")?;
+        let s = self.text("Value")?;
+        let Some(ts) = parse_timestamp(&s) else {
+            return self.static_err(line, "The attribute \"than\" of the element \"newer\" must be a timestamp of the form \"YYYY-MM-DDThh:mm:ssZ\".");
+        };
+        Ok(Filter::Newer(ts))
+    }
+
+    fn touched_value(&mut self) -> Result<(String, bool)> {
+        match self.peek().clone() {
+            Tok::P(")") => Ok((String::new(), false)),
+            Tok::Str(v) => {
+                self.next();
+                Ok((v, true))
+            }
+            Tok::Word(v) | Tok::Num(v) => {
+                self.next();
+                Ok((v, false))
+            }
+            _ => self.err(format!("Value expected - '{}' found.", self.found())),
+        }
+    }
+
+    fn touched_filter(&mut self, name: &str, line: usize) -> Result<Filter> {
+        // C++ reads everything up to the parenthesis, and
+        // an empty name or an id of 0 is no user.
+        let none = "Exactly one of the two attributes \"name\" and \"uid\" must be set.";
+        let values = if self.eat_p(":") { self.comma_list(Self::touched_value)? } else { Vec::new() };
+        if name == "user_touched" {
+            if values.is_empty() || values.iter().any(|v| v.0.is_empty()) {
+                return self.static_err(line, none);
+            }
+            Ok(Filter::UserTouched(values.into_iter().map(|v| v.0).collect()))
+        } else {
+            let ids: Vec<u32> = values.iter().map(|(v, quoted)| if *quoted { 0 } else { atoll(v) as u32 }).collect();
+            if ids.is_empty() || ids.contains(&0) {
+                return self.static_err(line, none);
+            }
+            Ok(Filter::UidTouched(ids))
+        }
+    }
+
+    fn changed_dates(&mut self) -> Result<(Option<String>, Option<String>)> {
+        let comma = "Unexpected token \",\" after \"changed\"";
+        if self.is_p(")") {
+            return Ok((None, None));
+        }
+        if self.is_p(",") {
+            return self.err(comma);
+        }
+        if !self.eat_p(":") {
+            return self.err(format!("Operator expected, but \"{}\"found.", self.found()));
+        }
+        if self.is_p(")") {
+            return self.err("Date required after \"changed\" with colon");
+        }
+        let since = self.text("Value")?;
+        if !self.eat_p(",") {
+            return Ok((Some(since.clone()), Some(since)));
+        }
+        if self.is_p(")") {
+            return self.err(comma);
+        }
+        let until = self.text("Value")?;
+        if self.is_p(",") {
+            return self.err(comma);
+        }
+        Ok((Some(since), Some(until)))
+    }
+
+    fn changed_filter(&mut self, line: usize) -> Result<Filter> {
+        let (since, until) = self.changed_dates()?;
+        // A date of 19 characters or more, else `NOW`: the
+        // error below then names it.
+        let stamp = |v: &Option<String>| v.as_deref().map_or(NOW, |d| if d.len() >= 19 { parse_stamp(d) } else { NOW });
+        let (s, u) = (stamp(&since), stamp(&until));
+        if since.is_some() && (s == 0 || s == NOW) {
+            return self.static_err(line, "The attribute \"since\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
+        }
+        if until.is_some() && (u == 0 || u == NOW) {
+            return self.static_err(line, "The attribute \"until\" must contain a timestamp exactly in the form \"yyyy-mm-ddThh:mm:ssZ\".");
+        }
+        Ok(Filter::Changed { since: s, until: u })
+    }
+
+    fn recurse_op_filter(&mut self, op: &str) -> Result<Filter> {
+        self.next();
+        if self.is_p(".") {
+            self.set_name()?;
+        }
+        Ok(Filter::RecurseOp(match op {
+            "<" => RecurseOp::Up,
+            "<<" => RecurseOp::UpRel,
+            ">" => RecurseOp::Down,
+            _ => RecurseOp::DownRel,
+        }))
+    }
+
+    fn recurse_filter(&mut self, name: &str, types: &Types, line: usize) -> Result<Filter> {
+        let kind = match name {
+            "w" => RecurseFilter::W,
+            "r" => RecurseFilter::R,
+            "bn" => RecurseFilter::Bn,
+            "bw" => RecurseFilter::Bw,
+            "br" => RecurseFilter::Br,
+            "way_cnt" => RecurseFilter::WayCnt,
+            "way_link" => RecurseFilter::WayLink,
+            _ => return self.err("Unknown query clause"),
+        };
+        self.check_recurse_type(name, kind, types)?;
+        self.recurse_arguments(kind, types, line)
+    }
+
+    fn check_recurse_type(&self, name: &str, kind: RecurseFilter, types: &Types) -> Result<()> {
+        // Result types each recursion accepts, as the C++ factory checks them.
+        let selected = (types.node, types.way, types.relation);
+        let (ok, result) = match kind {
+            RecurseFilter::R => (selected != (false, false, false), "nodes, ways, or relations"),
+            RecurseFilter::W | RecurseFilter::WayCnt | RecurseFilter::WayLink => (selected == (true, false, false), "nodes"),
+            RecurseFilter::Br | RecurseFilter::Bw => (selected == (false, false, true), "relations"),
+            RecurseFilter::Bn => (!types.node && (types.way || types.relation), "ways or relations"),
+        };
+        if types.area || types.derived || !ok {
+            return self.err(format!("A recursion of type '{name}' produces {result}."));
+        }
+        Ok(())
+    }
+
+    fn recurse_arguments(&mut self, kind: RecurseFilter, types: &Types, line: usize) -> Result<Filter> {
+        let input = self.input_set()?;
+        let (mut role, mut positions, mut count) = (None, None, None);
+        if matches!(kind, RecurseFilter::WayCnt | RecurseFilter::WayLink) {
+            count = Some(self.way_count(line)?);
+        } else if self.eat_p(":") {
+            let mut vals = self.comma_list(Self::text_or_negative)?;
+            if self.recurse_uses_role(kind, types)? {
+                // Only the first role is used, as in C++.
+                role = Some(vals.swap_remove(0));
+            } else {
+                positions = Some(self.positions(line, &vals)?);
+            }
+        }
+        Ok(Filter::Recurse { kind, input, role, positions, count })
+    }
+
+    fn recurse_uses_role(&self, kind: RecurseFilter, types: &Types) -> Result<bool> {
+        if kind == RecurseFilter::Bn && types.way && types.relation {
+            return self.err("A recursion of type 'bn' cannot have restrictions.");
+        }
+        Ok(kind == RecurseFilter::R || types.relation)
+    }
+
+    fn way_count(&mut self, line: usize) -> Result<(u32, u32)> {
+        // `:l`, `:l-u` or `:l-`; without a range nothing matches.
+        if !self.eat_p(":") {
+            return Ok((1, 0));
+        }
+        let lower = atoll(&self.text("Value")?);
+        let upper = if !self.eat_p("-") {
+            lower
+        } else if self.is_p(")") {
+            u32::MAX as i64
+        } else {
+            atoll(&self.text("Value")?)
+        };
+        if lower <= 0 {
+            return self.static_err(line, "lower must be an integer greater or equal 1");
+        }
+        if upper < lower {
+            return self.static_err(line, "upper must be an integer greater or equal lower");
+        }
+        Ok((lower.min(u32::MAX as i64) as u32, upper.min(u32::MAX as i64) as u32))
+    }
+
+    fn positions(&self, line: usize, vals: &[String]) -> Result<Vec<i64>> {
+        let mut ps = Vec::with_capacity(vals.len());
+        for v in vals {
+            match atoll(v) {
+                0 => return self.static_err(line, format!("Invalid pos '{v}' in positions list.")),
+                p => ps.push(p),
+            }
+        }
+        Ok(ps)
     }
 
     fn make_entries(&mut self, convert: bool) -> Result<Vec<MakeEntry>> {
@@ -1839,6 +1893,37 @@ mod tests {
         match &s.stmts[0].kind {
             StmtKind::Query { filters, .. } => filters[0].clone(),
             _ => panic!("{q}"),
+        }
+    }
+
+    #[test]
+    fn recurse_arguments() {
+        for (arg, want) in [("", (1, 0)), (":2", (2, 2)), (":2-4", (2, 4)), (":2-", (2, u32::MAX))] {
+            let f = filter_of(&format!("node(way_cnt.a{arg});out;"));
+            assert_eq!(f, Filter::Recurse {
+                kind: RecurseFilter::WayCnt, input: "a".into(), count: Some(want), role: None, positions: None,
+            });
+        }
+        assert_eq!(filter_of("node(w:1,-1);out;"), Filter::Recurse {
+            kind: RecurseFilter::W, input: "_".into(), count: None, role: None, positions: Some(vec![1, -1]),
+        });
+        assert_eq!(filter_of("way(r.a:outer,inner);out;"), Filter::Recurse {
+            kind: RecurseFilter::R, input: "a".into(), count: None, role: Some("outer".into()), positions: None,
+        });
+        assert_eq!(filter_of("node(<.a);out;"), Filter::RecurseOp(RecurseOp::Up));
+    }
+
+    #[test]
+    fn paren_filter_errors_keep_their_lines() {
+        for (q, want) in [
+            ("node();", "line 0: parse error: Unknown query clause"),
+            ("way(\nw\n);", "line 3: parse error: A recursion of type 'w' produces nodes."),
+            ("way\n(bn:\nx);", "line 2: static error: Invalid pos 'x' in positions list."),
+            ("node\n(way_link:\n3-2);", "line 2: static error: upper must be an integer greater or equal lower"),
+            ("node(1,2\n);", "line 2: parse error: bbox requires four arguments"),
+            ("node(around:-1,2);", "line 1: parse error: around requires an odd number of arguments"),
+        ] {
+            assert_eq!(parse(q).unwrap_err().to_string(), want, "{q}");
         }
     }
 
