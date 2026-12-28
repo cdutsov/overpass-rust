@@ -15,7 +15,8 @@ def functions(path, source):
     tests = test_lines(source)
     for fn in lizard.analyze_file.analyze_source_code(path, source).function_list:
         if fn.start_line not in tests:
-            yield fn.cyclomatic_complexity, path, fn.long_name, fn.start_line
+            # rustfmt ends a parameter list over several lines with a comma.
+            yield fn.cyclomatic_complexity, path, fn.long_name.rstrip(" ,"), fn.start_line
 
 
 def git(*args):
