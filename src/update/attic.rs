@@ -697,106 +697,137 @@ fn attic_rels(
     let mut old: HashMap<Id, (Relation, Meta, Stamp)> = current_rows(txn, &ids, data)?;
     let cells = txn.attic_cells(Kind::Relation, &ids)?;
     let mut work = Vec::with_capacity(ids.len());
-    let (mut node_ids, mut way_ids) = (Vec::new(), Vec::new());
+    let mut nsince = HashMap::new();
+    let mut wsince = HashMap::new();
     for &id in &ids {
-        let versions = rels.get(&id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let mut row = old.remove(&id);
-        let mut late = late_version(&row, versions);
-        if late.is_some() {
-            row = None;
-        }
-        // A member way got a late version: split the old row anew from there.
-        if let Some((rel, meta, start)) = &mut row {
-            let t = rel
-                .members
-                .iter()
-                .filter(|m| m.mtype == ElemType::Way)
-                .filter_map(|m| rewound_ways.get(&m.id))
-                .min();
-            if let Some(t) = t
-                .map(|t| (*t).max(stamp_of(meta.timestamp)))
-                .filter(|t| t < start)
-            {
-                *start = t;
-                late = Some((t, meta.version + 1));
-            }
-        }
-        let (st, dels) = stretches(row, versions, |e| {
-            if let Elem::Relation(r) = e {
-                Some(r.clone())
-            } else {
-                None
-            }
-        });
-        for m in st.iter().flat_map(|s| s.elem.members.iter()) {
-            match m.mtype {
-                ElemType::Node => node_ids.push(m.id),
-                ElemType::Way => way_ids.push(m.id),
-                _ => {}
-            }
-        }
+        let versions = rels.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let change = relation_history(id, old.remove(&id), versions, rewound_ways);
+        change.note_members(&mut nsince, &mut wsince);
         for c in versions {
             txn.change_add(Kind::Relation, time_of(c), id);
         }
-        work.push((id, late, st, dels));
+        work.push(change);
     }
-    node_ids.sort_unstable();
-    node_ids.dedup();
-    way_ids.sort_unstable();
-    way_ids.dedup();
-    let (mut nsince, mut wsince) = (HashMap::new(), HashMap::new());
-    for (_, late, st, _) in &work {
-        for s in st {
-            let start = if s.old && late.is_none() { s.start } else { 0 };
+    let nspans = changed_node_spans(txn, &nsince, nodes)?;
+    let wspans = changed_way_spans(txn, &wsince, changed_ways)?;
+    write_relation_history(txn, work, &cells, &nspans, &wspans)
+}
+
+fn write_relation_history(
+    txn: &mut WriteTxn,
+    work: Vec<RelationHistory>,
+    cells: &HashMap<Id, Vec<(Cell, Stamp)>>,
+    nspans: &HashMap<Id, Spans<Pt>>,
+    wspans: &HashMap<Id, Spans<WayShape>>,
+) -> Result<()> {
+    let mut ed = ChunkEditor::new(Table::Attic(Kind::Relation));
+    let mut held = 0;
+    let mut logged = Vec::new();
+    for change in work {
+        held += change.write(
+            txn,
+            &mut ed,
+            cells.get(&change.id),
+            nspans,
+            wspans,
+            &mut logged,
+        )?;
+        if held > EDITOR_LIMIT {
+            ed.flush(txn)?;
+            held = 0;
+        }
+    }
+    ed.flush(txn)
+}
+
+struct RelationHistory {
+    id: Id,
+    late: Option<(Stamp, u32)>,
+    stretches: Vec<Stretch<Relation>>,
+    deletions: Vec<(usize, Stamp, Meta)>,
+}
+
+fn relation_history(
+    id: Id,
+    mut row: Option<(Relation, Meta, Stamp)>,
+    versions: &[Change],
+    rewound_ways: &HashMap<Id, Stamp>,
+) -> RelationHistory {
+    let mut late = late_version(&row, versions);
+    if late.is_some() {
+        row = None;
+    }
+    // A member way got a late version: split the old row anew from there.
+    if let Some((rel, meta, start)) = &mut row {
+        let t = rel
+            .members
+            .iter()
+            .filter(|m| m.mtype == ElemType::Way)
+            .filter_map(|m| rewound_ways.get(&m.id))
+            .min();
+        if let Some(t) = t
+            .map(|t| (*t).max(stamp_of(meta.timestamp)))
+            .filter(|t| t < start)
+        {
+            *start = t;
+            late = Some((t, meta.version + 1));
+        }
+    }
+    let (st, dels) = stretches(row, versions, |e| {
+        if let Elem::Relation(r) = e {
+            Some(r.clone())
+        } else {
+            None
+        }
+    });
+    RelationHistory {
+        id,
+        late,
+        stretches: st,
+        deletions: dels,
+    }
+}
+
+impl RelationHistory {
+    fn note_members(&self, nsince: &mut HashMap<Id, Stamp>, wsince: &mut HashMap<Id, Stamp>) {
+        for s in &self.stretches {
+            let start = if s.old && self.late.is_none() {
+                s.start
+            } else {
+                0
+            };
             for m in &s.elem.members {
                 match m.mtype {
-                    ElemType::Node => note_use(&mut nsince, m.id, start),
-                    ElemType::Way => note_use(&mut wsince, m.id, start),
+                    ElemType::Node => note_use(nsince, m.id, start),
+                    ElemType::Way => note_use(wsince, m.id, start),
                     _ => {}
                 }
             }
         }
     }
-    let batch_ways: std::collections::HashSet<Id> = changed_ways.iter().copied().collect();
-    let current = super::node_positions(txn, &node_ids)?;
-    let nspans = load_spans::<Node, Pt>(
-        txn,
-        &node_ids,
-        |n| n.pos,
-        &current,
-        |v, _| v,
-        |id, last| !nodes.contains_key(&id) && nsince.get(&id).is_some_and(|s| last <= *s),
-    )?;
-    let current: HashMap<Id, WayShape> = way_bboxes(txn, &way_ids)?
-        .into_iter()
-        .map(|(id, geometry)| (id, WayShape { geometry, shape: 0 }))
-        .collect();
-    let wspans = load_spans::<Way, WayShape>(
-        txn,
-        &way_ids,
-        |w| WayShape {
-            geometry: (w.bbox, !w.missing),
-            shape: 0,
-        },
-        &current,
-        |v, shape| WayShape { shape, ..v },
-        |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s),
-    )?;
-    let mut ed: ChunkEditor<AtticRec<Relation>> = ChunkEditor::new(Table::Attic(Kind::Relation));
-    let (mut placed, mut logged) = (Vec::new(), Vec::new());
-    let mut held = 0;
-    for (id, late, st, dels) in work {
-        if let Some((at, version)) = late {
-            rewind(txn, &mut ed, id, cells.get(&id), at, version)?;
+
+    fn write(
+        &self,
+        txn: &mut WriteTxn,
+        ed: &mut ChunkEditor<AtticRec<Relation>>,
+        cells: Option<&Vec<(Cell, Stamp)>>,
+        nspans: &HashMap<Id, Spans<Pt>>,
+        wspans: &HashMap<Id, Spans<WayShape>>,
+        logged: &mut Vec<Stamp>,
+    ) -> Result<usize> {
+        let id = self.id;
+        let mut placed = Vec::new();
+        if let Some((at, version)) = self.late {
+            rewind(txn, ed, id, cells, at, version)?;
         }
         rel_states(
-            &st,
-            &dels,
-            latest_cell(cells.get(&id)),
-            &nspans,
-            &wspans,
+            &self.stretches,
+            &self.deletions,
+            latest_cell(cells),
+            nspans,
+            wspans,
             &mut placed,
-            &mut logged,
+            logged,
         );
         for t in logged.drain(..) {
             txn.change_add(Kind::Relation, t, id);
@@ -806,17 +837,60 @@ fn attic_rels(
                 txn.attic_relmember_add(m.mtype, m.id, id);
             }
         }
-        held += placed
+        let held = placed
             .iter()
             .map(|(_, st)| 1 + st.elem.as_ref().map_or(0, |r| r.members.len()))
-            .sum::<usize>();
-        store(txn, &mut ed, id, std::mem::take(&mut placed))?;
-        if held > EDITOR_LIMIT {
-            ed.flush(txn)?;
-            held = 0;
-        }
+            .sum();
+        store(txn, ed, id, placed)?;
+        Ok(held)
     }
-    ed.flush(txn)
+}
+
+fn member_ids(since: &HashMap<Id, Stamp>) -> Vec<Id> {
+    let mut ids: Vec<_> = since.keys().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn changed_node_spans(
+    txn: &WriteTxn,
+    nsince: &HashMap<Id, Stamp>,
+    nodes: &BTreeMap<Id, Vec<Change>>,
+) -> Result<HashMap<Id, Spans<Pt>>> {
+    let node_ids = member_ids(nsince);
+    let current = super::node_positions(txn, &node_ids)?;
+    load_spans::<Node, Pt>(
+        txn,
+        &node_ids,
+        |n| n.pos,
+        &current,
+        |v, _| v,
+        |id, last| !nodes.contains_key(&id) && nsince.get(&id).is_some_and(|s| last <= *s),
+    )
+}
+
+fn changed_way_spans(
+    txn: &WriteTxn,
+    wsince: &HashMap<Id, Stamp>,
+    changed_ways: &[Id],
+) -> Result<HashMap<Id, Spans<WayShape>>> {
+    let way_ids = member_ids(wsince);
+    let batch_ways: std::collections::HashSet<Id> = changed_ways.iter().copied().collect();
+    let current: HashMap<Id, WayShape> = way_bboxes(txn, &way_ids)?
+        .into_iter()
+        .map(|(id, geometry)| (id, WayShape { geometry, shape: 0 }))
+        .collect();
+    load_spans::<Way, WayShape>(
+        txn,
+        &way_ids,
+        |w| WayShape {
+            geometry: (w.bbox, !w.missing),
+            shape: 0,
+        },
+        &current,
+        |v, shape| WayShape { shape, ..v },
+        |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s),
+    )
 }
 
 /// The states of the stretches of one relation, split where its node and

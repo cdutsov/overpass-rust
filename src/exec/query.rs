@@ -3232,60 +3232,115 @@ fn around_cost(src: &AroundSource, rects: &[Rect]) -> u64 {
 /// `around` test per spec §6, on the points and segments of the source
 /// (not its lazy ways: `around_match_with`).
 pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
-    use crate::geo::{Segment, cartesian, great_circle_dist};
-    // a source of lazy ways only (`around_match_with` tests those): its
-    // index does not hold an item to test
+    // Lazy ways are tested by `around_match_with`.
     if src.points.is_empty() && src.segments.is_empty() {
         return false;
     }
-    let np = src.points.len();
-    let mut cand: Vec<u32> = Vec::new();
-    // Two points are at least as far from each other as their latitudes,
-    // and as one is from the meridian of the other (the arc sine of the
-    // cosine of its latitude times the sine of the longitudes apart): past
-    // the radius by more than the rounding of the distance (5 cm; from a
-    // radius of 1 m on), the distance is not computed. A source with a
-    // radius of hundreds of km has thousands of points in the grid cell of
-    // each candidate.
-    const DEG: f64 = 40_000_000.0 / 360.0;
-    let reach = (r + 0.05) * (1.0 + 1e-9);
-    let (lat_reach, sin_reach) = if r >= 1.0 && reach / crate::geo::ARC_TO_METER < 1.5 {
-        (
-            reach / DEG,
-            (reach / crate::geo::ARC_TO_METER).sin() * (1.0 + 1e-12),
-        )
-    } else {
-        (f64::INFINITY, f64::INFINITY)
-    };
-    // the ends of a segment are points of the source (`AroundSource`); the
-    // first end of segment `i` only where no segment before it ends there
-    let point_inside = |lat: f64, lon: f64| -> bool {
-        // for the segments only: a source of nodes does not need it
+    let test = AroundTest::new(src, r);
+    let mut cand = Vec::new();
+    match g {
+        EGeom::Point(p) => test.point(p.lat(), p.lon()),
+        EGeom::Line(v) => test.way(v, &mut cand),
+        EGeom::Multi { points, lines } => {
+            points.iter().any(|p| test.point(p.lat(), p.lon()))
+                || lines.iter().any(|l| test.way(l, &mut cand))
+        }
+        EGeom::Empty => false,
+    }
+}
+
+struct AroundTest<'a> {
+    src: &'a AroundSource,
+    r: f64,
+    lat_reach: f64,
+    sin_reach: f64,
+}
+
+impl<'a> AroundTest<'a> {
+    fn new(src: &'a AroundSource, r: f64) -> Self {
+        // Two points are at least as far from each other as their latitudes,
+        // and as one is from the meridian of the other (the arc sine of the
+        // cosine of its latitude times the sine of the longitudes apart): past
+        // the radius by more than the rounding of the distance (5 cm; from a
+        // radius of 1 m on), the distance is not computed. A source with a
+        // radius of hundreds of km has thousands of points in the grid cell of
+        // each candidate.
+        const DEG: f64 = 40_000_000.0 / 360.0;
+        let reach = (r + 0.05) * (1.0 + 1e-9);
+        let (lat_reach, sin_reach) = if r >= 1.0 && reach / crate::geo::ARC_TO_METER < 1.5 {
+            (
+                reach / DEG,
+                (reach / crate::geo::ARC_TO_METER).sin() * (1.0 + 1e-12),
+            )
+        } else {
+            (f64::INFINITY, f64::INFINITY)
+        };
+        Self {
+            src,
+            r,
+            lat_reach,
+            sin_reach,
+        }
+    }
+
+    fn near_point(
+        &self,
+        lat: f64,
+        lon: f64,
+        cos_lat: &std::cell::OnceCell<f64>,
+        c: &(f64, f64),
+    ) -> bool {
+        use crate::geo::great_circle_dist;
+        let Self {
+            r,
+            lat_reach,
+            sin_reach,
+            ..
+        } = *self;
+        if (c.0 - lat).abs() > lat_reach {
+            return false;
+        }
+        let dlon = (c.1 - lon).abs();
+        if dlon <= 90.0
+            && *cos_lat.get_or_init(|| lat.to_radians().cos()) * dlon.to_radians().sin() > sin_reach
+        {
+            return false;
+        }
+        (r > 0.0 && great_circle_dist(c.0, c.1, lat, lon) <= r)
+            || ((c.0 - lat).abs() < 1e-7 && (c.1 - lon).abs() < 1e-7)
+    }
+
+    // Items past the segments are lazy ways.
+    fn indexed(
+        &self,
+        ids: impl Iterator<Item = u32>,
+        point: impl Fn(usize) -> bool,
+        segment: impl Fn(usize, &crate::geo::Segment) -> bool,
+    ) -> bool {
+        let np = self.src.points.len();
+        ids.map(|id| id as usize).any(|i| {
+            if i < np {
+                point(i)
+            } else {
+                self.src
+                    .segments
+                    .get(i - np)
+                    .is_some_and(|s| segment(i - np, s))
+            }
+        })
+    }
+
+    fn point(&self, lat: f64, lon: f64) -> bool {
+        use crate::geo::{Segment, cartesian};
+        let src = self.src;
         let cp = std::cell::OnceCell::new();
         let cos_lat = std::cell::OnceCell::new();
-        let near_point = |c: &(f64, f64)| {
-            if (c.0 - lat).abs() > lat_reach {
-                return false;
-            }
-            let dlon = (c.1 - lon).abs();
-            if dlon <= 90.0
-                && *cos_lat.get_or_init(|| lat.to_radians().cos()) * dlon.to_radians().sin()
-                    > sin_reach
-            {
-                return false;
-            }
-            (r > 0.0 && great_circle_dist(c.0, c.1, lat, lon) <= r)
-                || ((c.0 - lat).abs() < 1e-7 && (c.1 - lon).abs() < 1e-7)
-        };
+        let near_point = |c: &(f64, f64)| self.near_point(lat, lon, &cos_lat, c);
+        // The first end is needed only if the previous segment did not end there.
         let near_segment = |i: usize, s: &Segment| {
             near_point(&s.b)
                 || (src.first_end(i) && near_point(&s.a))
-                || s.line_dist(cp.get_or_init(|| cartesian(lat, lon))) <= r && {
-                    let ab = great_circle_dist(s.a.0, s.a.1, s.b.0, s.b.1);
-                    let lim = (ab * ab + r * r).sqrt();
-                    great_circle_dist(lat, lon, s.a.0, s.a.1) <= lim
-                        && great_circle_dist(lat, lon, s.b.0, s.b.1) <= lim
-                }
+                || self.near_edge(s, lat, lon, cp.get_or_init(|| cartesian(lat, lon)))
         };
         match &src.index {
             None => {
@@ -3296,25 +3351,28 @@ pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
                         .enumerate()
                         .any(|(i, s)| near_segment(i, s))
             }
-            // items past the segments are lazy ways
-            Some(ix) => ix.at_point(lat, lon).any(|i| {
-                if (i as usize) < np {
-                    near_point(&src.points[i as usize])
-                } else {
-                    src.segments
-                        .get(i as usize - np)
-                        .is_some_and(|s| near_segment(i as usize - np, s))
-                }
-            }),
+            Some(ix) => self.indexed(
+                ix.at_point(lat, lon),
+                |i| near_point(&src.points[i]),
+                near_segment,
+            ),
         }
-    };
-    let seg_inside = |a: (f64, f64),
-                      b: (f64, f64),
-                      ca: crate::geo::V3,
-                      cb: crate::geo::V3,
-                      cand: &mut Vec<u32>|
-     -> bool {
-        let seg = Segment::with_cartesian(a, b, ca, cb);
+    }
+
+    fn near_edge(&self, s: &crate::geo::Segment, lat: f64, lon: f64, cp: &crate::geo::V3) -> bool {
+        use crate::geo::great_circle_dist;
+        let r = self.r;
+        s.line_dist(cp) <= r && {
+            let ab = great_circle_dist(s.a.0, s.a.1, s.b.0, s.b.1);
+            let lim = (ab * ab + r * r).sqrt();
+            great_circle_dist(lat, lon, s.a.0, s.a.1) <= lim
+                && great_circle_dist(lat, lon, s.b.0, s.b.1) <= lim
+        }
+    }
+
+    fn segment(&self, seg: crate::geo::Segment, cand: &mut Vec<u32>) -> bool {
+        use crate::geo::{Segment, great_circle_dist};
+        let (src, r, a, b) = (self.src, self.r, seg.a, seg.b);
         let ab = great_circle_dist(a.0, a.1, b.0, b.1);
         let lim = (ab * ab + r * r).sqrt();
         let near_at = |c: &(f64, f64), cc: &crate::geo::V3| {
@@ -3327,17 +3385,11 @@ pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
             near_at(&t.b, &t.cb) || (src.first_end(i) && near_at(&t.a, &t.ca)) || t.intersects(&seg)
         };
         match &src.index {
-            Some(ix) if ix.near_segment(&seg, cand) => cand.iter().any(|&i| {
-                if (i as usize) < np {
-                    near_point(i as usize)
-                } else {
-                    src.segments
-                        .get(i as usize - np)
-                        .is_some_and(|t| near_segment(i as usize - np, t))
-                }
-            }),
+            Some(ix) if ix.near_segment(&seg, cand) => {
+                self.indexed(cand.iter().copied(), near_point, near_segment)
+            }
             _ => {
-                (0..np).any(near_point)
+                (0..src.points.len()).any(near_point)
                     || src
                         .segments
                         .iter()
@@ -3345,13 +3397,15 @@ pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
                         .any(|(i, t)| near_segment(i, t))
             }
         }
-    };
-    let way_match = |v: &[Option<crate::geo::Pt>], cand: &mut Vec<u32>| -> bool {
+    }
+
+    fn way(&self, v: &[Option<crate::geo::Pt>], cand: &mut Vec<u32>) -> bool {
+        use crate::geo::{Segment, cartesian};
         if v.is_empty() || v.iter().any(|p| p.is_none()) {
             return false;
         }
         let pts: Vec<(f64, f64)> = v.iter().flatten().map(|p| (p.lat(), p.lon())).collect();
-        if pts.iter().any(|p| point_inside(p.0, p.1)) {
+        if pts.iter().any(|p| self.point(p.0, p.1)) {
             return true;
         }
         if pts.len() < 2 {
@@ -3359,16 +3413,12 @@ pub fn around_match(src: &AroundSource, g: &EGeom, r: f64) -> bool {
         }
         // a vertex is an end of two segments
         let carts: Vec<crate::geo::V3> = pts.iter().map(|p| cartesian(p.0, p.1)).collect();
-        (1..pts.len()).any(|k| seg_inside(pts[k - 1], pts[k], carts[k - 1], carts[k], cand))
-    };
-    match g {
-        EGeom::Point(p) => point_inside(p.lat(), p.lon()),
-        EGeom::Line(v) => way_match(v, &mut cand),
-        EGeom::Multi { points, lines } => {
-            points.iter().any(|p| point_inside(p.lat(), p.lon()))
-                || lines.iter().any(|l| way_match(l, &mut cand))
-        }
-        EGeom::Empty => false,
+        (1..pts.len()).any(|k| {
+            self.segment(
+                Segment::with_cartesian(pts[k - 1], pts[k], carts[k - 1], carts[k]),
+                cand,
+            )
+        })
     }
 }
 

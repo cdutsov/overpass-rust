@@ -5,7 +5,7 @@
 //! hold the query. A semaphore bounds concurrent queries; requests that
 //! cannot get a slot in time get 504 like the C++ dispatcher.
 
-use crate::exec::{RunError, RunOptions, run_script};
+use crate::exec::{RunOptions, run_script};
 use crate::output::{COPYRIGHT, escape_xml};
 use crate::ql::ast::OutFormat;
 use crate::spool::{Budget, READ_CHUNK, Spool};
@@ -340,23 +340,8 @@ async fn run_request(
     query: String,
     jsonp: Option<String>,
 ) -> Response {
-    if query.len() > st.cfg.max_query_len {
-        return error_page(
-            StatusCode::BAD_REQUEST,
-            &[format!(
-                "encoding error: Input Input too long (length: {}). The maximum query length is {} MB.",
-                query.len(),
-                st.cfg.max_query_len >> 20
-            )],
-        );
-    }
-    if let Some(j) = &jsonp {
-        if !j
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-        {
-            return error_page(StatusCode::BAD_REQUEST, &["encoding error: Parameter \"jsonp\" must contain only letters, digits, or the underscore.".into()]);
-        }
+    if let Some(error) = invalid_request(&st.cfg, &query, jsonp.as_deref()) {
+        return error;
     }
     // Parsing and execution both run on blocking threads behind a slot, so
     // hostile queries cannot stall the async workers.
@@ -369,116 +354,29 @@ async fn run_request(
     let queue_deadline = tokio::time::Instant::now() + st.cfg.queue_timeout;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Ready>();
     let spool = Spool::new(st.spooled.clone(), st.cfg.spool_dir.clone());
-    let spool2 = spool.clone();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let db = st.db.clone();
-    let opts = RunOptions {
-        max_timeout: st.cfg.max_timeout,
-        max_maxsize: st.cfg.max_maxsize,
-        cancel: Some(cancel.clone()),
-        cli: false,
+    let stream = RxStream {
+        spool,
+        cancel: Arc::new(AtomicBool::new(false)),
     };
-    let max_timeout = st.cfg.max_timeout;
-    let rt = tokio::runtime::Handle::current();
-    let st2 = st.clone();
-    let cancel2 = cancel.clone();
+    let job = QueryJob {
+        st: st.clone(),
+        head_only,
+        queue_deadline,
+        spool: stream.spool.clone(),
+        cancel: stream.cancel.clone(),
+    };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let script = match crate::ql::parse(&query) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = ready_tx.send(Ready::Error(e.to_string()));
-                return;
-            }
-        };
-        let content_type = match script.settings.out {
-            OutFormat::Xml => "application/osm3s+xml",
-            OutFormat::Json => "application/json",
-            OutFormat::Csv(_) => "text/csv",
-            OutFormat::Pbf => crate::output::pbf::CONTENT_TYPE,
-        };
-        let pbf = script.settings.out == OutFormat::Pbf;
-        // Room for the query's maxsize, as the C++ dispatcher reserves it.
-        let _space = match (&st2.space, head_only) {
-            (Some((sem, total)), false) => {
-                let requested = script.settings.maxsize.unwrap_or(512 << 20);
-                let maxsize = st2.cfg.max_maxsize.map_or(requested, |m| requested.min(m));
-                let units = maxsize.div_ceil(SPACE_UNIT).clamp(1, *total as u64) as u32;
-                match rt.block_on(tokio::time::timeout_at(
-                    queue_deadline,
-                    sem.clone().acquire_many_owned(units),
-                )) {
-                    Ok(Ok(p)) => Some(p),
-                    _ => {
-                        let _ = ready_tx.send(Ready::Busy);
-                        return;
-                    }
-                }
-            }
-            _ => None,
-        };
-        let mut ready = Some((ready_tx, content_type));
-        if !pbf || head_only {
-            let sent = ready
-                .take()
-                .is_some_and(|(tx, t)| tx.send(Ready::Ok(t)).is_ok());
-            if !sent || head_only {
-                return;
-            }
-        }
-        st2.served.fetch_add(1, Ordering::Relaxed);
-        let timeout = max_timeout.unwrap_or(u32::MAX).min(script.settings.timeout);
-        let mut w = ChannelWriter {
-            spool: spool2,
-            buf: Vec::new(),
-            cancel: cancel2,
-            deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace,
-            ready,
-        };
-        let jsonp =
-            jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
-        if let Some(j) = &jsonp {
-            let _ = w.write_all(format!("{j}(").as_bytes());
-        }
-        let snap = match db.snapshot() {
-            Ok(s) => s,
-            Err(e) if pbf => {
-                return w.fail(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!("runtime error: {e}"),
-                );
-            }
-            Err(e) => {
-                let _ = w.write_all(format!("runtime error: {e}").as_bytes());
-                let _ = w.flush();
-                return;
-            }
-        };
-        let result = run_script(&snap, script, w, &opts, jsonp.is_some());
-        let mut w = match result {
-            Ok(p) => p.w,
-            // not 504: clients repeat the query after a 504
-            Err((Some(mut p), e)) if pbf => {
-                return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string());
-            }
-            Err((Some(p), _)) => p.w,
-            Err((None, RunError::Io(_))) | Err((None, _)) => return,
-        };
-        let _ = w.flush();
+        job.run(query, jsonp, ready_tx);
     });
-    // Made before the wait: when the client goes away before the answer starts,
-    // dropping it with this future stops the query.
-    let stream = RxStream {
-        spool: spool.clone(),
-        cancel,
-    };
+    // Dropping the stream before the answer starts cancels the query.
     match ready_rx.await {
         Ok(Ready::Ok(content_type)) => {
             if head_only {
                 return ([(header::CONTENT_TYPE, content_type)], Body::empty()).into_response();
             }
             tokio::spawn(Spool::watch(
-                Arc::downgrade(&spool),
+                Arc::downgrade(&stream.spool),
                 st.cfg.client_stall,
                 st.cfg.client_max,
             ));
@@ -501,6 +399,164 @@ async fn run_request(
         Ok(Ready::Failed(status, msg)) => error_page(status, &[msg]),
         Ok(Ready::Busy) | Err(_) => busy_page(),
     }
+}
+
+fn invalid_request(cfg: &ServerConfig, query: &str, jsonp: Option<&str>) -> Option<Response> {
+    if query.len() > cfg.max_query_len {
+        return Some(error_page(
+            StatusCode::BAD_REQUEST,
+            &[format!(
+                "encoding error: Input Input too long (length: {}). The maximum query length is {} MB.",
+                query.len(),
+                cfg.max_query_len >> 20
+            )],
+        ));
+    }
+    if let Some(j) = &jsonp {
+        if !j
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
+            return Some(error_page(StatusCode::BAD_REQUEST, &["encoding error: Parameter \"jsonp\" must contain only letters, digits, or the underscore.".into()]));
+        }
+    }
+    None
+}
+
+struct QueryJob {
+    st: Arc<AppState>,
+    head_only: bool,
+    queue_deadline: tokio::time::Instant,
+    spool: Arc<Spool>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl QueryJob {
+    fn run(
+        self,
+        query: String,
+        jsonp: Option<String>,
+        ready_tx: tokio::sync::oneshot::Sender<Ready>,
+    ) {
+        let script = match crate::ql::parse(&query) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = ready_tx.send(Ready::Error(e.to_string()));
+                return;
+            }
+        };
+        let _space = match self.reserve_space(script.settings.maxsize) {
+            Ok(permit) => permit,
+            Err(e) => {
+                let _ = ready_tx.send(e);
+                return;
+            }
+        };
+        let content_type = content_type(&script.settings.out);
+        let pbf = script.settings.out == OutFormat::Pbf;
+        let ready = if pbf && !self.head_only {
+            Some((ready_tx, content_type))
+        } else {
+            if ready_tx.send(Ready::Ok(content_type)).is_err() || self.head_only {
+                return;
+            }
+            None
+        };
+        self.st.served.fetch_add(1, Ordering::Relaxed);
+        let timeout = self
+            .st
+            .cfg
+            .max_timeout
+            .unwrap_or(u32::MAX)
+            .min(script.settings.timeout);
+        let w = ChannelWriter {
+            spool: self.spool,
+            buf: Vec::new(),
+            cancel: self.cancel.clone(),
+            deadline: Instant::now()
+                + Duration::from_secs(timeout as u64)
+                + self.st.cfg.client_grace,
+            ready,
+        };
+        let opts = RunOptions {
+            max_timeout: self.st.cfg.max_timeout,
+            max_maxsize: self.st.cfg.max_maxsize,
+            cancel: Some(self.cancel),
+            cli: false,
+        };
+        write_answer(&self.st.db, script, w, &opts, jsonp);
+    }
+
+    fn reserve_space(
+        &self,
+        maxsize: Option<u64>,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, Ready> {
+        let (Some((sem, total)), false) = (&self.st.space, self.head_only) else {
+            return Ok(None);
+        };
+        let requested = maxsize.unwrap_or(512 << 20);
+        let maxsize = self
+            .st
+            .cfg
+            .max_maxsize
+            .map_or(requested, |m| requested.min(m));
+        let units = maxsize.div_ceil(SPACE_UNIT).clamp(1, *total as u64) as u32;
+        match tokio::runtime::Handle::current().block_on(tokio::time::timeout_at(
+            self.queue_deadline,
+            sem.clone().acquire_many_owned(units),
+        )) {
+            Ok(Ok(permit)) => Ok(Some(permit)),
+            _ => Err(Ready::Busy),
+        }
+    }
+}
+
+fn content_type(format: &OutFormat) -> &'static str {
+    match format {
+        OutFormat::Xml => "application/osm3s+xml",
+        OutFormat::Json => "application/json",
+        OutFormat::Csv(_) => "text/csv",
+        OutFormat::Pbf => crate::output::pbf::CONTENT_TYPE,
+    }
+}
+
+fn write_answer(
+    db: &Db,
+    script: crate::ql::ast::Script,
+    mut w: ChannelWriter,
+    opts: &RunOptions,
+    jsonp: Option<String>,
+) {
+    let pbf = script.settings.out == OutFormat::Pbf;
+    let jsonp = jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
+    if let Some(j) = &jsonp {
+        let _ = w.write_all(format!("{j}(").as_bytes());
+    }
+    let snap = match db.snapshot() {
+        Ok(s) => s,
+        Err(e) if pbf => {
+            return w.fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("runtime error: {e}"),
+            );
+        }
+        Err(e) => {
+            let _ = w.write_all(format!("runtime error: {e}").as_bytes());
+            let _ = w.flush();
+            return;
+        }
+    };
+    let result = run_script(&snap, script, w, opts, jsonp.is_some());
+    let mut w = match result {
+        Ok(p) => p.w,
+        // not 504: clients repeat the query after a 504
+        Err((Some(mut p), e)) if pbf => {
+            return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string());
+        }
+        Err((Some(p), _)) => p.w,
+        Err((None, _)) => return,
+    };
+    let _ = w.flush();
 }
 
 /// What the query thread reports before it streams output.
