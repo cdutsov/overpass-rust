@@ -2471,14 +2471,7 @@ impl<'e> WriteTxn<'e> {
         let mut i = 0;
         while i < sorted.len() {
             let bucket = sorted[i] >> codec::ID_BUCKET_BITS;
-            let mut entries: BTreeMap<(u16, Cell), Stamp> =
-                match db.get(&self.txn, &bucket.to_be_bytes())? {
-                    Some(v) => codec::decode_attic_ids(v)?
-                        .into_iter()
-                        .map(|(lo, c, s)| ((lo, c), s))
-                        .collect(),
-                    None => BTreeMap::new(),
-                };
+            let mut entries = self.stored_attic_ids(db, bucket)?;
             if let Some(d) = self.attic_id_delta.get(&(kind, bucket)) {
                 for (k, c) in d {
                     c.apply(&mut entries, *k);
@@ -2499,6 +2492,18 @@ impl<'e> WriteTxn<'e> {
             }
         }
         Ok(out)
+    }
+
+    fn stored_attic_ids(
+        &self,
+        db: Database<Bytes, Bytes>,
+        bucket: u64,
+    ) -> Result<BTreeMap<(u16, Cell), Stamp>> {
+        let Some(v) = db.get(&self.txn, &bucket.to_be_bytes())? else {
+            return Ok(BTreeMap::new());
+        };
+        let entries = codec::decode_attic_ids(v)?;
+        Ok(entries.into_iter().map(|(lo, c, s)| ((lo, c), s)).collect())
     }
 
     pub fn attic_tag_add(&mut self, kind: Kind, k: &str, v: &str, cell: Cell, id: Id) {
@@ -2525,27 +2530,26 @@ impl<'e> WriteTxn<'e> {
 
     /// Entries of a relation member bucket, with buffered changes applied.
     fn member_bucket(&self, mtype: u8, bucket: u64) -> Result<BTreeSet<(u8, Id)>> {
-        let mut set: BTreeSet<(u8, Id)> = match self
-            .db
-            .relmembers
-            .get(&self.txn, &member_key(ElemType::from_code(mtype), bucket))?
-        {
-            Some(v) => codec::decode_member_bucket(v)
-                .with_context(|| format!("decoding the relation member bucket {mtype}/{bucket}"))?
-                .into_iter()
-                .collect(),
-            None => BTreeSet::new(),
-        };
+        let mut set = self.stored_members(self.db.relmembers, mtype, bucket)?;
         if let Some(d) = self.member_delta.get(&(Index::Current, mtype, bucket)) {
-            for (e, add) in d {
-                if *add {
-                    set.insert(*e);
-                } else {
-                    set.remove(e);
-                }
-            }
+            change_members(&mut set, d);
         }
         Ok(set)
+    }
+
+    fn stored_members(
+        &self,
+        db: Database<Bytes, Bytes>,
+        mtype: u8,
+        bucket: u64,
+    ) -> Result<BTreeSet<(u8, Id)>> {
+        let key = member_key(ElemType::from_code(mtype), bucket);
+        let Some(v) = db.get(&self.txn, &key)? else {
+            return Ok(BTreeSet::new());
+        };
+        let entries = codec::decode_member_bucket(v)
+            .with_context(|| format!("decoding the relation member bucket {mtype}/{bucket}"))?;
+        Ok(entries.into_iter().collect())
     }
 
     /// Read each bucket once, including changes waiting for the next flush.
@@ -2686,8 +2690,18 @@ impl<'e> WriteTxn<'e> {
 
     /// Write pending index changes into the transaction.
     pub fn flush_indexes(&mut self) -> Result<()> {
-        let id_delta = std::mem::take(&mut self.id_delta);
-        for ((kind, bucket), changes) in id_delta {
+        self.flush_ids()?;
+        self.flush_attic_ids()?;
+        self.flush_changes()?;
+        self.flush_members()?;
+        for ((index, kind, p), changes) in std::mem::take(&mut self.tag_delta) {
+            self.flush_tag(self.db.tag_db(kind, index)?, &p, changes)?;
+        }
+        Ok(())
+    }
+
+    fn flush_ids(&mut self) -> Result<()> {
+        for ((kind, bucket), changes) in std::mem::take(&mut self.id_delta) {
             let db = self.db.k(kind).ids;
             let key = bucket.to_be_bytes();
             let mut entries: BTreeMap<u16, Cell> = match db.get(&self.txn, &key)? {
@@ -2703,38 +2717,27 @@ impl<'e> WriteTxn<'e> {
                     None => entries.remove(&lo),
                 };
             }
-            if entries.is_empty() {
-                db.delete(&mut self.txn, &key)?;
-            } else {
-                let list: Vec<(u16, Cell)> = entries.into_iter().collect();
-                db.put(&mut self.txn, &key, &codec::encode_id_bucket(&list))?;
-            }
+            self.put_bucket(db, &key, entries, codec::encode_id_bucket)?;
         }
-        let attic_id_delta = std::mem::take(&mut self.attic_id_delta);
-        for ((kind, bucket), changes) in attic_id_delta {
+        Ok(())
+    }
+
+    fn flush_attic_ids(&mut self) -> Result<()> {
+        for ((kind, bucket), changes) in std::mem::take(&mut self.attic_id_delta) {
             let db = self.db.a(kind)?.ids;
-            let key = bucket.to_be_bytes();
-            let mut entries: BTreeMap<(u16, Cell), Stamp> = match db.get(&self.txn, &key)? {
-                Some(v) => codec::decode_attic_ids(v)?
-                    .into_iter()
-                    .map(|(lo, c, s)| ((lo, c), s))
-                    .collect(),
-                None => BTreeMap::new(),
-            };
+            let mut entries = self.stored_attic_ids(db, bucket)?;
             for (k, c) in changes {
                 c.apply(&mut entries, k);
             }
-            if entries.is_empty() {
-                db.delete(&mut self.txn, &key)?;
-            } else {
-                let list: Vec<(u16, Cell, Stamp)> =
-                    entries.into_iter().map(|((lo, c), s)| (lo, c, s)).collect();
-                db.put(&mut self.txn, &key, &codec::encode_attic_ids(&list))?;
-            }
+            let entries = entries.into_iter().map(|((lo, c), s)| (lo, c, s));
+            self.put_bucket(db, &bucket.to_be_bytes(), entries, codec::encode_attic_ids)?;
         }
-        let change_delta = std::mem::take(&mut self.change_delta);
+        Ok(())
+    }
+
+    fn flush_changes(&mut self) -> Result<()> {
         let mut hours: BTreeMap<(Kind, Stamp), Vec<(u16, Vec<Id>)>> = BTreeMap::new();
-        for ((kind, at), ids) in change_delta {
+        for ((kind, at), ids) in std::mem::take(&mut self.change_delta) {
             hours
                 .entry((kind, at & !codec::CHANGE_SECONDS))
                 .or_default()
@@ -2750,46 +2753,39 @@ impl<'e> WriteTxn<'e> {
             for (sec, ids) in new {
                 secs.entry(sec).or_default().extend(ids);
             }
-            let groups: Vec<(u16, Vec<Id>)> = secs
-                .into_iter()
-                .map(|(sec, mut ids)| {
-                    ids.sort_unstable();
-                    ids.dedup();
-                    (sec, ids)
-                })
-                .collect();
-            db.put(&mut self.txn, &key, &codec::encode_change_bucket(&groups))?;
+            for ids in secs.values_mut() {
+                ids.sort_unstable();
+                ids.dedup();
+            }
+            self.put_bucket(db, &key, secs, codec::encode_change_bucket)?;
         }
-        let member_delta = std::mem::take(&mut self.member_delta);
-        for ((index, mtype, bucket), changes) in member_delta {
+        Ok(())
+    }
+
+    fn flush_members(&mut self) -> Result<()> {
+        for ((index, mtype, bucket), changes) in std::mem::take(&mut self.member_delta) {
             let db = self.db.member_db(index)?;
+            let mut set = self.stored_members(db, mtype, bucket)?;
+            change_members(&mut set, &changes);
             let key = member_key(ElemType::from_code(mtype), bucket);
-            let mut set: BTreeSet<(u8, Id)> = match db.get(&self.txn, &key)? {
-                Some(v) => codec::decode_member_bucket(v)
-                    .with_context(|| {
-                        format!("decoding the relation member bucket {mtype}/{bucket}")
-                    })?
-                    .into_iter()
-                    .collect(),
-                None => BTreeSet::new(),
-            };
-            for (e, add) in changes {
-                if add {
-                    set.insert(e);
-                } else {
-                    set.remove(&e);
-                }
-            }
-            if set.is_empty() {
-                db.delete(&mut self.txn, &key)?;
-            } else {
-                let list: Vec<(u8, Id)> = set.into_iter().collect();
-                db.put(&mut self.txn, &key, &codec::encode_member_bucket(&list))?;
-            }
+            self.put_bucket(db, &key, set, codec::encode_member_bucket)?;
         }
-        let tag_delta = std::mem::take(&mut self.tag_delta);
-        for ((index, kind, p), changes) in tag_delta {
-            self.flush_tag(self.db.tag_db(kind, index)?, &p, changes)?;
+        Ok(())
+    }
+
+    /// Store the entries of a bucket, or delete the bucket when it is empty.
+    fn put_bucket<T>(
+        &mut self,
+        db: Database<Bytes, Bytes>,
+        key: &[u8],
+        entries: impl IntoIterator<Item = T>,
+        encode: impl Fn(&[T]) -> Vec<u8>,
+    ) -> Result<()> {
+        let entries: Vec<T> = entries.into_iter().collect();
+        if entries.is_empty() {
+            db.delete(&mut self.txn, key)?;
+        } else {
+            db.put(&mut self.txn, key, &encode(&entries))?;
         }
         Ok(())
     }
@@ -2944,6 +2940,17 @@ pub fn decode_meta_chunk(value: &[u8]) -> Result<Vec<MetaRec>> {
     codec::decode_meta(value, Pick::All)
 }
 
+/// Apply buffered changes to the entries of a relation member bucket.
+fn change_members(set: &mut BTreeSet<(u8, Id)>, changes: &BTreeMap<(u8, Id), bool>) {
+    for (e, add) in changes {
+        if *add {
+            set.insert(*e);
+        } else {
+            set.remove(e);
+        }
+    }
+}
+
 fn pair_key(a: Id, b: Id) -> [u8; 16] {
     let mut k = [0u8; 16];
     k[..8].copy_from_slice(&a.to_be_bytes());
@@ -2984,6 +2991,83 @@ mod tests {
             txn.collect_parent_relations(ElemType::Way, vec![255], &mut rels)
                 .unwrap();
             assert_eq!(rels, BTreeSet::from([3, 5, 6]));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A flush adds to the stored buckets and deletes those that become empty.
+    #[test]
+    fn flush_changes_and_deletes_buckets() {
+        let dir = std::env::temp_dir().join(format!("flush-buckets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let db = Db::open(&dir).unwrap();
+            let mut txn = db.write().unwrap();
+            let buckets = |txn: &WriteTxn| {
+                let attic = db.a(Kind::Node).unwrap();
+                [db.k(Kind::Node).ids, attic.ids, db.relmembers].map(|t| t.len(&txn.txn).unwrap())
+            };
+            let cell = Cell { level: 16, code: 0 };
+            let other = Cell { level: 0, code: 0 };
+            // the last two ids are in a bucket of their own
+            let far = 5 << codec::ID_BUCKET_BITS;
+            let ids = [1, 2, far, far + 1];
+            for id in ids {
+                txn.set_cell(Kind::Node, id, Some(cell));
+                txn.attic_cell_add(Kind::Node, id, cell, 100);
+                txn.relmember_add(ElemType::Node, id, 7).unwrap();
+            }
+            txn.flush_indexes().unwrap();
+            assert_eq!(buckets(&txn), [2, 2, 2]);
+
+            txn.set_cell(Kind::Node, 1, None);
+            txn.set_cell(Kind::Node, 2, Some(other));
+            txn.attic_cell_set(Kind::Node, 1, cell, None);
+            txn.attic_cell_add(Kind::Node, 2, cell, 90);
+            txn.attic_cell_add(Kind::Node, 2, other, 200);
+            txn.relmember_remove(ElemType::Node, 1, 7).unwrap();
+            for id in [far, far + 1] {
+                txn.set_cell(Kind::Node, id, None);
+                txn.attic_cell_set(Kind::Node, id, cell, None);
+                txn.relmember_remove(ElemType::Node, id, 7).unwrap();
+            }
+            txn.flush_indexes().unwrap();
+            assert_eq!(buckets(&txn), [1, 1, 1]);
+            let cells = txn.cells_of(Kind::Node, &ids).unwrap();
+            assert_eq!(cells.into_iter().collect::<Vec<_>>(), [(2, other)]);
+            let mut attic = txn.attic_cells(Kind::Node, &ids).unwrap();
+            assert_eq!(attic.remove(&2), Some(vec![(other, 200), (cell, 100)]));
+            assert!(attic.is_empty());
+            let parents = ids.map(|id| txn.relations_with_member(ElemType::Node, id).unwrap());
+            assert_eq!(parents, [vec![], vec![7], vec![], vec![]]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The ids of one hour share a bucket, sorted and without duplicates per second.
+    #[test]
+    fn flush_merges_the_changes_of_an_hour() {
+        let dir = std::env::temp_dir().join(format!("flush-hour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let db = Db::open(&dir).unwrap();
+            let mut txn = db.write().unwrap();
+            let hour = 1000 * (codec::CHANGE_SECONDS + 1);
+            for changes in [&[(3, 9), (3, 5), (8, 1)][..], &[(3, 7), (3, 5), (5000, 2)]] {
+                for (sec, id) in changes {
+                    txn.change_add(Kind::Way, hour + sec, *id);
+                }
+                txn.flush_indexes().unwrap();
+            }
+            let table = db.a(Kind::Way).unwrap().changes;
+            assert_eq!(table.len(&txn.txn).unwrap(), 2);
+            let bucket = table.get(&txn.txn, &hour.to_be_bytes()).unwrap().unwrap();
+            assert_eq!(
+                codec::decode_change_bucket(bucket).unwrap(),
+                [(3, vec![5, 7, 9]), (8, vec![1])]
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

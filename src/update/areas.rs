@@ -96,110 +96,157 @@ pub(crate) fn default_tmp(db: &Db) -> std::path::PathBuf {
 }
 
 fn make_areas_with(db: &Db, tmp: &std::path::Path, memory: usize) -> Result<AreaReport> {
-    let mut report = AreaReport::default();
     std::fs::create_dir_all(tmp)?;
-    let mut data = Sorter::new(tmp, "area-data", memory * 4 / 10);
-    let mut ids_s = Sorter::new(tmp, "area-ids", memory / 10);
-    let mut tags = Sorter::new(tmp, "area-tags", memory / 10);
-    let mut blocks_s = Sorter::new(tmp, "area-blocks", memory * 4 / 10);
-    // Candidates as they are stored.
-    let (base, order) = {
-        let snap = db.snapshot()?;
-        let f = Fetch::new(&snap);
-        let mut order: Vec<(Cell, Id)> = Vec::new();
-        for rule in rules() {
-            let pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
-            for chunk in pairs.chunks(50_000) {
-                beat();
-                for r in f.at::<Relation>(chunk.to_vec())? {
-                    if rule.iter().all(|t| t.matches(&r.tags)) {
-                        order.push((r.cell(), r.id));
-                    }
+    let mut records = Records::new(tmp, memory);
+    let (base, order) = candidates(db)?;
+    let mut report = AreaReport {
+        candidates: order.len(),
+        ..Default::default()
+    };
+    for group in order.chunks(GROUP) {
+        build_group(db, group, &mut records, &mut report)?;
+    }
+    beat();
+    records.replace_areas(db, &base)?;
+    let _ = std::fs::remove_dir(tmp);
+    Ok(report)
+}
+
+/// `osm_base` and the relations that qualify, as they are stored.
+fn candidates(db: &Db) -> Result<(String, Vec<(Cell, Id)>)> {
+    let snap = db.snapshot()?;
+    let f = Fetch::new(&snap);
+    let mut order: Vec<(Cell, Id)> = Vec::new();
+    for rule in rules() {
+        let pairs = f.tag_candidates(Kind::Relation, &rule[0], None)?;
+        for chunk in pairs.chunks(50_000) {
+            beat();
+            for r in f.at::<Relation>(chunk.to_vec())? {
+                if rule.iter().all(|t| t.matches(&r.tags)) {
+                    order.push((r.cell(), r.id));
                 }
             }
         }
-        order.sort_unstable();
-        order.dedup();
-        (snap.info("osm_base")?.unwrap_or_default(), order)
-    };
-    report.candidates = order.len();
-    for group in order.chunks(GROUP) {
-        let snap = db.snapshot()?;
-        let f = Fetch::new(&snap);
-        let gids: Vec<Id> = group.iter().map(|(_, id)| *id).collect();
-        let mut by_id: rustc_hash::FxHashMap<Id, Relation> = f
-            .by_ids::<Relation>(&gids)?
-            .into_iter()
-            .map(|r| (r.id, r))
-            .collect();
-        for id in gids {
-            // Deleted since the candidates were collected.
-            let Some(rel) = by_id.remove(&id) else {
-                continue;
-            };
-            beat();
-            let built = built_or_logged(id, || {
-                build(rel, |ids| f.ways_untagged(ids), |ids| f.node_positions(ids))
-            });
-            let (area, blocks) = match built {
-                Some(built) => built,
-                None => match stored_area(&snap, &f, id)? {
-                    Some(old) => {
-                        report.kept += 1;
-                        old
-                    }
-                    None => continue,
-                },
-            };
+    }
+    order.sort_unstable();
+    order.dedup();
+    Ok((snap.info("osm_base")?.unwrap_or_default(), order))
+}
+
+/// Builds the areas of up to `GROUP` candidates from one snapshot.
+fn build_group(
+    db: &Db,
+    group: &[(Cell, Id)],
+    records: &mut Records,
+    report: &mut AreaReport,
+) -> Result<()> {
+    let snap = db.snapshot()?;
+    let f = Fetch::new(&snap);
+    let ids: Vec<Id> = group.iter().map(|(_, id)| *id).collect();
+    let mut by_id: rustc_hash::FxHashMap<Id, Relation> = f
+        .by_ids::<Relation>(&ids)?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect();
+    for id in ids {
+        // Deleted since the candidates were collected.
+        let Some(rel) = by_id.remove(&id) else {
+            continue;
+        };
+        beat();
+        let mut area = built_or_logged(id, || {
+            build(rel, |ids| f.ways_untagged(ids), |ids| f.node_positions(ids))
+        });
+        if area.is_none() {
+            area = stored_area(&snap, &f, id)?;
+            report.kept += area.is_some() as usize;
+        }
+        if let Some((area, blocks)) = area {
             report.created += 1;
-            let cell = area.cell();
-            let key = crate::store::chunk_key(cell, area.id);
-            data.push(&key, &crate::bulk::area_record(&area))?;
-            ids_s.push(&area.id.to_be_bytes(), &cell.to_bytes())?;
-            for (k, v) in area.tags.iter() {
-                tags.push(&crate::bulk::tag_record(k, v, cell, area.id), &[])?;
-            }
-            for (tile, bs) in &blocks {
-                let mut k = tile.to_be_bytes().to_vec();
-                k.extend_from_slice(&(area.id as u32).to_be_bytes());
-                blocks_s.push(&k, &codec::encode_area_blocks(bs))?;
-            }
+            records.push(&area, &blocks)?;
         }
     }
-    beat();
-    let mut txn = db.write()?;
-    for t in [
-        Raw::Chunks(Table::Data(Kind::Area)),
-        Raw::Chunks(Table::Meta(Kind::Area)),
-        Raw::Ids(Kind::Area),
-        Raw::Tags(Kind::Area),
-        Raw::AreaBlocks,
-    ] {
-        txn.clear(t)?;
+    Ok(())
+}
+
+/// The records of the area tables on their way through external sorters.
+struct Records {
+    data: Sorter,
+    ids: Sorter,
+    tags: Sorter,
+    blocks: Sorter,
+}
+
+impl Records {
+    fn new(tmp: &std::path::Path, memory: usize) -> Records {
+        Records {
+            data: Sorter::new(tmp, "area-data", memory * 4 / 10),
+            ids: Sorter::new(tmp, "area-ids", memory / 10),
+            tags: Sorter::new(tmp, "area-tags", memory / 10),
+            blocks: Sorter::new(tmp, "area-blocks", memory * 4 / 10),
+        }
     }
-    // One transaction: with a commit in between, queries would read area
-    // tables that are empty or half written.
-    let mut app = Appender::one_transaction(txn);
-    crate::bulk::write_ids(&mut app, Kind::Area, &mut ids_s.finish()?)?;
-    beat();
-    crate::bulk::write_chunks(
-        &mut app,
-        Table::Data(Kind::Area),
-        &mut data.finish()?,
-        crate::bulk::area_from,
-    )?;
-    beat();
-    crate::bulk::write_tags(&mut app, Raw::Tags(Kind::Area), &mut tags.finish()?)?;
-    let mut blocks = blocks_s.finish()?;
+
+    fn push(&mut self, area: &Area, blocks: &Blocks) -> Result<()> {
+        let cell = area.cell();
+        let key = crate::store::chunk_key(cell, area.id);
+        self.data.push(&key, &crate::bulk::area_record(area))?;
+        self.ids.push(&area.id.to_be_bytes(), &cell.to_bytes())?;
+        for (k, v) in area.tags.iter() {
+            self.tags
+                .push(&crate::bulk::tag_record(k, v, cell, area.id), &[])?;
+        }
+        for (tile, bs) in blocks {
+            let mut k = tile.to_be_bytes().to_vec();
+            k.extend_from_slice(&(area.id as u32).to_be_bytes());
+            self.blocks.push(&k, &codec::encode_area_blocks(bs))?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the stored areas, which are then current for `base`.
+    fn replace_areas(self, db: &Db, base: &str) -> Result<()> {
+        let mut txn = db.write()?;
+        for t in [
+            Raw::Chunks(Table::Data(Kind::Area)),
+            Raw::Chunks(Table::Meta(Kind::Area)),
+            Raw::Ids(Kind::Area),
+            Raw::Tags(Kind::Area),
+            Raw::AreaBlocks,
+        ] {
+            txn.clear(t)?;
+        }
+        // One transaction: with a commit in between, queries would read area
+        // tables that are empty or half written.
+        let mut app = Appender::one_transaction(txn);
+        self.write(&mut app)?;
+        app.txn().set_info("area_base", base)?;
+        app.txn().set_info(VERSION_KEY, VERSION)?;
+        app.commit()
+    }
+
+    fn write(self, app: &mut Appender) -> Result<()> {
+        crate::bulk::write_ids(app, Kind::Area, &mut self.ids.finish()?)?;
+        beat();
+        crate::bulk::write_chunks(
+            app,
+            Table::Data(Kind::Area),
+            &mut self.data.finish()?,
+            crate::bulk::area_from,
+        )?;
+        beat();
+        crate::bulk::write_tags(app, Raw::Tags(Kind::Area), &mut self.tags.finish()?)?;
+        write_blocks(app, self.blocks)
+    }
+}
+
+fn write_blocks(app: &mut Appender, blocks: Sorter) -> Result<()> {
+    let mut blocks = blocks.finish()?;
     while let Some((k, v)) = blocks.next()? {
         beat();
         app.append(Raw::AreaBlocks, k, v)?;
     }
-    app.txn().set_info("area_base", &base)?;
-    app.txn().set_info(VERSION_KEY, VERSION)?;
-    app.commit()?;
-    let _ = std::fs::remove_dir(tmp);
-    Ok(report)
+    Ok(())
 }
 
 /// Whether the stored areas are those of the stored data. A program from

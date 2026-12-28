@@ -147,62 +147,59 @@ fn ty_of(e: &Expr) -> Ty {
     }
 }
 
+/// Functions and aggregators whose C++ evaluator has another name.
+const EVAL_NAMES: &[(&str, &str)] = &[
+    ("t", "value"),
+    ("keys", "all-keys"),
+    ("count_tags", "prop-count"),
+    ("count_members", "prop-count"),
+    ("count_distinct_members", "prop-count"),
+    ("count_by_role", "prop-count"),
+    ("count_distinct_by_role", "prop-count"),
+    ("geom", "geometry"),
+    ("mtype", "membertype"),
+    ("pt", "point"),
+    ("lstr", "linestring"),
+    ("poly", "polygon"),
+    ("u", "union"),
+    ("max", "umax"),
+    ("gcat", "geom-concat"),
+    ("count", "set-count"),
+];
+
+/// Names of the C++ evaluators of the operators, in the order of `BinOp`.
+const BINARY_EVAL_NAMES: [&str; 12] = [
+    "or",
+    "and",
+    "equal",
+    "not-equal",
+    "less",
+    "less-equal",
+    "greater",
+    "greater-equal",
+    "plus",
+    "minus",
+    "times",
+    "divided-by",
+];
+
 /// Name of the C++ evaluator for an expression, as type errors show it.
 fn eval_name(e: &Expr) -> String {
-    let s = match e {
-        Expr::Lit(_) => "eval-fixed",
-        Expr::Tag(_) => "eval-value",
-        Expr::Generic => "eval-generic",
-        Expr::SetProp { .. } => "eval-set-key",
-        Expr::Call(n, _) => match n.as_str() {
-            "t" => "eval-value",
-            "keys" => "eval-all-keys",
-            "is_tag" => "eval-is-tag",
-            "count_tags"
-            | "count_members"
-            | "count_distinct_members"
-            | "count_by_role"
-            | "count_distinct_by_role" => "eval-prop-count",
-            "is_closed" => "eval-is-closed",
-            "geom" => "eval-geometry",
-            "mtype" => "eval-membertype",
-            "pt" => "eval-point",
-            "lstr" => "eval-linestring",
-            "poly" => "eval-polygon",
-            "per_member" => "eval-per-member",
-            "per_vertex" => "eval-per-vertex",
-            "is_number" => "eval-is-number",
-            "is_date" => "eval-is-date",
-            other => return format!("eval-{}", other.replace('_', "-")),
-        },
-        Expr::Agg { name, .. } => match name.as_str() {
-            "u" => "eval-union",
-            "set" => "eval-set",
-            "min" => "eval-min",
-            "max" => "eval-umax",
-            "sum" => "eval-sum",
-            "gcat" => "eval-geom-concat",
-            _ => "eval-set-count",
-        },
-        Expr::Unary(UnOp::Not, _) => "eval-not",
-        Expr::Unary(UnOp::Neg, _) => "eval-negate",
-        Expr::Binary(op, ..) => match op {
-            BinOp::Or => "eval-or",
-            BinOp::And => "eval-and",
-            BinOp::Eq => "eval-equal",
-            BinOp::Ne => "eval-not-equal",
-            BinOp::Lt => "eval-less",
-            BinOp::Le => "eval-less-equal",
-            BinOp::Gt => "eval-greater",
-            BinOp::Ge => "eval-greater-equal",
-            BinOp::Add => "eval-plus",
-            BinOp::Sub => "eval-minus",
-            BinOp::Mul => "eval-times",
-            BinOp::Div => "eval-divided-by",
-        },
-        Expr::Ternary(..) => "eval-ternary",
+    let name = match e {
+        Expr::Lit(_) => "fixed",
+        Expr::Tag(_) => "value",
+        Expr::Generic => "generic",
+        Expr::SetProp { .. } => "set-key",
+        Expr::Call(name, _) | Expr::Agg { name, .. } => EVAL_NAMES
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(name.as_str(), |(_, eval)| eval),
+        Expr::Unary(UnOp::Not, _) => "not",
+        Expr::Unary(UnOp::Neg, _) => "negate",
+        Expr::Binary(op, ..) => BINARY_EVAL_NAMES[*op as usize],
+        Expr::Ternary(..) => "ternary",
     };
-    s.to_string()
+    format!("eval-{}", name.replace('_', "-"))
 }
 
 fn parse_number(s: &str) -> Option<f64> {
