@@ -31,7 +31,7 @@ def test_lines(source):
             while lines[end].strip().startswith("#["):
                 end += 1
             if not re.search(r"[;,}]\s*$", lines[end]):
-                while lines[end].rstrip() not in (m[1] + "}", m[1] + "};", m[1] + "},"):
+                while not re.fullmatch(m[1] + r"(\}\)*[;,]?|\)[;,])\s*", lines[end]):
                     end += 1
             out.update(range(i + 1, end + 2))
         i = end + 1
