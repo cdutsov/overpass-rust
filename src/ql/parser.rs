@@ -1125,110 +1125,143 @@ impl Parser {
         self.expect_p("[")?;
         let key_regex = self.eat_p("~");
         if self.eat_p("!") {
-            let regex = self.eat_p("~");
-            let k = self.text("Key")?;
-            self.expect_p("]")?;
-            if k.is_empty() {
-                return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
-            }
-            if regex {
-                self.check_regex(line, &k, Flags::default())?;
-                return Ok(Filter::NotKeyRegex(k));
-            }
-            return Ok(Filter::NotKey(k));
+            return self.absent_key(line);
         }
         let key = self.text("Key")?;
-        let mut neg = false;
-        if self.eat_p("!") {
-            neg = true;
-        }
-        let f = if self.is_p("]") {
-            self.next();
-            if key_regex {
-                return self.err("A regular expression for a key can only be combined with a regular expression as value criterion");
-            }
-            Filter::HasKey(key)
-        } else if self.is_p("=") || self.is_p("!=") {
-            if key_regex {
-                return self.err("A regular expression for a key can only be combined with a regular expression as value criterion");
-            }
-            let ne = self.is_p("!=");
-            self.next();
-            let mut values = vec![self.text("Value")?];
-            while self.eat_p("|") {
-                values.push(self.text("Value")?);
-            }
-            self.expect_p("]")?;
-            values.sort_unstable();
-            values.dedup();
-            if ne {
-                Filter::Ne(key, values)
-            } else {
-                Filter::Eq(key, values)
-            }
-        } else if self.eat_p("~") {
-            let re = self.text("Value")?;
-            let mut flags = Flags::default();
-            if self.eat_p(",") {
-                flags = match self.peek() {
-                    Tok::Word(w) if w == "i" => Flags {
-                        ci: true,
-                        accents: false,
-                    },
-                    Tok::Word(w) if w == "a" => Flags {
-                        ci: false,
-                        accents: true,
-                    },
-                    Tok::Word(w) if w == "ia" || w == "ai" => Flags {
-                        ci: true,
-                        accents: true,
-                    },
-                    _ => return self.expected_either("i", "a"),
-                };
+        let neg = self.eat_p("!");
+        match self.peek() {
+            Tok::P("]") => {
                 self.next();
+                self.literal_key(key_regex)?;
+                self.check_key(line, &key)?;
+                Ok(Filter::HasKey(key))
             }
-            self.expect_p("]")?;
-            if key_regex {
-                if key.is_empty() {
-                    return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
-                }
-                if neg {
-                    return self.static_err(line, "In the element \"has-kv\" regular expressions on keys cannot be combined with negation.");
-                }
-                self.check_regex(line, &key, flags)?;
-                self.check_regex(line, &re, flags)?;
-                Filter::KeyRegex {
-                    key,
-                    value: re,
-                    flags,
-                }
-            } else if re.is_empty() {
-                Filter::HasKey(key)
-            } else {
-                self.check_regex(line, &re, flags)?;
-                Filter::Regex {
-                    key,
-                    re,
-                    flags,
-                    neg,
-                }
+            Tok::P("=" | "!=") => {
+                self.literal_key(key_regex)?;
+                self.tag_values(line, key)
             }
-        } else {
-            return self.err(format!(
+            Tok::P("~") => self.tag_regex(line, key, key_regex, neg),
+            _ => self.err(format!(
                 "'!', '~', '=', '!=', or ']'  expected - '{}' found.",
                 self.found()
-            ));
-        };
-        if let Filter::HasKey(k)
-        | Filter::Eq(k, _)
-        | Filter::Ne(k, _)
-        | Filter::Regex { key: k, .. } = &f
-        {
-            if k.is_empty() {
-                return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
-            }
+            )),
         }
-        Ok(f)
+    }
+
+    fn literal_key(&self, key_regex: bool) -> Result<()> {
+        if key_regex {
+            return self.err("A regular expression for a key can only be combined with a regular expression as value criterion");
+        }
+        Ok(())
+    }
+
+    fn check_key(&self, line: usize, key: &str) -> Result<()> {
+        if key.is_empty() {
+            return self.static_err(line, "For the attribute \"k\" of the element \"has-kv\" the only allowed values are non-empty strings.");
+        }
+        Ok(())
+    }
+
+    fn absent_key(&mut self, line: usize) -> Result<Filter> {
+        let regex = self.eat_p("~");
+        let key = self.text("Key")?;
+        self.expect_p("]")?;
+        self.check_key(line, &key)?;
+        if regex {
+            self.check_regex(line, &key, Flags::default())?;
+            Ok(Filter::NotKeyRegex(key))
+        } else {
+            Ok(Filter::NotKey(key))
+        }
+    }
+
+    fn tag_values(&mut self, line: usize, key: String) -> Result<Filter> {
+        let ne = matches!(self.next(), Tok::P("!="));
+        let mut values = vec![self.text("Value")?];
+        while self.eat_p("|") {
+            values.push(self.text("Value")?);
+        }
+        self.expect_p("]")?;
+        self.check_key(line, &key)?;
+        values.sort_unstable();
+        values.dedup();
+        Ok(if ne {
+            Filter::Ne(key, values)
+        } else {
+            Filter::Eq(key, values)
+        })
+    }
+
+    fn regex_flags(&mut self) -> Result<Flags> {
+        if !self.eat_p(",") {
+            return Ok(Flags::default());
+        }
+        let flags = match self.peek_word() {
+            Some("i") => Flags {
+                ci: true,
+                accents: false,
+            },
+            Some("a") => Flags {
+                ci: false,
+                accents: true,
+            },
+            Some("ia" | "ai") => Flags {
+                ci: true,
+                accents: true,
+            },
+            _ => return self.expected_either("i", "a"),
+        };
+        self.next();
+        Ok(flags)
+    }
+
+    fn tag_regex(
+        &mut self,
+        line: usize,
+        key: String,
+        key_regex: bool,
+        neg: bool,
+    ) -> Result<Filter> {
+        self.next();
+        let re = self.text("Value")?;
+        let flags = self.regex_flags()?;
+        self.expect_p("]")?;
+        if key_regex {
+            return self.key_regex_filter(line, key, re, flags, neg);
+        }
+        if re.is_empty() {
+            self.check_key(line, &key)?;
+            return Ok(Filter::HasKey(key));
+        }
+        self.check_regex(line, &re, flags)?;
+        self.check_key(line, &key)?;
+        Ok(Filter::Regex {
+            key,
+            re,
+            flags,
+            neg,
+        })
+    }
+
+    fn key_regex_filter(
+        &mut self,
+        line: usize,
+        key: String,
+        re: String,
+        flags: Flags,
+        neg: bool,
+    ) -> Result<Filter> {
+        self.check_key(line, &key)?;
+        if neg {
+            return self.static_err(line, "In the element \"has-kv\" regular expressions on keys cannot be combined with negation.");
+        }
+        self.check_regex(line, &key, flags)?;
+        self.check_regex(line, &re, flags)?;
+        Ok(Filter::KeyRegex {
+            key,
+            value: re,
+            flags,
+        })
     }
 
     /// C++ reads the numbers of a `(...)` clause as expressions: a word,
@@ -2509,6 +2542,19 @@ mod tests {
             filter_of("<query type=\"node\"><has-kv k=\"k\" v=\"\"/></query><print/>"),
             Filter::HasKey("k".into())
         );
+    }
+
+    #[test]
+    fn tag_filter_error_order() {
+        for (q, expected) in [
+            (r#"node[""~"("];"#, "Invalid regular expression"),
+            (r#"node[~""~"("];"#, "non-empty strings"),
+            (r#"node[~"("!~"("];"#, "cannot be combined with negation"),
+            (r#"node[""=];"#, "Value expected"),
+        ] {
+            let error = parse(q).unwrap_err().to_string();
+            assert!(error.contains(expected), "{q}: {error}");
+        }
     }
 
     #[test]
