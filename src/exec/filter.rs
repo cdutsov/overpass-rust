@@ -348,94 +348,114 @@ fn translate_with(re: &str, flags: Flags, words: bool) -> Option<(String, bool)>
     let mut i = 0;
     let mut bounds = false;
     while i < chars.len() {
-        let c = chars[i];
-        match c {
+        match chars[i] {
             '\\' => {
-                let &n = chars.get(i + 1)?;
-                match n {
-                    'w' | 'W' => put_class(
-                        &mut out,
-                        &negated(n == 'W', &format!("[_{}]", posix_class("alnum", flags.ci)?)),
-                        words,
-                    )?,
-                    's' | 'S' => put_class(
-                        &mut out,
-                        &negated(n == 'S', &format!("[{}]", posix_class("space", flags.ci)?)),
-                        words,
-                    )?,
-                    'b' | 'B' | '<' | '>' => {
-                        bounds = true;
-                        out.push_str(match n {
-                            'b' => "\\b",
-                            'B' => "\\B",
-                            '<' => "\\b{start}",
-                            _ => "\\b{end}",
-                        });
-                    }
-                    '`' => out.push_str("\\A"),
-                    '\'' => out.push_str("\\z"),
-                    '1'..='9' => return None,
-                    other => literal(other, flags, words, &mut out),
-                }
+                bounds |= put_escape(chars.get(i + 1).copied(), flags, words, &mut out)?;
                 i += 2;
             }
-            '[' => {
-                let (class, long) = bracket(&chars, &mut i, flags)?;
-                out.push_str(if long.is_empty() { "" } else { "(?:" });
-                put_class(&mut out, &class, words)?;
-                for p in &long {
-                    out.push('|');
-                    p.chars().for_each(|c| literal(c, flags, words, &mut out));
-                }
-                out.push_str(if long.is_empty() { "" } else { ")" });
-            }
+            '[' => put_bracket(&chars, &mut i, flags, words, &mut out)?,
             '(' if chars.get(i + 1) == Some(&'?') => return None,
-            // An interval: glibc reads `{,n}` as `{0,n}` and `{,}` as `{0,}`, and
-            // refuses white space inside. Other braces go to the regex crate,
-            // which refuses the same forms as glibc (`{}`, `{z}`, `{2`).
-            '{' => {
-                let close = chars[i + 1..]
-                    .iter()
-                    .position(|&d| d == '}')
-                    .map(|p| i + 1 + p);
-                match close {
-                    Some(j)
-                        if chars[i + 1..j]
-                            .iter()
-                            .all(|d| d.is_ascii_digit() || *d == ',' || d.is_whitespace()) =>
-                    {
-                        let inner: String = chars[i + 1..j].iter().collect();
-                        if inner.contains(char::is_whitespace) {
-                            return None;
-                        }
-                        out.push('{');
-                        if inner.starts_with(',') {
-                            out.push('0');
-                        }
-                        out.push_str(&inner);
-                        out.push('}');
-                        i = j + 1;
-                    }
-                    _ => {
-                        out.push('{');
-                        i += 1;
-                    }
-                }
-            }
-            _ if (flags.ci && c.is_alphabetic())
-                || (flags.accents && !c.is_ascii())
-                || (words && word_sub(c).is_some()) =>
-            {
-                literal(c, flags, words, &mut out);
-                i += 1;
-            }
-            _ => {
-                out.push(c);
+            '{' => put_interval(&chars, &mut i, &mut out)?,
+            c => {
+                put_char(c, flags, words, &mut out);
                 i += 1;
             }
         }
     }
     Some((out, bounds))
+}
+
+fn put_char(c: char, flags: Flags, words: bool, out: &mut String) {
+    if (flags.ci && c.is_alphabetic())
+        || (flags.accents && !c.is_ascii())
+        || (words && word_sub(c).is_some())
+    {
+        literal(c, flags, words, out);
+    } else {
+        out.push(c);
+    }
+}
+
+/// Returns whether the escape is a word boundary.
+fn put_escape(c: Option<char>, flags: Flags, words: bool, out: &mut String) -> Option<bool> {
+    let c = c?;
+    match c {
+        'w' | 'W' | 's' | 'S' => {
+            let class = match c {
+                'w' | 'W' => format!("[_{}]", posix_class("alnum", flags.ci)?),
+                _ => format!("[{}]", posix_class("space", flags.ci)?),
+            };
+            put_class(out, &negated(c.is_ascii_uppercase(), &class), words)?;
+        }
+        '`' => out.push_str("\\A"),
+        '\'' => out.push_str("\\z"),
+        '1'..='9' => return None,
+        _ => return Some(put_boundary_or_literal(c, flags, words, out)),
+    }
+    Some(false)
+}
+
+fn put_boundary_or_literal(c: char, flags: Flags, words: bool, out: &mut String) -> bool {
+    out.push_str(match c {
+        'b' => "\\b",
+        'B' => "\\B",
+        '<' => "\\b{start}",
+        '>' => "\\b{end}",
+        _ => {
+            literal(c, flags, words, out);
+            return false;
+        }
+    });
+    true
+}
+
+fn put_bracket(
+    chars: &[char],
+    i: &mut usize,
+    flags: Flags,
+    words: bool,
+    out: &mut String,
+) -> Option<()> {
+    let (class, long) = bracket(chars, i, flags)?;
+    if long.is_empty() {
+        return put_class(out, &class, words);
+    }
+    out.push_str("(?:");
+    put_class(out, &class, words)?;
+    for p in long {
+        out.push('|');
+        p.chars().for_each(|c| literal(c, flags, words, out));
+    }
+    out.push(')');
+    Some(())
+}
+
+// glibc reads `{,n}` as `{0,n}` and `{,}` as `{0,}`, and refuses white space
+// inside. Leave other braces to the regex crate.
+fn put_interval(chars: &[char], i: &mut usize, out: &mut String) -> Option<()> {
+    out.push('{');
+    *i += 1;
+    let tail = &chars[*i..];
+    let Some(end) = tail.iter().position(|&c| c == '}') else {
+        return Some(());
+    };
+    let inner = &tail[..end];
+    if !inner
+        .iter()
+        .all(|c| c.is_ascii_digit() || *c == ',' || c.is_whitespace())
+    {
+        return Some(());
+    }
+    if inner.iter().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    if inner.first() == Some(&',') {
+        out.push('0');
+    }
+    out.extend(inner);
+    out.push('}');
+    *i += end + 1;
+    Some(())
 }
 
 /// A regex written for glibc POSIX ERE, compiled. With word boundaries, the
@@ -752,6 +772,16 @@ mod tests {
 
     fn compile_regex(re: &str, ci: bool) -> Result<Ere> {
         super::compile_regex(re, Flags { ci, accents: false })
+    }
+
+    #[test]
+    fn word_boundaries_survive_later_escapes() {
+        let flags = Flags::default();
+        let (pattern, words) = translate_with(r"\<a{,2}\>\.", flags, false).unwrap();
+        assert_eq!(pattern, r"\b{start}a{0,2}\b{end}\.");
+        assert!(words);
+        assert!(translate_with(r"a{, 2}", flags, false).is_none());
+        assert!(translate_with(r"\b\1", flags, false).is_none());
     }
 
     fn m(re: &str, s: &str) -> bool {
