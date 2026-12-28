@@ -127,6 +127,10 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
+- Loops that collect their results in a set, such as
+  `way[building]({{bbox}});foreach{(._;.all;)->.all;}`, take time in proportion
+  to the number of elements. Before, each round copied all elements collected
+  so far, and twice as many elements took four times as long.
 - Queries that need the geometry of ways and relations (`out geom`, `around`,
   relations in a box) or the parents of elements (`<`) wait less for the disk
   when the database is larger than the memory. The server looks up where the

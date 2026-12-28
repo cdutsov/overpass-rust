@@ -3873,6 +3873,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A loop that adds its element to a set does not copy the whole set in
+    /// each round, and gives the set that one query finds.
+    #[test]
+    fn sets_collected_in_a_loop_are_not_copied_each_round() {
+        use crate::exec::{MEMORY_LIMIT, MERGED};
+        let (db, dir) = grid_db("collect", "");
+        let all = "node(48.84,2.34,48.847,2.347)";
+        let want = output(&db, &format!("{all};out;"));
+        let n = want.lines().filter(|l| l.contains("<node")).count();
+        assert!(n > 3000, "{n}");
+        let loops = [
+            "foreach{(._;.r;)->.r;}",
+            "foreach->.e{(.r;.e;)->.r;}",
+            "foreach->.e{(.e;.r;)->.r;}",
+            "foreach->.e{(.e;node.e;.r;.e;)->.r;}",
+            "foreach{(._;(._;.r;);)->.r;}",
+            "for->.e(id()){(.r;.e;)->.r;}",
+        ];
+        for l in loops {
+            MERGED.set(0);
+            assert_eq!(output(&db, &format!("{all};{l}.r out;")), want, "{l}");
+            assert!(MERGED.get() < 60 * n, "{l}: {} for {n}", MERGED.get());
+        }
+        // read in the loop, and changed under another name
+        for (l, get) in [("foreach{(._;.r;)->.r;.r->.s;(.s;node(1);)->.s;}", ".r out;"), ("foreach{(._;.r;)->.r;node.r(1);}", ".r out;"), ("foreach{(._;.r;)->.r;}(.r;node(1);)->.s;(.s;-node(1);)->.t;", ".r out;")] {
+            assert_eq!(output(&db, &format!("{all};{l}{get}")), want, "{l}");
+        }
+        // with little memory the sets are merged at once
+        MEMORY_LIMIT.set(Some(6 * n as u64 * std::mem::size_of::<crate::model::Node>() as u64));
+        let got = output(&db, &format!("{all};foreach{{(._;.r;)->.r;}}.r out;"));
+        MEMORY_LIMIT.set(None);
+        assert_eq!(got, want);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn sets_kept_for_a_diff_count_as_memory() {
         use crate::exec::{MEMORY_LIMIT, RunError, RunOptions, run};
