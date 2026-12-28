@@ -257,8 +257,14 @@ impl Parser {
     fn is_p(&self, p: &str) -> bool {
         matches!(self.peek(), Tok::P(x) if *x == p)
     }
+    fn peek_word(&self) -> Option<&str> {
+        match self.peek() {
+            Tok::Word(w) => Some(w),
+            _ => None,
+        }
+    }
     fn is_word(&self, w: &str) -> bool {
-        matches!(self.peek(), Tok::Word(x) if x == w)
+        self.peek_word() == Some(w)
     }
     fn eat_p(&mut self, p: &str) -> bool {
         if self.is_p(p) {
@@ -528,233 +534,274 @@ impl Parser {
         if self.is_p("(") {
             return self.union(depth);
         }
-        if let Tok::Word(w) = self.peek().clone() {
-            match w.as_str() {
-                "foreach" => {
-                    self.next();
-                    let input = if self.is_p(".") { self.set_name()? } else { "_".into() };
-                    let var = if self.eat_p("->") { Some(self.set_name()?) } else { None };
-                    let body = self.block(depth + 1)?;
-                    self.eat_p(";");
-                    return Ok(Stmt { kind: StmtKind::Foreach { input, var, body }, into: "_".into(), line });
-                }
-                "for" => {
-                    self.next();
-                    let input = if self.is_p(".") { self.set_name()? } else { "_".into() };
-                    let var = if self.eat_p("->") { Some(self.set_name()?) } else { None };
-                    self.expect_p("(")?;
-                    let key = {
-                        let saved = std::mem::replace(&mut self.ectx, ECtx::Elem);
-                        let e = self.expr();
-                        self.ectx = saved;
-                        let e = e?;
-                        if ty_of(&e) != Ty::Container {
-                            self.want(&e, Ty::Str, "string or container")?;
-                        }
-                        e
-                    };
-                    self.expect_p(")")?;
-                    let body = self.block(depth + 1)?;
-                    self.eat_p(";");
-                    return Ok(Stmt { kind: StmtKind::For { input, var, key, body }, into: "_".into(), line });
-                }
-                "complete" => {
-                    self.next();
-                    let limit = if self.eat_p("(") {
-                        let t = self.text("maximum loop number")?;
-                        self.expect_p(")")?;
-                        let n: u64 = t.parse().unwrap_or(0);
-                        if !(1..=1_048_576).contains(&n) {
-                            return self.static_err(line, "For the attribute \"maxnum\" of the element \"complete\" the only allowed values are positive integers between 1 and 1048576.");
-                        }
-                        Some(n)
-                    } else {
-                        None
-                    };
-                    let input = if self.is_p(".") { self.set_name()? } else { "_".into() };
-                    let into = self.opt_into()?;
-                    let body = self.block(depth)?;
-                    self.eat_p(";");
-                    return Ok(Stmt { kind: StmtKind::Complete { input, var: Some(into.clone()), limit, body }, into, line });
-                }
-                "if" => {
-                    self.next();
-                    self.expect_p("(")?;
-                    let cond = self.typed(ECtx::Set, Ty::Str, "string")?;
-                    self.expect_p(")")?;
-                    let then = self.block(depth)?;
-                    let els = if self.is_word("else") {
-                        self.next();
-                        self.block(depth)?
-                    } else {
-                        Vec::new()
-                    };
-                    self.eat_p(";");
-                    return Ok(Stmt { kind: StmtKind::If { cond, then, els }, into: "_".into(), line });
-                }
-                "retro" => {
-                    self.next();
-                    self.expect_p("(")?;
-                    if self.is_p(")") {
-                        return self.err("Evaluator expected, but empty token found.");
-                    }
-                    let date = self.typed(ECtx::Set, Ty::Str, "string")?;
-                    self.expect_p(")")?;
-                    let body = self.block(depth)?;
-                    self.eat_p(";");
-                    return Ok(Stmt { kind: StmtKind::Retro { date, body }, into: "_".into(), line });
-                }
-                "timeline" => {
-                    self.next();
-                    self.expect_p("(")?;
-                    let etype = self.text("OSM base type")?;
-                    self.expect_p(",")?;
-                    let id = self.text("OSM element id")?;
-                    let version = if self.eat_p(",") { Some(self.text("Number")?) } else { None };
-                    self.expect_p(")")?;
-                    let into = self.opt_into()?;
-                    self.end()?;
-                    let etype = match etype.as_str() {
-                        "node" => ElemType::Node,
-                        "way" => ElemType::Way,
-                        "rel" | "relation" => ElemType::Relation,
-                        _ => return self.static_err(line, "For the attribute \"type\" of the element \"timeline\" the only allowed values are \"node\", \"way\", or \"relation\"."),
-                    };
-                    let id = atoll(&id);
-                    if id == 0 {
-                        return self.static_err(line, "For the attribute \"ref\" of the element \"timeline\" the only allowed values are positive integers.");
-                    }
-                    let version = match version {
-                        None => 0,
-                        Some(v) if v.is_empty() => 0,
-                        Some(v) => match atoll(&v) {
-                            0 => return self.static_err(line, "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers."),
-                            n => n as u32,
-                        },
-                    };
-                    return Ok(Stmt { kind: StmtKind::Timeline { etype, id: id as u64, version }, into, line });
-                }
-                _ => {}
+        match self.peek_word() {
+            Some("foreach" | "for") => self.loop_stmt(depth, line),
+            Some("complete") => self.complete_stmt(depth, line),
+            Some("if") => self.if_stmt(depth, line),
+            Some("retro") => self.retro_stmt(depth, line),
+            Some("timeline") => self.timeline_stmt(line),
+            _ => self.prefixed_stmt(depth, line),
+        }
+    }
+
+    fn opt_input(&mut self) -> Result<Option<String>> {
+        if self.is_p(".") { Ok(Some(self.set_name()?)) } else { Ok(None) }
+    }
+
+    fn loop_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
+        let keyed = self.is_word("for");
+        self.next();
+        let input = self.opt_input()?.unwrap_or_else(|| "_".into());
+        let var = if self.eat_p("->") { Some(self.set_name()?) } else { None };
+        let key = if keyed { Some(self.for_key()?) } else { None };
+        let body = self.block(depth + 1)?;
+        self.eat_p(";");
+        let kind = match key {
+            Some(key) => StmtKind::For { input, var, key, body },
+            None => StmtKind::Foreach { input, var, body },
+        };
+        Ok(Stmt { kind, into: "_".into(), line })
+    }
+
+    fn for_key(&mut self) -> Result<Expr> {
+        self.expect_p("(")?;
+        let saved = std::mem::replace(&mut self.ectx, ECtx::Elem);
+        let e = self.expr();
+        self.ectx = saved;
+        let e = e?;
+        if ty_of(&e) != Ty::Container {
+            self.want(&e, Ty::Str, "string or container")?;
+        }
+        self.expect_p(")")?;
+        Ok(e)
+    }
+
+    fn complete_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
+        self.next();
+        let limit = if self.eat_p("(") {
+            let t = self.text("maximum loop number")?;
+            self.expect_p(")")?;
+            let n: u64 = t.parse().unwrap_or(0);
+            if !(1..=1_048_576).contains(&n) {
+                return self.static_err(line, "For the attribute \"maxnum\" of the element \"complete\" the only allowed values are positive integers between 1 and 1048576.");
+            }
+            Some(n)
+        } else {
+            None
+        };
+        let input = self.opt_input()?.unwrap_or_else(|| "_".into());
+        let into = self.opt_into()?;
+        let body = self.block(depth)?;
+        self.eat_p(";");
+        Ok(Stmt { kind: StmtKind::Complete { input, var: Some(into.clone()), limit, body }, into, line })
+    }
+
+    fn if_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
+        self.next();
+        self.expect_p("(")?;
+        let cond = self.typed(ECtx::Set, Ty::Str, "string")?;
+        self.expect_p(")")?;
+        let then = self.block(depth)?;
+        let els = if self.is_word("else") {
+            self.next();
+            self.block(depth)?
+        } else {
+            Vec::new()
+        };
+        self.eat_p(";");
+        Ok(Stmt { kind: StmtKind::If { cond, then, els }, into: "_".into(), line })
+    }
+
+    fn retro_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
+        self.next();
+        self.expect_p("(")?;
+        if self.is_p(")") {
+            return self.err("Evaluator expected, but empty token found.");
+        }
+        let date = self.typed(ECtx::Set, Ty::Str, "string")?;
+        self.expect_p(")")?;
+        let body = self.block(depth)?;
+        self.eat_p(";");
+        Ok(Stmt { kind: StmtKind::Retro { date, body }, into: "_".into(), line })
+    }
+
+    fn stmt_end(&mut self) -> Result<String> {
+        let into = self.opt_into()?;
+        self.end()?;
+        Ok(into)
+    }
+
+    fn timeline_stmt(&mut self, line: usize) -> Result<Stmt> {
+        self.next();
+        self.expect_p("(")?;
+        let etype = self.text("OSM base type")?;
+        self.expect_p(",")?;
+        let id = self.text("OSM element id")?;
+        let version = if self.eat_p(",") { Some(self.text("Number")?) } else { None };
+        self.expect_p(")")?;
+        let into = self.stmt_end()?;
+        // Syntax errors take precedence over invalid attribute values.
+        let kind = self.timeline_kind(line, &etype, &id, version)?;
+        Ok(Stmt { kind, into, line })
+    }
+
+    fn timeline_kind(&self, line: usize, etype: &str, id: &str, version: Option<String>) -> Result<StmtKind> {
+        let etype = match etype {
+            "node" => ElemType::Node,
+            "way" => ElemType::Way,
+            "rel" | "relation" => ElemType::Relation,
+            _ => return self.static_err(line, "For the attribute \"type\" of the element \"timeline\" the only allowed values are \"node\", \"way\", or \"relation\"."),
+        };
+        let id = atoll(id);
+        if id == 0 {
+            return self.static_err(line, "For the attribute \"ref\" of the element \"timeline\" the only allowed values are positive integers.");
+        }
+        let version = match version {
+            None => 0,
+            Some(v) if v.is_empty() => 0,
+            Some(v) => match atoll(&v) {
+                0 => return self.static_err(line, "For the attribute \"version\" of the element \"timeline\" the only allowed values are positive integers."),
+                n => n as u32,
+            },
+        };
+        Ok(StmtKind::Timeline { etype, id: id as u64, version })
+    }
+
+    fn prefixed_stmt(&mut self, depth: usize, line: usize) -> Result<Stmt> {
+        let set = self.opt_input()?;
+        let explicit = set.is_some();
+        let input = set.unwrap_or_else(|| "_".into());
+        match self.peek_word() {
+            Some("out") => {
+                self.next();
+                let opts = self.out_opts()?;
+                let line = self.line();
+                self.end()?;
+                Ok(Stmt { kind: StmtKind::Out { input, opts }, into: "_".into(), line })
+            }
+            Some("compare") => self.compare_stmt(depth, line, input),
+            _ => {
+                let kind = self.set_or_query(line, input, explicit)?;
+                let into = self.stmt_end()?;
+                Ok(Stmt { kind, into, line })
             }
         }
-        let mut input: Option<String> = None;
-        if self.is_p(".") {
-            input = Some(self.set_name()?);
+    }
+
+    fn set_or_query(&mut self, line: usize, input: String, explicit: bool) -> Result<StmtKind> {
+        if let Some(op) = self.recurse_op() {
+            return Ok(StmtKind::Recurse { op, input });
         }
-        let inp = input.clone().unwrap_or_else(|| "_".into());
-        match self.peek().clone() {
-            Tok::P(op @ ("<" | "<<" | ">" | ">>")) => {
+        match self.peek_word() {
+            Some("is_in") => {
                 self.next();
-                let op = match op {
-                    "<" => RecurseOp::Up,
-                    "<<" => RecurseOp::UpRel,
-                    ">" => RecurseOp::Down,
-                    _ => RecurseOp::DownRel,
-                };
-                let into = self.opt_into()?;
-                self.end()?;
-                Ok(Stmt { kind: StmtKind::Recurse { op, input: inp }, into, line })
+                let coord = if self.eat_p("(") { Some(self.is_in_coord(line)?) } else { None };
+                Ok(StmtKind::IsIn { input, coord })
             }
-            Tok::Word(w) if matches!(w.as_str(), "out" | "make" | "convert" | "is_in" | "map_to_area" | "local" | "compare") => {
+            Some("map_to_area") => {
                 self.next();
-                match w.as_str() {
-                    "out" => {
-                        let opts = self.out_opts()?;
-                        let line = self.line();
-                        self.end()?;
-                        Ok(Stmt { kind: StmtKind::Out { input: inp, opts }, into: "_".into(), line })
-                    }
-                    "is_in" => {
-                        let coord = if self.eat_p("(") {
-                            let lat = self.number("Number")?;
-                            if !self.eat_p(",") {
-                                return self.static_err(line, "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.");
-                            }
-                            let lon = self.number("Number")?;
-                            self.expect_p(")")?;
-                            if lat < -90.0 || lat > 90.0 {
-                                return self.static_err(line, "For the attribute \"lat\" of the element \"coord-query\" the only allowed values are floats between -90.0 and 90.0.");
-                            }
-                            if lon < -180.0 || lon > 180.0 {
-                                return self.static_err(line, "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.");
-                            }
-                            Some((lat, lon))
-                        } else {
-                            None
-                        };
-                        let into = self.opt_into()?;
-                        self.end()?;
-                        Ok(Stmt { kind: StmtKind::IsIn { input: inp, coord }, into, line })
-                    }
-                    "map_to_area" => {
-                        let into = self.opt_into()?;
-                        self.end()?;
-                        Ok(Stmt { kind: StmtKind::MapToArea { input: inp }, into, line })
-                    }
-                    "make" | "convert" => {
-                        if w == "make" && input.is_some() {
-                            return self.static_err(line, "Unknown attribute \"from\" in element \"make\".");
-                        }
-                        let name = match self.peek() {
-                            Tok::Word(_) => self.ident("Element class name")?,
-                            _ => return self.static_err(line, "The attribute type must be set to a nonempty string."),
-                        };
-                        let entries = self.make_entries(w == "convert")?;
-                        let into = self.opt_into()?;
-                        self.end()?;
-                        let kind = if w == "make" { StmtKind::Make { name, entries } } else { StmtKind::Convert { input: inp, name, entries } };
-                        Ok(Stmt { kind, into, line })
-                    }
-                    "compare" => {
-                        let mut delta = None;
-                        if self.eat_p("(") {
-                            if self.is_word("delta") {
-                                self.next();
-                                self.expect_p(":")?;
-                                if self.is_p(")") {
-                                    return self.err("Evaluator expected, but empty token found.");
-                                }
-                                delta = Some(self.typed(ECtx::Elem, Ty::Str, "string")?);
-                                if self.is_p(",") {
-                                    return self.err("\",\" cannot be used as binary operator");
-                                }
-                            }
-                            self.expect_p(")")?;
-                        }
-                        let into = self.opt_into()?;
-                        let mut body = Vec::new();
-                        if self.is_p("(") || self.is_p("{") {
-                            body = self.block(depth)?;
-                            self.eat_p(";");
-                        } else {
-                            self.end()?;
-                        }
-                        Ok(Stmt { kind: StmtKind::Compare { input: inp, delta, body }, into, line })
-                    }
-                    _ => self.static_err(line, format!("The statement \"{w}\" is not supported by this server yet.")),
-                }
+                Ok(StmtKind::MapToArea { input })
             }
-            _ if input.is_some() => {
-                // `.a;` or `.a->.b;`: set copy.
-                let into = self.opt_into()?;
-                self.end()?;
-                Ok(Stmt { kind: StmtKind::Item { set: inp }, into, line })
-            }
-            Tok::Word(w) => {
-                let Some(types) = Types::parse(&w) else {
-                    return self.err(format!("Unknown type \"{w}\""));
-                };
-                self.next();
-                let filters = self.query_filters(&types)?;
-                if filters.is_empty() && !self.global_bbox {
-                    return self.err("An empty query is not allowed");
-                }
-                let into = self.opt_into()?;
-                self.end()?;
-                Ok(Stmt { kind: StmtKind::Query { types, filters }, into, line })
-            }
-            _ => self.err(format!("Unknown type \"{}\"", self.found())),
+            Some("make" | "convert") => self.make_stmt(line, input, explicit),
+            Some("local") => self.static_err(line, "The statement \"local\" is not supported by this server yet."),
+            _ if explicit => Ok(StmtKind::Item { set: input }),
+            _ => self.query_stmt(),
         }
+    }
+
+    fn recurse_op(&mut self) -> Option<RecurseOp> {
+        let op = match self.peek() {
+            Tok::P("<") => RecurseOp::Up,
+            Tok::P("<<") => RecurseOp::UpRel,
+            Tok::P(">") => RecurseOp::Down,
+            Tok::P(">>") => RecurseOp::DownRel,
+            _ => return None,
+        };
+        self.next();
+        Some(op)
+    }
+
+    fn is_in_coord(&mut self, line: usize) -> Result<(f64, f64)> {
+        let lat = self.number("Number")?;
+        if !self.eat_p(",") {
+            return self.static_err(line, "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.");
+        }
+        let lon = self.number("Number")?;
+        self.expect_p(")")?;
+        if lat < -90.0 || lat > 90.0 {
+            return self.static_err(line, "For the attribute \"lat\" of the element \"coord-query\" the only allowed values are floats between -90.0 and 90.0.");
+        }
+        if lon < -180.0 || lon > 180.0 {
+            return self.static_err(line, "For the attribute \"lon\" of the element \"coord-query\" the only allowed values are floats between -180.0 and 180.0.");
+        }
+        Ok((lat, lon))
+    }
+
+    fn make_stmt(&mut self, line: usize, input: String, explicit: bool) -> Result<StmtKind> {
+        let convert = self.is_word("convert");
+        self.next();
+        if !convert && explicit {
+            return self.static_err(line, "Unknown attribute \"from\" in element \"make\".");
+        }
+        let name = match self.peek() {
+            Tok::Word(_) => self.ident("Element class name")?,
+            _ => return self.static_err(line, "The attribute type must be set to a nonempty string."),
+        };
+        let entries = self.make_entries(convert)?;
+        if convert {
+            Ok(StmtKind::Convert { input, name, entries })
+        } else {
+            Ok(StmtKind::Make { name, entries })
+        }
+    }
+
+    fn compare_stmt(&mut self, depth: usize, line: usize, input: String) -> Result<Stmt> {
+        self.next();
+        let delta = self.compare_delta()?;
+        let into = self.opt_into()?;
+        let mut body = Vec::new();
+        if self.is_p("(") || self.is_p("{") {
+            body = self.block(depth)?;
+            self.eat_p(";");
+        } else {
+            self.end()?;
+        }
+        Ok(Stmt { kind: StmtKind::Compare { input, delta, body }, into, line })
+    }
+
+    fn compare_delta(&mut self) -> Result<Option<Expr>> {
+        if !self.eat_p("(") {
+            return Ok(None);
+        }
+        let mut delta = None;
+        if self.is_word("delta") {
+            self.next();
+            self.expect_p(":")?;
+            if self.is_p(")") {
+                return self.err("Evaluator expected, but empty token found.");
+            }
+            delta = Some(self.typed(ECtx::Elem, Ty::Str, "string")?);
+            if self.is_p(",") {
+                return self.err("\",\" cannot be used as binary operator");
+            }
+        }
+        self.expect_p(")")?;
+        Ok(delta)
+    }
+
+    fn query_stmt(&mut self) -> Result<StmtKind> {
+        let Tok::Word(w) = self.peek() else {
+            return self.err(format!("Unknown type \"{}\"", self.found()));
+        };
+        let Some(types) = Types::parse(w) else {
+            return self.err(format!("Unknown type \"{w}\""));
+        };
+        self.next();
+        let filters = self.query_filters(&types)?;
+        if filters.is_empty() && !self.global_bbox {
+            return self.err("An empty query is not allowed");
+        }
+        Ok(StmtKind::Query { types, filters })
     }
 
     fn union(&mut self, depth: usize) -> Result<Stmt> {
@@ -982,12 +1029,12 @@ impl Parser {
         self.expect_p("(")?;
         let f = match self.peek().clone() {
             Tok::Num(_) | Tok::P("-") => self.id_or_bbox(line)?,
-            Tok::P(op @ ("<" | "<<" | ">" | ">>")) => self.recurse_op_filter(op)?,
             Tok::Word(w) => {
                 self.next();
                 self.named_filter(&w, types, line)?
             }
             Tok::P(")") => bail!("line 0: parse error: Unknown query clause"),
+            Tok::P(_) => self.recurse_op_filter()?,
             _ => return self.err("Unknown query clause"),
         };
         self.expect_p(")")?;
@@ -1222,17 +1269,12 @@ impl Parser {
         Ok(Filter::Changed { since: s, until: u })
     }
 
-    fn recurse_op_filter(&mut self, op: &str) -> Result<Filter> {
-        self.next();
-        if self.is_p(".") {
-            self.set_name()?;
-        }
-        Ok(Filter::RecurseOp(match op {
-            "<" => RecurseOp::Up,
-            "<<" => RecurseOp::UpRel,
-            ">" => RecurseOp::Down,
-            _ => RecurseOp::DownRel,
-        }))
+    fn recurse_op_filter(&mut self) -> Result<Filter> {
+        let Some(op) = self.recurse_op() else {
+            return self.err("Unknown query clause");
+        };
+        self.opt_input()?;
+        Ok(Filter::RecurseOp(op))
     }
 
     fn recurse_filter(&mut self, name: &str, types: &Types, line: usize) -> Result<Filter> {
@@ -1869,6 +1911,23 @@ mod tests {
         let args = vec![inner.as_str(); 40].join(",1),pt(");
         assert!(parse(&format!("make x ::geom=lstr(pt({args},1));out;")).is_ok());
         assert!(parse(&format!("make x v={};out;", "-".repeat(200) + "1")).is_ok());
+    }
+
+    #[test]
+    fn statement_prefixes_and_line_numbers() {
+        let s = parse(".a->.b;\n.b out\nids;").unwrap();
+        assert!(matches!(&s.stmts[0].kind, StmtKind::Item { set } if set == "a"));
+        assert_eq!(s.stmts[0].into, "b");
+        assert!(matches!(&s.stmts[1].kind, StmtKind::Out { input, .. } if input == "b"));
+        assert_eq!(s.stmts[1].line, 3);
+
+        for (q, error) in [
+            (".a foreach{}", "line 1: parse error: ';' expected - 'foreach' found."),
+            ("._ make x;", "line 1: static error: Unknown attribute \"from\" in element \"make\"."),
+            ("timeline(bad,0)\nout;", "line 2: parse error: ';' expected - 'out' found."),
+        ] {
+            assert_eq!(parse(q).unwrap_err().to_string(), error, "{q}");
+        }
     }
 
     #[test]
