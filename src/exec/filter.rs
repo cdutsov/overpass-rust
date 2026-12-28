@@ -216,102 +216,107 @@ fn put_class(out: &mut String, class: &str, words: bool) -> Option<()> {
 /// the plain forms of several letters that it matches under `accents`, such
 /// as `ss` for `ß`.
 fn bracket(chars: &[char], i: &mut usize, flags: Flags) -> Option<(String, Vec<&'static str>)> {
-    let mut classes = String::new();
-    let mut long = Vec::new();
-    let mut out = String::from("[");
-    let mut start = 1;
     *i += 1;
     let neg = chars.get(*i) == Some(&'^');
     if neg {
         *i += 1;
     }
-    if chars.get(*i) == Some(&']') {
-        out.push_str("\\]");
-        *i += 1;
-    }
-    loop {
-        let &d = chars.get(*i)?;
-        if d == ']' {
-            out.push(']');
-            *i += 1;
-            break;
-        }
-        if d == '[' && matches!(chars.get(*i + 1), Some(':' | '.' | '=')) {
-            // `[:alpha:]`, `[.x.]` or `[=x=]`: up to the closing ":]".
-            let close = chars[*i + 1];
-            let from = *i + 2;
-            *i += 2;
-            while *i + 1 < chars.len() && !(chars[*i] == close && chars[*i + 1] == ']') {
-                *i += 1;
-            }
-            if *i + 1 >= chars.len() {
-                return None;
-            }
-            let inner = &chars[from..*i];
-            if close == ':' {
-                // A class cannot end a range: after an open `a-`, U+0000 fails to parse.
-                class_of(&format!(r"{out}\x{{0}}]"))?;
-                let name: String = inner.iter().collect();
-                classes.push_str(posix_class(&name, flags.ci)?);
-                start = out.len();
-            } else {
-                // C.UTF-8 has single ASCII characters only: `[.-.]`, `[=a=]`.
-                let [ch] = inner else { return None };
-                if !ch.is_ascii() {
-                    return None;
-                }
-                out.push_str(&regex::escape(ch.encode_utf8(&mut [0u8; 4])));
-            }
-            *i += 2;
-            continue;
-        }
-        if matches!(d, '\\' | '[' | '&' | '~' | '^' | '-')
-            && !(d == '-'
-                && chars.get(*i + 1) != Some(&']')
-                && out.len() > start
-                && !out.ends_with('['))
-        {
-            out.push('\\');
-        }
-        out.push(d);
-        *i += 1;
-    }
+    let (mut out, classes) = bracket_body(chars, i, flags.ci)?;
+    let mut long = Vec::new();
     if out == "[]" {
         out.clear();
     } else if flags != Flags::default() {
         let mut set = class_of(&out)?;
         if flags.accents {
-            let plain: Vec<&str> = accents::changed()
-                .filter(|&(c, _)| range_of(&set, c).is_some())
-                .map(|(_, p)| p)
-                .collect();
-            for p in plain {
-                let mut it = p.chars();
-                match (it.next(), it.next()) {
-                    (Some(c), None) => set.push(ClassUnicodeRange::new(c, c)),
-                    _ if !neg => long.push(p),
-                    _ => {}
-                }
-            }
-            long.sort_unstable();
-            long.dedup();
+            long = plain_letters(&mut set, neg);
         }
         if flags.ci {
             fold_case(&mut set);
         }
         out = class_text(&set);
     }
-    Some((
-        negated(
-            neg,
-            &if classes.is_empty() {
-                out
-            } else {
-                format!("[{classes}{out}]")
-            },
-        ),
-        long,
-    ))
+    if !classes.is_empty() {
+        out = format!("[{classes}{out}]");
+    }
+    Some((negated(neg, &out), long))
+}
+
+fn bracket_body(chars: &[char], i: &mut usize, ci: bool) -> Option<(String, String)> {
+    let mut classes = String::new();
+    let mut out = String::from("[");
+    let mut start = 1;
+    if chars.get(*i) == Some(&']') {
+        out.push_str("\\]");
+        *i += 1;
+    }
+    loop {
+        let &d = chars.get(*i)?;
+        *i += 1;
+        match (d, chars.get(*i)) {
+            (']', _) => {
+                out.push(']');
+                return Some((out, classes));
+            }
+            ('[', Some(':' | '.' | '=')) => {
+                let close = chars[*i];
+                let inner = bracket_item(chars, i, close)?;
+                if close == ':' {
+                    start = out.len();
+                    classes.push_str(bracket_class(&out, inner, ci)?);
+                } else {
+                    out.push_str(&collating_element(inner)?);
+                }
+            }
+            (_, next) => push_bracket_char(&mut out, d, next, start),
+        }
+    }
+}
+
+fn bracket_class(out: &str, inner: &[char], ci: bool) -> Option<&'static str> {
+    // A class cannot end a range: after an open `a-`, U+0000 fails to parse.
+    class_of(&format!(r"{out}\x{{0}}]"))?;
+    posix_class(&inner.iter().collect::<String>(), ci)
+}
+
+// C.UTF-8 has single ASCII characters only: `[.-.]`, `[=a=]`.
+fn collating_element(inner: &[char]) -> Option<String> {
+    let [ch] = inner else { return None };
+    ch.is_ascii()
+        .then(|| regex::escape(ch.encode_utf8(&mut [0u8; 4])))
+}
+
+fn bracket_item<'a>(chars: &'a [char], i: &mut usize, close: char) -> Option<&'a [char]> {
+    let tail = &chars[*i + 1..];
+    let len = tail.windows(2).position(|w| w == [close, ']'])?;
+    *i += len + 3;
+    Some(&tail[..len])
+}
+
+fn push_bracket_char(out: &mut String, d: char, next: Option<&char>, start: usize) {
+    let range = d == '-' && next != Some(&']') && out.len() > start && !out.ends_with('[');
+    if !range && matches!(d, '\\' | '[' | '&' | '~' | '^' | '-') {
+        out.push('\\');
+    }
+    out.push(d);
+}
+
+fn plain_letters(set: &mut ClassUnicode, neg: bool) -> Vec<&'static str> {
+    let mut long = Vec::new();
+    let plain: Vec<&str> = accents::changed()
+        .filter(|&(c, _)| range_of(set, c).is_some())
+        .map(|(_, p)| p)
+        .collect();
+    for p in plain {
+        let mut it = p.chars();
+        match (it.next(), it.next()) {
+            (Some(c), None) => set.push(ClassUnicodeRange::new(c, c)),
+            _ if !neg => long.push(p),
+            _ => {}
+        }
+    }
+    long.sort_unstable();
+    long.dedup();
+    long
 }
 
 /// Translate a glibc POSIX extended regular expression into Rust syntax;
@@ -921,6 +926,7 @@ mod tests {
             ("[^-[:digit:]]", "ABZ^_abz", "ABZ^_abz"),
             ("[a-b[:digit:]]", "05ab", "05ABab"),
             ("[a-[.b.][:digit:]]", "05ab", "05ABab"),
+            ("[[:digit:][.a.]-[.b.]-]", "05-ab", "05-ABab"),
         ] {
             for (ci, expected) in [(false, plain), (true, folded)] {
                 let r = compile_regex(&format!("^{re}$"), ci).unwrap();

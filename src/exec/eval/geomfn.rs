@@ -153,16 +153,26 @@ pub fn hull(g: &DGeom) -> DGeom {
         2 => return DGeom::LineString(vec![pts[0], pts[1], pts[0]]),
         _ => {}
     }
-    let mut s = pts[0];
-    let mut n = pts[0];
-    for p in &pts {
-        if p.0 < s.0 {
-            s = *p;
-        }
-        if p.0 > n.0 {
-            n = *p;
+    let (w, e) = longitude_extremes(&pts);
+    let mut segs = initial_hull(&pts, w, e);
+    if !segs.is_empty() {
+        for p in pts {
+            extend_hull(&mut segs, p);
         }
     }
+    let ring: Vec<LatLon> = segs.iter().map(|s| s.pt).collect();
+    if ring.len() < 3 {
+        return DGeom::LineString(ring);
+    }
+    let rings = polygon(&[ring]);
+    if rings.is_empty() {
+        return DGeom::LineString(vec![w, e]);
+    }
+    DGeom::Polygon(rings)
+}
+
+// The first and last points after cutting the circle at its largest gap.
+fn longitude_extremes(pts: &[LatLon]) -> (LatLon, LatLon) {
     let last = pts.len() - 1;
     let mut gap = pts[0].1 + 360.0 - pts[last].1;
     let mut w = pts[0];
@@ -174,127 +184,80 @@ pub fn hull(g: &DGeom) -> DGeom {
             e = pts[i - 1];
         }
     }
-    let v = |p: &LatLon| cartesian(p.0, p.1);
-    let mut segs: Vec<HullSeg> = Vec::new();
-    if w.1 != e.1 {
-        segs.push(HullSeg {
-            pt: w,
-            v: v(&w),
-            edge: V3(0.0, 0.0, 0.0),
-        });
-        segs.push(HullSeg {
-            pt: e,
-            v: v(&e),
-            edge: V3(0.0, 0.0, 0.0),
-        });
-    } else if n.0 != s.0 {
-        segs.push(HullSeg {
-            pt: s,
-            v: v(&s),
-            edge: V3(0.0, 0.0, 0.0),
-        });
-        segs.push(HullSeg {
-            pt: n,
-            v: v(&n),
-            edge: V3(0.0, 0.0, 0.0),
-        });
-    }
-    if !segs.is_empty() {
-        segs[1].edge = norm_cross(&segs[0].v, &segs[1].v);
-        segs[0].edge = norm_cross(&segs[1].v, &segs[0].v);
-    }
-    for p in &pts {
-        if segs.is_empty() {
-            break;
+    (w, e)
+}
+
+fn initial_hull(pts: &[LatLon], w: LatLon, e: LatLon) -> Vec<HullSeg> {
+    let (a, b) = if w.1 != e.1 {
+        (w, e)
+    } else {
+        let mut s = pts[0];
+        let mut n = pts[0];
+        for p in pts {
+            if p.0 < s.0 {
+                s = *p;
+            }
+            if p.0 > n.0 {
+                n = *p;
+            }
         }
-        let sv = v(p);
-        let vis = |segs: &Vec<HullSeg>, i: usize| segs[i].edge.dot(&sv) >= 0.0;
-        // `while (edge*s < 1e-8) ++it; if (it != end && edge*s >= 1e-8)` (NaN stops the scan).
-        let mut i = 0;
-        while i < segs.len() && segs[i].edge.dot(&sv) < 1e-8 {
-            i += 1;
+        if n.0 == s.0 {
+            return Vec::new();
         }
-        if i == segs.len() || !(segs[i].edge.dot(&sv) >= 1e-8) {
-            continue;
+        (s, n)
+    };
+    let av = cartesian(a.0, a.1);
+    let bv = cartesian(b.0, b.1);
+    vec![
+        HullSeg {
+            pt: a,
+            v: av,
+            edge: norm_cross(&bv, &av),
+        },
+        HullSeg {
+            pt: b,
+            v: bv,
+            edge: norm_cross(&av, &bv),
+        },
+    ]
+}
+
+// Replace the visible chain of edges by two edges meeting at p.
+fn extend_hull(segs: &mut Vec<HullSeg>, p: LatLon) {
+    let sv = cartesian(p.0, p.1);
+    // `while (edge*s < 1e-8) ++it; if (it != end && edge*s >= 1e-8)` (NaN stops the scan).
+    let mut i = 0;
+    while i < segs.len() && segs[i].edge.dot(&sv) < 1e-8 {
+        i += 1;
+    }
+    if i == segs.len() || !(segs[i].edge.dot(&sv) >= 1e-8) {
+        return;
+    }
+    let (first, last) = visible_chain(segs, &sv, i);
+    segs[last].edge = norm_cross(&sv, &segs[last].v);
+    let prev = if first == 0 {
+        segs.len() - 1
+    } else {
+        first - 1
+    };
+    let edge = norm_cross(&segs[prev].v, &sv);
+    segs.splice(first..last, [HullSeg { pt: p, v: sv, edge }]);
+}
+
+// A chain crossing the end of the ring starts at zero after truncation.
+fn visible_chain(segs: &mut Vec<HullSeg>, sv: &V3, i: usize) -> (usize, usize) {
+    let visible = |s: &HullSeg| s.edge.dot(sv) >= 0.0;
+    if visible(&segs[0]) {
+        while segs.len() > 1 && visible(segs.last().unwrap()) {
+            segs.pop();
         }
-        let new_at = if vis(&segs, 0) {
-            let mut j = segs.len() - 1;
-            while j != 0 && vis(&segs, j) {
-                j -= 1;
-            }
-            segs.truncate(j + 1);
-            let mut k = 0;
-            while k < segs.len() && vis(&segs, k) {
-                k += 1;
-            }
-            let k = k.saturating_sub(1);
-            segs[k].edge = norm_cross(&sv, &segs[k].v);
-            if k == 0 {
-                segs.insert(
-                    0,
-                    HullSeg {
-                        pt: *p,
-                        v: sv,
-                        edge: V3(0.0, 0.0, 0.0),
-                    },
-                );
-            } else {
-                segs.drain(1..k);
-                segs[0] = HullSeg {
-                    pt: *p,
-                    v: sv,
-                    edge: V3(0.0, 0.0, 0.0),
-                };
-            }
-            0
-        } else {
-            let mut t = i;
-            while t < segs.len() && vis(&segs, t) {
-                t += 1;
-            }
-            let t = t - 1;
-            let mut f = i;
-            while f != 0 && vis(&segs, f) {
-                f -= 1;
-            }
-            let f = f + 1;
-            segs[t].edge = norm_cross(&sv, &segs[t].v);
-            if f == t {
-                segs.insert(
-                    f,
-                    HullSeg {
-                        pt: *p,
-                        v: sv,
-                        edge: V3(0.0, 0.0, 0.0),
-                    },
-                );
-            } else {
-                segs.drain(f + 1..t);
-                segs[f] = HullSeg {
-                    pt: *p,
-                    v: sv,
-                    edge: V3(0.0, 0.0, 0.0),
-                };
-            }
-            f
-        };
-        let prev = if new_at == 0 {
-            segs.len() - 1
-        } else {
-            new_at - 1
-        };
-        let pv = segs[prev].v;
-        segs[new_at].edge = norm_cross(&pv, &sv);
+        let count = segs.iter().take_while(|s| visible(s)).count();
+        (0, count.saturating_sub(1))
+    } else {
+        let first = segs[..i].iter().rposition(|s| !visible(s)).unwrap() + 1;
+        let last = i + segs[i..].iter().take_while(|s| visible(s)).count() - 1;
+        (first, last)
     }
-    let ring: Vec<LatLon> = segs.iter().map(|s| s.pt).collect();
-    if ring.len() < 3 {
-        return DGeom::LineString(ring);
-    }
-    let rings = polygon(&[ring]);
-    if rings.is_empty() {
-        return DGeom::LineString(vec![w, e]);
-    }
-    DGeom::Polygon(rings)
 }
 
 /// `poly(l1, l2, ...)`: every argument with a line geometry becomes a ring,

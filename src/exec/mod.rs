@@ -651,43 +651,51 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(
     f: &(impl Fn(&I) -> std::result::Result<T, E> + Sync),
     mut one: impl FnMut(T) -> std::result::Result<(), E>,
 ) -> std::result::Result<Vec<Vec<T>>, E> {
-    use std::sync::Mutex;
-    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-    if items.len() < min.max(2) || rayon::current_thread_index().is_some() {
-        // small, or a section inside a section: on a pool thread it would
-        // have to wait for the others (see above)
-        for it in items {
-            one(f(it)?)?;
+    let mut apply = |item: &I| one(f(item)?);
+    let mut rest = items;
+    // A nested section would wait for other work on the pool.
+    if items.len() >= min.max(2) && rayon::current_thread_index().is_none() {
+        rest = caller_prefix(items, &mut apply)?;
+        if !rest.is_empty() && parallel_ok() {
+            return pool_parts(rest, f);
         }
-        return Ok(Vec::new());
     }
+    rest.iter().try_for_each(apply)?;
+    Ok(Vec::new())
+}
+
+// Start on the calling thread while another section has the pool. Finish
+// there too if the rest would take less than another turn at this rate.
+fn caller_prefix<'a, I, E>(
+    items: &'a [I],
+    apply: &mut impl FnMut(&I) -> Result<(), E>,
+) -> Result<&'a [I], E> {
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+    if ON_POOL.load(SeqCst) == 0 {
+        return Ok(items);
+    }
+    let start = Instant::now();
     let mut done = 0;
-    if ON_POOL.load(SeqCst) > 0 {
-        let start = std::time::Instant::now();
-        while done < items.len() && ON_POOL.load(Relaxed) > 0 && start.elapsed() < TURN {
-            one(f(&items[done])?)?;
-            done += 1;
-        }
-        // a rest that takes less than another TURN at this rate ends here
-        let left = (items.len() - done) as u128;
-        if done > 0 && start.elapsed().as_nanos() * left < TURN.as_nanos() * done as u128 {
-            for it in &items[done..] {
-                one(f(it)?)?;
-            }
-            return Ok(Vec::new());
-        }
+    while done < items.len() && ON_POOL.load(Relaxed) > 0 && start.elapsed() < TURN {
+        apply(&items[done])?;
+        done += 1;
     }
     let rest = &items[done..];
-    if rest.is_empty() {
-        return Ok(Vec::new());
+    if done > 0
+        && start.elapsed().as_nanos() * (rest.len() as u128) < TURN.as_nanos() * done as u128
+    {
+        rest.iter().try_for_each(apply)?;
+        return Ok(&[]);
     }
-    if !parallel_ok() {
-        // the host is busy
-        for it in rest {
-            one(f(it)?)?;
-        }
-        return Ok(Vec::new());
-    }
+    Ok(rest)
+}
+
+fn pool_parts<I: Sync, T: Send, E: Send>(
+    rest: &[I],
+    f: &(impl Fn(&I) -> Result<T, E> + Sync),
+) -> Result<Vec<Vec<T>>, E> {
+    use std::sync::Mutex;
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
     let n = rest.len();
     let tasks = rayon::current_num_threads().min(n);
     // runs of at most 1/64 of the share of a thread (16 items at least): the
@@ -710,56 +718,31 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(
             let turn = *started.get_or_init(std::time::Instant::now);
             let mut mine = Vec::new();
             let mut k = 1;
-            'runs: while !stop.load(Relaxed) && (ON_POOL.load(Relaxed) < 2 || turn.elapsed() < TURN)
-            {
-                // toward the end, at most half the share of a thread
-                // of what is left: the last runs end about together
-                let left = n.saturating_sub(next.load(Relaxed));
-                let take = k.min(most).min((left / (2 * tasks)).max(1));
-                let c = next.fetch_add(take, SeqCst);
-                if c >= n {
+            while !stop.load(Relaxed) && (ON_POOL.load(Relaxed) < 2 || turn.elapsed() < TURN) {
+                let Some(range) = claim_run(next, n, tasks, k.min(most)) else {
                     break;
-                }
-                let end = (c + take).min(n);
-                let t = std::time::Instant::now();
-                let mut part = Vec::with_capacity(end - c);
-                for it in &rest[c..end] {
-                    match f(it) {
-                        Ok(r) => part.push(r),
-                        Err(e) => {
-                            failed
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .get_or_insert(e);
-                            stop.store(true, Relaxed);
-                            break 'runs;
-                        }
+                };
+                let start = Instant::now();
+                let mut part = Vec::with_capacity(range.len());
+                let result = rest[range.clone()]
+                    .iter()
+                    .try_for_each(|it| f(it).map(|v| part.push(v)));
+                match result {
+                    Ok(()) => mine.push((range.start, part)),
+                    Err(e) => {
+                        failed
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .get_or_insert(e);
+                        stop.store(true, Relaxed);
+                        break;
                     }
                 }
-                mine.push((c, part));
-                let took = t.elapsed();
-                k = if took < RUN / 2 {
-                    (take * 2).min(most)
-                } else if took > RUN * 2 {
-                    (take / 2).max(1)
-                } else {
-                    take
-                };
+                k = next_run_size(range.len(), start.elapsed());
             }
             parts.lock().unwrap_or_else(|p| p.into_inner()).extend(mine);
         };
-        let work = &work;
-        rayon::in_place_scope(|s| {
-            // one task from this thread (one wake-up, as for a rayon job); it
-            // queues the others on its pool thread, where idle threads take
-            // them
-            s.spawn(move |s| {
-                for _ in 1..tasks {
-                    s.spawn(move |_| work());
-                }
-                work();
-            });
-        });
+        spawn_tasks(tasks, &work);
         drop(on);
         if let Some(e) = failed.lock().unwrap_or_else(|p| p.into_inner()).take() {
             return Err(e);
@@ -768,6 +751,44 @@ pub fn par_parts<I: Sync, T: Send, E: Send>(
     let mut parts = parts.into_inner().unwrap_or_else(|p| p.into_inner());
     parts.sort_unstable_by_key(|p| p.0);
     Ok(parts.into_iter().map(|p| p.1).collect())
+}
+
+// Toward the end take at most half the remaining share of one thread.
+fn claim_run(
+    next: &std::sync::atomic::AtomicUsize,
+    n: usize,
+    tasks: usize,
+    want: usize,
+) -> Option<std::ops::Range<usize>> {
+    use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+    let left = n.saturating_sub(next.load(Relaxed));
+    let take = want.min((left / (2 * tasks)).max(1));
+    let start = next.fetch_add(take, SeqCst);
+    (start < n).then(|| start..(start + take).min(n))
+}
+
+fn next_run_size(take: usize, took: Duration) -> usize {
+    if took < RUN / 2 {
+        take * 2
+    } else if took > RUN * 2 {
+        (take / 2).max(1)
+    } else {
+        take
+    }
+}
+
+fn spawn_tasks(tasks: usize, work: &(impl Fn() + Sync)) {
+    rayon::in_place_scope(|s| {
+        // one task from this thread (one wake-up, as for a rayon job); it
+        // queues the others on its pool thread, where idle threads take
+        // them
+        s.spawn(move |s| {
+            for _ in 1..tasks {
+                s.spawn(move |_| work());
+            }
+            work();
+        });
+    });
 }
 
 pub fn run_script<W: Write>(

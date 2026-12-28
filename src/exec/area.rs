@@ -967,44 +967,7 @@ impl<'s, W: Write> Engine<'s, W> {
             self.check()?;
             // the positions are dropped with the batch
             let _scope = self.f.limits.mem_scope();
-            // A way with its first vertex inside a DB area passes (the
-            // vertex test of `db_way`), whatever the others are: most ways
-            // found for an area lie inside it, and one node position is
-            // read for them instead of all. Ways with a missing node never
-            // pass and go the whole way.
-            // Before that: a way whose stored box lies in node tiles
-            // inside an area as a whole passes without any position.
-            let mut first_in: Vec<bool> = all
-                .iter()
-                .map(|w| !w.missing && !w.nodes.is_empty() && ctx.covers(&w.bbox))
-                .collect();
-            if !ctx.db.tiles.is_empty() {
-                let firsts: Vec<Id> = all
-                    .iter()
-                    .zip(&first_in)
-                    .filter(|(w, f)| !**f && !w.missing)
-                    .filter_map(|(w, _)| w.nodes.first().copied())
-                    .collect();
-                let pos = self.f.node_positions(&firsts)?;
-                for (w, f) in all.iter().zip(first_in.iter_mut()).filter(|(_, f)| !**f) {
-                    if let Some(p) = w
-                        .nodes
-                        .first()
-                        .filter(|_| !w.missing)
-                        .and_then(|n| pos.get(n))
-                    {
-                        let v = ic(*p);
-                        *f = match ctx.db_vertex_read(v) {
-                            Some(inside) => inside,
-                            None => {
-                                ctx.db.load(self.f.snap, [areageom::block_tile(v.0, v.1)])?;
-                                ctx.db_vertex_read(v)
-                                    .ok_or_else(|| anyhow::anyhow!("area tile not read"))?
-                            }
-                        };
-                    }
-                }
-            }
+            let first_in = self.first_vertices_inside(ctx, all)?;
             let part: Vec<&Way> = all
                 .iter()
                 .zip(&first_in)
@@ -1014,70 +977,9 @@ impl<'s, W: Write> Engine<'s, W> {
             let ids: Vec<Id> = part.iter().flat_map(|w| w.nodes.iter().copied()).collect();
             let pos = self.f.node_positions(&ids)?;
             if ctx.db.lazy() {
-                // The tests run on the pool, the tiles are read here: those
-                // the box of each way meets (its edges lie in the box; one
-                // across the antimeridian gives a box around the world).
-                // A way that meets more than WAY_TILES is left to the pass
-                // below.
-                const WAY_TILES: u64 = 1024;
-                for w in &part {
-                    let mut b: Option<Rect> = None;
-                    for n in &w.nodes {
-                        let Some(p) = pos.get(n) else {
-                            // a node is missing: the way fails without a test
-                            b = None;
-                            break;
-                        };
-                        b = Some(match b {
-                            Some(r) => Rect {
-                                y0: r.y0.min(p.y),
-                                x0: r.x0.min(p.x),
-                                y1: r.y1.max(p.y),
-                                x1: r.x1.max(p.x),
-                            },
-                            None => Rect::point(*p),
-                        });
-                    }
-                    let Some(b) = b else { continue };
-                    let (ty0, ty1, tx0, tx1) = (b.y0 >> 20, b.y1 >> 20, b.x0 >> 20, b.x1 >> 20);
-                    if (ty1 - ty0 + 1) as u64 * (tx1 - tx0 + 1) as u64 > WAY_TILES {
-                        continue;
-                    }
-                    for ty in ty0..=ty1 {
-                        ctx.db.load(
-                            self.f.snap,
-                            (tx0..=tx1).map(|tx| crate::geo::morton(ty << 4, tx << 4)),
-                        )?;
-                    }
-                }
+                self.load_way_tiles(ctx, &part, &pos)?;
             }
-            // None: a tile of the way is not read
-            let keep = |w: &&Way| -> Option<bool> {
-                let g: Option<Vec<IC>> =
-                    w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
-                match g {
-                    Some(g) => {
-                        if !ctx.implicit.is_empty() && ctx.implicit.way(&g) {
-                            return Some(true);
-                        }
-                        ctx.db_way_read(&g)
-                    }
-                    None => Some(false),
-                }
-            };
-            let mut tested = super::par_map(&part, 64, keep);
-            if tested.iter().any(|t| t.is_none()) {
-                // ways over many tiles, and whatever the boxes missed:
-                // with every tile read
-                ctx.db.load_all(self.f.snap)?;
-                for (w, t) in part
-                    .iter()
-                    .zip(tested.iter_mut())
-                    .filter(|(_, t)| t.is_none())
-                {
-                    *t = keep(w);
-                }
-            }
+            let tested = self.test_area_ways(ctx, &part, &pos)?;
             let mut rest = tested.into_iter();
             out.extend(
                 first_in
@@ -1086,6 +988,122 @@ impl<'s, W: Write> Engine<'s, W> {
             );
         }
         Ok(out)
+    }
+
+    fn first_vertices_inside(&self, ctx: &AreaCtx, all: &[&Way]) -> Result<Vec<bool>> {
+        // A way with its first vertex inside a DB area passes (the
+        // vertex test of `db_way`), whatever the others are: most ways
+        // found for an area lie inside it, and one node position is
+        // read for them instead of all. Ways with a missing node never
+        // pass and go the whole way.
+        // Before that: a way whose stored box lies in node tiles
+        // inside an area as a whole passes without any position.
+        let mut first_in: Vec<bool> = all
+            .iter()
+            .map(|w| !w.missing && !w.nodes.is_empty() && ctx.covers(&w.bbox))
+            .collect();
+        if ctx.db.tiles.is_empty() {
+            return Ok(first_in);
+        }
+        let first = |w: &Way| {
+            if w.missing {
+                None
+            } else {
+                w.nodes.first().copied()
+            }
+        };
+        let firsts: Vec<_> = all
+            .iter()
+            .zip(&first_in)
+            .filter(|(_, inside)| !**inside)
+            .filter_map(|(w, _)| first(w))
+            .collect();
+        let pos = self.f.node_positions(&firsts)?;
+        for (w, inside) in all
+            .iter()
+            .zip(&mut first_in)
+            .filter(|(_, inside)| !**inside)
+        {
+            if let Some(p) = first(w).and_then(|id| pos.get(&id)) {
+                *inside = self.area_vertex(ctx, ic(*p))?;
+            }
+        }
+        Ok(first_in)
+    }
+
+    fn area_vertex(&self, ctx: &AreaCtx, v: IC) -> Result<bool> {
+        if let Some(inside) = ctx.db_vertex_read(v) {
+            return Ok(inside);
+        }
+        ctx.db.load(self.f.snap, [areageom::block_tile(v.0, v.1)])?;
+        ctx.db_vertex_read(v)
+            .ok_or_else(|| anyhow::anyhow!("area tile not read"))
+    }
+
+    fn load_way_tiles(&self, ctx: &AreaCtx, part: &[&Way], pos: &FxHashMap<Id, Pt>) -> Result<()> {
+        // The tests run on the pool, the tiles are read here: those
+        // the box of each way meets (its edges lie in the box; one
+        // across the antimeridian gives a box around the world).
+        // A way that meets more than WAY_TILES is left to the pass
+        // below.
+        const WAY_TILES: u64 = 1024;
+        for w in part {
+            let Some(b) = w.nodes.iter().try_fold(Rect::EMPTY, |mut b, id| {
+                b.extend(*pos.get(id)?);
+                Some(b)
+            }) else {
+                continue;
+            };
+            if b.is_empty() {
+                continue;
+            }
+            let (ty0, ty1, tx0, tx1) = (b.y0 >> 20, b.y1 >> 20, b.x0 >> 20, b.x1 >> 20);
+            if (ty1 - ty0 + 1) as u64 * (tx1 - tx0 + 1) as u64 > WAY_TILES {
+                continue;
+            }
+            for ty in ty0..=ty1 {
+                ctx.db.load(
+                    self.f.snap,
+                    (tx0..=tx1).map(|tx| crate::geo::morton(ty << 4, tx << 4)),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn test_area_ways(
+        &self,
+        ctx: &AreaCtx,
+        part: &[&Way],
+        pos: &FxHashMap<Id, Pt>,
+    ) -> Result<Vec<Option<bool>>> {
+        // None: a tile of the way is not read
+        let keep = |w: &&Way| -> Option<bool> {
+            let g: Option<Vec<IC>> = w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
+            match g {
+                Some(g) => {
+                    if !ctx.implicit.is_empty() && ctx.implicit.way(&g) {
+                        return Some(true);
+                    }
+                    ctx.db_way_read(&g)
+                }
+                None => Some(false),
+            }
+        };
+        let mut tested = super::par_map(part, 64, keep);
+        if tested.iter().any(|t| t.is_none()) {
+            // ways over many tiles, and whatever the boxes missed:
+            // with every tile read
+            ctx.db.load_all(self.f.snap)?;
+            for (w, t) in part
+                .iter()
+                .zip(tested.iter_mut())
+                .filter(|(_, t)| t.is_none())
+            {
+                *t = keep(w);
+            }
+        }
+        Ok(tested)
     }
 
     /// Relation test: a member node or a member way passes (the member

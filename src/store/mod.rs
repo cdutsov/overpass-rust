@@ -35,7 +35,7 @@ use codec::{MetaRec, Pick};
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 use std::path::Path;
 
 /// Version of the storage format, kept in `info` under `format`. Pull request #11 uses 5 and 6.
@@ -231,6 +231,112 @@ impl Drop for Release {
 struct Part {
     at: Vec<u8>,
     hi: Vec<u8>,
+}
+
+// Read at most this many entries of a value before seeking past it
+// (rejected) or switching to the range scan (accepted with ranges).
+const VALUE_STEPS: usize = 16;
+
+struct ValueScan<'a> {
+    vstart: usize,
+    within: &'a [u8],
+    lo: &'a [u8],
+    part: Option<&'a std::sync::Mutex<Part>>,
+    ranges: Option<&'a [CodeRange]>,
+}
+
+#[derive(Default)]
+struct TagValue<'t> {
+    prefix: &'t [u8],
+    wanted: bool,
+    seen: usize,
+    visited: Option<&'t [u8]>,
+}
+
+enum ValueStep<'t> {
+    Next,
+    Seek(&'t [u8]),
+    End(Scan),
+}
+
+impl ValueScan<'_> {
+    fn entry<'t>(
+        &self,
+        k: &'t [u8],
+        value: &mut TagValue<'t>,
+        accept: &mut impl FnMut(&[u8]) -> Scan,
+        read: impl FnOnce(&mut TagValue<'t>) -> Result<ValueStep<'t>>,
+    ) -> Result<ValueStep<'t>> {
+        if !k.starts_with(self.within) {
+            return Ok(ValueStep::End(Scan::Next));
+        }
+        // Entry keys are key 0 value 0 cell(5).
+        if k.len() < self.vstart + 6 || k[k.len() - 6] != 0 {
+            return Ok(ValueStep::Next);
+        }
+        if self.ranges.is_none() && !self.in_part(k) {
+            return Ok(ValueStep::End(Scan::Next));
+        }
+        let p = &k[..k.len() - 5];
+        if p != value.prefix
+            && let ControlFlow::Break(action) = self.begin(p, value, accept)
+        {
+            return Ok(action);
+        }
+        value.seen += 1;
+        if value.wanted {
+            read(value)
+        } else if value.seen > VALUE_STEPS {
+            Ok(ValueStep::Seek(p))
+        } else {
+            Ok(ValueStep::Next)
+        }
+    }
+
+    fn begin<'t>(
+        &self,
+        p: &'t [u8],
+        value: &mut TagValue<'t>,
+        accept: &mut impl FnMut(&[u8]) -> Scan,
+    ) -> ControlFlow<ValueStep<'t>> {
+        let text = &p[self.vstart..p.len() - 1];
+        if memchr0(text).is_some() {
+            return ControlFlow::Break(ValueStep::Next);
+        }
+        if self.ranges.is_some() && self.part.is_some() {
+            // A value starting before lo belongs to the preceding part.
+            if p < self.lo {
+                return ControlFlow::Break(ValueStep::Seek(p));
+            }
+            if !self.in_part(p) {
+                return ControlFlow::Break(ValueStep::End(Scan::Next));
+            }
+        }
+        let wanted = match accept(text) {
+            Scan::Next => true,
+            Scan::SkipValue => false,
+            Scan::Stop => return ControlFlow::Break(ValueStep::End(Scan::Stop)),
+        };
+        *value = TagValue {
+            prefix: p,
+            wanted,
+            ..Default::default()
+        };
+        ControlFlow::Continue(())
+    }
+
+    // With ranges, parts split between values. Otherwise they can split
+    // between entries of one value. A worker can lower hi during the scan.
+    fn in_part(&self, key: &[u8]) -> bool {
+        let Some(part) = self.part else { return true };
+        let mut g = part.lock().unwrap();
+        if key >= g.hi.as_slice() {
+            return false;
+        }
+        g.at.clear();
+        g.at.extend_from_slice(key);
+        true
+    }
 }
 
 /// The smallest byte string after every string starting with `p` (which
@@ -762,111 +868,155 @@ fn walk_ranges<'t>(
     holder: impl Fn(&[u8]) -> bool,
     mut visit: impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>,
 ) -> Result<bool> {
-    const STEPS: usize = 16;
     debug_assert!(
         !apart
             || ranges
                 .windows(2)
                 .all(|w| (w[0].level, w[0].hi) < (w[1].level, w[1].lo))
     );
-    let mut last: Option<Vec<u8>> = after.map(|a| a.to_vec());
-    let seen = |last: &mut Option<Vec<u8>>, k: &[u8]| match last {
-        Some(l) => {
-            l.clear();
-            l.extend_from_slice(k);
-        }
-        None => *last = Some(k.to_vec()),
+    let mut cursor = RangeCursor {
+        iter: None,
+        next: None,
+        last: after,
     };
     let (mut lo, mut hi) = (Vec::new(), Vec::new());
-    let mut cursor: Option<heed::RoRange<'t, Bytes, Bytes>> = None;
-    let mut next: Option<(&'t [u8], &'t [u8])> = None;
-    let mut i = 0;
-    while let Some(r) = ranges.get(i) {
-        i += 1;
-        if cursor.is_some() {
-            // nothing after the last entry: no later range has any
-            let Some((k, _)) = next else { return Ok(true) };
-            // the next entry lies in a cell after the range: the entries
-            // up to the high key have been visited
-            let before = |r: &CodeRange| {
-                k.get(cell_at..cell_at + 5).is_some_and(|c| {
-                    c > &Cell {
+    let mut remaining = ranges;
+    while let Some(r) = cursor.next_range(&mut remaining, cell_at, apart) {
+        key(r, true, &mut hi);
+        if cursor.last.is_some_and(|k| k >= hi.as_slice()) {
+            continue;
+        }
+        key(r, false, &mut lo);
+        match cursor.advance(&lo, &holder, &mut visit)? {
+            Position::Stop => return Ok(false),
+            Position::Seek => cursor.seek(db, txn, &lo, upper, &holder)?,
+            Position::Ready => {}
+        }
+        if !cursor.visit_through(&hi, &mut visit)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+enum Position {
+    Ready,
+    Seek,
+    Stop,
+}
+
+struct RangeCursor<'t, 'a> {
+    iter: Option<heed::RoRange<'t, Bytes, Bytes>>,
+    next: Option<(&'t [u8], &'t [u8])>,
+    last: Option<&'a [u8]>,
+}
+
+impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
+    // A placed cursor has already visited the ranges before the next cell.
+    fn next_range<'r>(
+        &self,
+        ranges: &mut &'r [CodeRange],
+        cell_at: usize,
+        apart: bool,
+    ) -> Option<&'r CodeRange> {
+        if self.iter.is_some() {
+            let (k, _) = self.next?;
+            if let Some(cell) = k.get(cell_at..cell_at + 5) {
+                let before = |r: &CodeRange| {
+                    cell > &Cell {
                         level: r.level,
                         code: r.hi,
                     }
                     .to_bytes()[..]
-                })
-            };
-            if before(r) {
-                if apart {
-                    i += ranges[i..].partition_point(before);
+                };
+                if apart && ranges.first().is_some_and(before) {
+                    *ranges = &ranges[ranges.partition_point(before)..];
+                } else {
+                    while ranges.first().is_some_and(before) {
+                        *ranges = &ranges[1..];
+                    }
                 }
+            }
+        }
+        let (r, rest) = ranges.split_first()?;
+        *ranges = rest;
+        Some(r)
+    }
+
+    // Step over an entry only if its successor also precedes or equals lo.
+    fn advance(
+        &mut self,
+        lo: &[u8],
+        holder: &impl Fn(&[u8]) -> bool,
+        visit: &mut impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>,
+    ) -> Result<Position> {
+        const STEPS: usize = 16;
+        let Some(it) = self.iter.as_mut() else {
+            return Ok(Position::Seek);
+        };
+        for _ in 0..STEPS {
+            let Some((k, v)) = self.next.filter(|(k, _)| *k < lo) else {
+                return Ok(Position::Ready);
+            };
+            self.next = it.next().transpose()?;
+            self.last = Some(k);
+            if self.next.is_some_and(|(n, _)| n <= lo) {
                 continue;
             }
+            if holder(k) && !visit(k, v)? {
+                return Ok(Position::Stop);
+            }
+            return Ok(Position::Ready);
         }
-        key(r, true, &mut hi);
-        if last.as_ref().is_some_and(|l| *l >= hi) {
-            continue;
-        }
-        key(r, false, &mut lo);
-        let mut placed = false;
-        if let Some(it) = cursor.as_mut() {
-            let mut steps = 0;
-            loop {
-                let Some((k, v)) = next else { return Ok(true) };
-                if k >= &lo[..] {
-                    // in the range, or past its low key: then the entry
-                    // that holds the low key is the one before, which was
-                    // visited (an entry is stepped over only when the
-                    // next one is at or before the low key too)
-                    placed = true;
-                    break;
-                }
-                if steps == STEPS {
-                    break;
-                }
-                steps += 1;
-                let following = it.next().transpose()?;
-                seen(&mut last, k);
-                next = following;
-                if following.is_some_and(|(n, _)| n <= &lo[..]) {
-                    // not the entry that holds the low key
-                    continue;
-                }
-                // the entry that holds the low key of the range
-                if holder(k) && !visit(k, v)? {
-                    return Ok(false);
-                }
-                placed = true;
+        Ok(if self.next.is_some_and(|(k, _)| k < lo) {
+            Position::Seek
+        } else {
+            Position::Ready
+        })
+    }
+
+    fn seek(
+        &mut self,
+        db: Database<Bytes, Bytes>,
+        txn: &'t RoTxn,
+        lo: &[u8],
+        upper: Bound<&[u8]>,
+        holder: &impl Fn(&[u8]) -> bool,
+    ) -> Result<()> {
+        let start = match db.get_lower_than_or_equal_to(txn, lo)? {
+            Some((k, _)) if holder(k) => k,
+            _ => lo,
+        };
+        let lower = match self.last {
+            Some(l) if l >= start => Bound::Excluded(l),
+            _ => Bound::Included(start),
+        };
+        let mut it = db.range(txn, &(lower, upper))?;
+        self.next = it.next().transpose()?;
+        self.iter = Some(it);
+        Ok(())
+    }
+
+    fn visit_through(
+        &mut self,
+        hi: &[u8],
+        visit: &mut impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>,
+    ) -> Result<bool> {
+        let Some(it) = self.iter.as_mut() else {
+            return Ok(true);
+        };
+        while let Some((k, v)) = self.next {
+            if k > hi {
                 break;
             }
-        }
-        if !placed {
-            let start = match db.get_lower_than_or_equal_to(txn, &lo)? {
-                Some((k, _)) if holder(k) => k,
-                _ => &lo[..],
-            };
-            let lower = match &last {
-                Some(l) if l.as_slice() >= start => Bound::Excluded(l.as_slice()),
-                _ => Bound::Included(start),
-            };
-            let mut it = db.range(txn, &(lower, upper))?;
-            next = it.next().transpose()?;
-            cursor = Some(it);
-        }
-        let Some(it) = cursor.as_mut() else { continue };
-        while let Some((k, v)) = next {
-            if k > &hi[..] {
-                break;
-            }
-            seen(&mut last, k);
-            next = it.next().transpose()?;
+            self.last = Some(k);
+            self.next = it.next().transpose()?;
             if !visit(k, v)? {
                 return Ok(false);
             }
         }
+        Ok(true)
     }
-    Ok(true)
 }
 
 /// Chunks that may hold elements in the ranges (sorted by level and start),
@@ -1859,107 +2009,68 @@ impl<'e> Snapshot<'e> {
         mut accept: impl FnMut(&[u8]) -> Scan,
         f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
     ) -> Result<Scan> {
-        // Entries of one value read in turn before seeking past the rest
-        // (rejected values) or reading the rest by range (accepted values
-        // with `ranges`, see `scan_value`).
-        const STEP: usize = 16;
         if ranges.is_some_and(|r| r.is_empty()) {
             return Ok(Scan::Next);
         }
         let db = self.db.tag_db(kind, index)?;
-        let mut seek = lo.to_vec();
-        // Smallest key after every entry of the value with prefix `p`.
-        let past = |p: &[u8]| {
-            let mut s = p.to_vec();
-            *s.last_mut().unwrap() = 1;
-            s
+        let scan = ValueScan {
+            vstart,
+            within,
+            lo,
+            part,
+            ranges,
         };
+        let mut seek = lo.to_vec();
         'walk: loop {
-            // The value being read: `key 0 value 0`, whether it is wanted,
-            // entries seen.
-            let mut cur: Vec<u8> = Vec::new();
-            let mut wanted = false;
-            let mut seen = 0usize;
-            // Last entry of `cur` passed to `f`.
-            let mut visited: Vec<u8> = Vec::new();
             let entries = db.range(&self.txn, &(Bound::Included(&seek[..]), Bound::Unbounded))?;
+            let mut value = TagValue::default();
             for item in entries {
                 let (k, v) = item?;
-                if !k.starts_with(within) {
-                    return Ok(Scan::Next);
-                }
-                // Entry keys are `key 0 value 0 cell(5)`; values do not hold a NUL.
-                if k.len() < vstart + 6 || k[k.len() - 6] != 0 {
-                    continue;
-                }
-                let p = &k[..k.len() - 5];
-                // Without ranges a part may begin and end within a value.
-                if let Some(part) = part
-                    && ranges.is_none()
-                {
-                    let mut g = part.lock().unwrap();
-                    if k >= g.hi.as_slice() {
-                        return Ok(Scan::Next);
-                    }
-                    g.at.clear();
-                    g.at.extend_from_slice(k);
-                }
-                if p != cur.as_slice() {
-                    if memchr0(&p[vstart..p.len() - 1]).is_some() {
-                        continue;
-                    }
-                    if let Some(part) = part
-                        && ranges.is_some()
-                    {
-                        // A value whose entries begin before `lo` belongs
-                        // to the part below.
-                        if p < lo {
-                            seek = past(p);
-                            continue 'walk;
-                        }
-                        let mut g = part.lock().unwrap();
-                        if p >= g.hi.as_slice() {
-                            return Ok(Scan::Next);
-                        }
-                        g.at.clear();
-                        g.at.extend_from_slice(p);
-                    }
-                    cur.clear();
-                    cur.extend_from_slice(p);
-                    wanted = match accept(&p[vstart..p.len() - 1]) {
-                        Scan::Next => true,
-                        Scan::SkipValue => false,
-                        Scan::Stop => return Ok(Scan::Stop),
-                    };
-                    seen = 0;
-                }
-                seen += 1;
-                if !wanted {
-                    if seen > STEP {
-                        seek = past(&cur);
+                match scan.entry(k, &mut value, &mut accept, |value| {
+                    self.read_tag_value(db, &scan, value, k, v, f)
+                })? {
+                    ValueStep::End(result) => return Ok(result),
+                    ValueStep::Seek(prefix) => {
+                        seek = successor(prefix);
                         continue 'walk;
                     }
-                    continue;
-                }
-                if ranges.is_some() && seen > STEP {
-                    if self.scan_value(db, vstart, &cur, ranges, Some(&visited), f)? == Scan::Stop {
-                        return Ok(Scan::Stop);
-                    }
-                    seek = past(&cur);
-                    continue 'walk;
-                }
-                if ranges.is_some() {
-                    visited.clear();
-                    visited.extend_from_slice(k);
-                }
-                match visit_entry(&cur, vstart, k, v, ranges, f)? {
-                    Scan::Next => {}
-                    Scan::SkipValue => wanted = false,
-                    Scan::Stop => return Ok(Scan::Stop),
+                    ValueStep::Next => {}
                 }
             }
             return Ok(Scan::Next);
         }
+    }
+
+    fn read_tag_value<'t>(
+        &self,
+        db: Database<Bytes, Bytes>,
+        scan: &ValueScan,
+        value: &mut TagValue<'t>,
+        k: &'t [u8],
+        v: &[u8],
+        f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
+    ) -> Result<ValueStep<'t>> {
+        // After the first entries use range lookups for the rest of the value.
+        if scan.ranges.is_some() && value.seen > VALUE_STEPS {
+            return match self.scan_value(
+                db,
+                scan.vstart,
+                value.prefix,
+                scan.ranges,
+                value.visited,
+                f,
+            )? {
+                Scan::Stop => Ok(ValueStep::End(Scan::Stop)),
+                _ => Ok(ValueStep::Seek(value.prefix)),
+            };
+        }
+        value.visited = Some(k);
+        match visit_entry(value.prefix, scan.vstart, k, v, scan.ranges, f)? {
+            Scan::Stop => return Ok(ValueStep::End(Scan::Stop)),
+            Scan::SkipValue => value.wanted = false,
+            Scan::Next => {}
+        }
+        Ok(ValueStep::Next)
     }
 
     /// Visit the entries of one (key, value) prefix `p`; the value starts at
@@ -3010,6 +3121,30 @@ fn area_block_key(tile: u32, id: u32) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_scan_stops_at_prefix_and_part_bounds() {
+        let part = std::sync::Mutex::new(Part {
+            hi: b"k\0b\0".to_vec(),
+            ..Default::default()
+        });
+        for ranges in [None, Some(&[][..])] {
+            let scan = ValueScan {
+                vstart: 2,
+                within: b"k\0",
+                lo: b"k\0",
+                part: Some(&part),
+                ranges,
+            };
+            let mut value = TagValue::default();
+            for key in [b"k\0b\x0012345", b"l\0a\x0012345"] {
+                let step = scan
+                    .entry(key, &mut value, &mut |_| panic!(), |_| panic!())
+                    .unwrap();
+                assert!(matches!(step, ValueStep::End(Scan::Next)));
+            }
+        }
+    }
 
     #[test]
     fn parent_relations_include_pending_changes() {

@@ -1703,66 +1703,7 @@ impl Parser {
         }
         loop {
             let line = self.line();
-            let entry = if self.eat_p("!") {
-                MakeEntry {
-                    key: MakeKey::Remove(self.text("Key")?),
-                    value: None,
-                }
-            } else if self.eat_p("::") {
-                let key =
-                    if self.is_p("=") {
-                        if !convert {
-                            return self.static_err(
-                                line,
-                                "The generic tag set property can only be called from convert",
-                            );
-                        }
-                        MakeKey::Generic { from: None }
-                    } else {
-                        match self.ident("Key")?.as_str() {
-                            "id" => MakeKey::Id,
-                            "geom" => MakeKey::Geom,
-                            _ => return self.static_err(
-                                line,
-                                "The only allowed special properties are \"id\" and \"geometry\"",
-                            ),
-                        }
-                    };
-                self.expect_p("=")?;
-                let t = if key == MakeKey::Geom {
-                    Ty::Geom
-                } else {
-                    Ty::Str
-                };
-                MakeEntry {
-                    key,
-                    value: Some(self.rhs(ctx, t, t.name())?),
-                }
-            } else if matches!(self.peek(), Tok::Word(_)) && matches!(self.peek_at(1), Tok::P("::"))
-            {
-                let from = self.ident("Variable")?;
-                self.expect_p("::")?;
-                self.expect_p("=")?;
-                MakeEntry {
-                    key: MakeKey::Generic { from: Some(from) },
-                    value: Some(self.rhs(ctx, Ty::Str, "string")?),
-                }
-            } else {
-                let k = self.text("Key")?;
-                if !self.eat_p("=") {
-                    if self.is_p(":") || self.is_p("-") || self.is_p(".") {
-                        return self.static_err(line, format!("if special character \"{}\" is present in property name then the property name must be in quotes", self.found()));
-                    }
-                    return self.static_err(
-                        line,
-                        "To set a property it must have a value to the right of the equal sign",
-                    );
-                }
-                MakeEntry {
-                    key: MakeKey::Tag(k),
-                    value: Some(self.rhs(ctx, Ty::Str, "string")?),
-                }
-            };
+            let entry = self.make_entry(ctx, convert, line)?;
             if let MakeKey::Tag(k) | MakeKey::Remove(k) = &entry.key {
                 if k.is_empty() {
                     return self.static_err(line, "For the statement \"set-prop\" in mode \"keytype\"=\"tag\", the attribute \"k\" must be nonempty.");
@@ -1780,6 +1721,70 @@ impl Parser {
             }
         }
         Ok(out)
+    }
+
+    fn make_entry(&mut self, ctx: ECtx, convert: bool, line: usize) -> Result<MakeEntry> {
+        if self.eat_p("!") {
+            return Ok(MakeEntry {
+                key: MakeKey::Remove(self.text("Key")?),
+                value: None,
+            });
+        }
+        let key = self.property_key(convert, line)?;
+        self.expect_p("=")?;
+        let ty = if key == MakeKey::Geom {
+            Ty::Geom
+        } else {
+            Ty::Str
+        };
+        Ok(MakeEntry {
+            key,
+            value: Some(self.rhs(ctx, ty, ty.name())?),
+        })
+    }
+
+    fn property_key(&mut self, convert: bool, line: usize) -> Result<MakeKey> {
+        match self.peek() {
+            Tok::P("::") => {
+                self.next();
+                self.special_property(convert, line)
+            }
+            Tok::Word(_) if matches!(self.peek_at(1), Tok::P("::")) => {
+                let from = self.ident("Variable")?;
+                self.next();
+                Ok(MakeKey::Generic { from: Some(from) })
+            }
+            _ => self.property_tag(line),
+        }
+    }
+
+    fn special_property(&mut self, convert: bool, line: usize) -> Result<MakeKey> {
+        if self.is_p("=") {
+            if !convert {
+                return self.static_err(
+                    line,
+                    "The generic tag set property can only be called from convert",
+                );
+            }
+            return Ok(MakeKey::Generic { from: None });
+        }
+        match self.ident("Key")?.as_str() {
+            "id" => Ok(MakeKey::Id),
+            "geom" => Ok(MakeKey::Geom),
+            _ => self.static_err(
+                line,
+                "The only allowed special properties are \"id\" and \"geometry\"",
+            ),
+        }
+    }
+
+    fn property_tag(&mut self, line: usize) -> Result<MakeKey> {
+        let key = self.text("Key")?;
+        match self.peek() {
+            Tok::P("=") => Ok(MakeKey::Tag(key)),
+            Tok::P(":" | "-" | ".") => self.static_err(line, format!("if special character \"{}\" is present in property name then the property name must be in quotes", self.found())),
+            _ => self.static_err(line, "To set a property it must have a value to the right of the equal sign"),
+        }
     }
 
     // --- Expressions (lowest precedence first); all binary operators are
@@ -2916,6 +2921,15 @@ mod tests {
 
     #[test]
     fn make_and_convert_keys() {
+        for q in ["make x a=1,!a;", "node(1); convert x !a,a=2;"] {
+            assert!(
+                parse(q)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("A key cannot be added twice"),
+                "{q}"
+            );
+        }
         let msg = "line 1: static error: For the statement \"set-prop\" in mode \"keytype\"=\"tag\", the attribute \"k\" must be nonempty.";
         for q in [
             "make x \"\"=1;out;",
