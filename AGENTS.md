@@ -94,6 +94,13 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 - Mark randomized or slow tests `#[ignore]` and limit their time and input size. The job "random diffs" runs them.
 - Write your own test queries and data. Do not copy queries from server logs: they can hold private details.
 
+### Complexity
+
+CI runs Lizard 1.26.2 on Rust functions in `src/`, excluding tests. Keep cyclomatic complexity at 10 or
+below. A function already above 10 can keep or lower its score. Moving it to another file or changing
+its signature makes it count as new. To check a branch locally, install `lizard==1.26.2` and run
+`python3 .github/scripts/complexity.py "$(git merge-base HEAD origin/main)"`.
+
 ### Coverage
 
 The job "coverage" runs the tests in a build that counts the lines they reach. Its summary shows the share of
