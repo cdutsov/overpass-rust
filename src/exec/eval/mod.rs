@@ -835,202 +835,164 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
 
     fn call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
         let el = cx.el;
-        let arg_s = |i: usize| -> Result<String> {
-            match args.get(i) {
-                Some(a) => self.s(a, cx),
-                None => Ok(String::new()),
-            }
-        };
-        let s = |v: String| Ok(Some(V::S(v)));
+        Ok(Some(match name {
+            "keys" => V::L(el.map(|e| e.keys().into_iter().map(String::from).collect()).unwrap_or_default()),
+            "geom" => V::G(match el {
+                Some(e) => self.geom(e)?,
+                None => DGeom::Null,
+            }),
+            "pt" => V::G(self.point(args, cx)?),
+            "lstr" | "poly" | "center" | "trace" | "hull" => return self.geometry_call(name, args, cx),
+            _ => V::S(self.string_call(name, args, cx)?),
+        }))
+    }
+
+    fn string_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
         match name {
+            "version" | "timestamp" | "changeset" | "uid" | "user" => self.metadata_call(name, cx.el),
+            "length" | "lat" | "lon" | "is_closed" => self.shape_call(name, cx.el),
+            "per_member" | "per_vertex" => self.per_member(name, args, cx),
+            "pos" | "mtype" | "ref" | "role" | "angle" => self.member_call(name, cx),
+            "number" | "is_number" | "suffix" | "abs" | "date" | "is_date" => {
+                let v = self.string_arg(args.first(), cx)?;
+                Ok(string_function(name, &v))
+            }
+            "lrs_in" | "lrs_isect" | "lrs_union" | "lrs_min" | "lrs_max" => self.list_call(name, args, cx),
+            _ => self.element_call(name, args, cx),
+        }
+    }
+
+    fn list_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
+        let a = self.string_arg(args.first(), cx)?;
+        if matches!(name, "lrs_min" | "lrs_max") {
+            return Ok(if a.is_empty() { String::new() } else { min_max(a.split(';').map(trim_buggy), name == "lrs_max", true) });
+        }
+        let b = self.string_arg(args.get(1), cx)?;
+        Ok(match name {
+            "lrs_in" => lrs_in(&a, &b),
+            "lrs_isect" => lrs_isect(&a, &b),
+            _ => lrs_union(&a, &b),
+        })
+    }
+
+    fn string_arg(&self, arg: Option<&Expr>, cx: Cx) -> Result<String> {
+        match arg {
+            Some(a) => self.s(a, cx),
+            None => Ok(String::new()),
+        }
+    }
+
+    fn element_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
+        let el = cx.el;
+        Ok(match name {
             "t" => {
-                let k = match args.first() {
-                    Some(a) => self.s(a, Cx { pos: None, ..cx })?,
-                    None => String::new(),
-                };
-                s(el.and_then(|e| e.tag(&k)).unwrap_or("").to_string())
+                let k = self.string_arg(args.first(), Cx { pos: None, ..cx })?;
+                el.and_then(|e| e.tag(&k)).unwrap_or("").to_string()
             }
             "is_tag" => {
-                let k = match args.first() {
-                    Some(Expr::Lit(k)) => k.clone(),
-                    Some(a) => self.s(a, cx)?,
-                    None => String::new(),
-                };
-                s(if el.is_some_and(|e| e.tag(&k).is_some()) { "1" } else { "0" }.into())
+                let k = self.string_arg(args.first(), cx)?;
+                if el.is_some_and(|e| e.tag(&k).is_some()) { "1" } else { "0" }.into()
             }
-            "keys" => Ok(Some(V::L(el.map(|e| e.keys().into_iter().map(String::from).collect()).unwrap_or_default()))),
-            "id" => s(el.map(|e| e.key().1.to_string()).unwrap_or_default()),
-            "type" => s(match el {
-                Some(El::N(_)) => "node".into(),
-                Some(El::W(_)) => "way".into(),
-                Some(El::R(_)) => "relation".into(),
-                Some(El::A(_)) => "area".into(),
-                Some(El::D(d)) => d.tname.to_string(),
-                None => String::new(),
-            }),
-            "version" | "timestamp" | "changeset" | "uid" | "user" => {
-                let Some(e) = el else { return s(String::new()) };
-                let Some(m) = self.meta(e)? else { return s(String::new()) };
-                s(match name {
-                    "version" => m.version.to_string(),
-                    "timestamp" => format_timestamp(m.timestamp),
-                    "changeset" => m.changeset.to_string(),
-                    "uid" => m.uid.to_string(),
-                    _ => self.eng.f.user_name(m.uid)?.unwrap_or_default(),
-                })
-            }
-            "count_tags" => s(el.map(|e| e.tag_count()).unwrap_or(0).to_string()),
-            "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => s(count_members(name, args, el).to_string()),
-            "is_closed" => s(match el {
+            "id" => el.map(|e| e.key().1.to_string()).unwrap_or_default(),
+            "type" => element_type(el),
+            "count_tags" => el.map(|e| e.tag_count()).unwrap_or(0).to_string(),
+            "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => count_members(name, args, el).to_string(),
+            _ => return Err(self.eng.abort(format!("Function \"{name}\" not known"))),
+        })
+    }
+
+    fn metadata_call(&self, name: &str, el: Option<El>) -> Result<String> {
+        let Some(e) = el else { return Ok(String::new()) };
+        let Some(m) = self.meta(e)? else { return Ok(String::new()) };
+        Ok(match name {
+            "version" => m.version.to_string(),
+            "timestamp" => format_timestamp(m.timestamp),
+            "changeset" => m.changeset.to_string(),
+            "uid" => m.uid.to_string(),
+            _ => self.eng.f.user_name(m.uid)?.unwrap_or_default(),
+        })
+    }
+
+    fn shape_call(&self, name: &str, el: Option<El>) -> Result<String> {
+        Ok(match name {
+            "is_closed" => match el {
                 Some(El::W(w)) => if !w.nodes.is_empty() && w.nodes.first() == w.nodes.last() { "1" } else { "0" }.into(),
                 _ => "NaW".into(),
-            }),
-            "geom" => match el {
-                Some(e) => Ok(Some(V::G(self.geom(e)?))),
-                None => Ok(Some(V::G(DGeom::Null))),
             },
-            "length" => s(match el {
+            "length" => match el {
                 Some(e @ (El::W(_) | El::R(_))) => fix(geomfn::length(&self.geom(e)?), 3),
                 _ => "0".into(),
-            }),
-            "lat" | "lon" => {
-                let c = match el {
-                    Some(El::A(_)) | None => None,
-                    Some(e) => self.geom(e)?.center(),
-                };
-                s(match c {
-                    Some((la, lo)) => fix(if name == "lat" { la } else { lo }, 7),
-                    None => "NaN".into(),
-                })
-            }
-            "per_member" | "per_vertex" => {
-                let positions: Vec<usize> = match (name, el) {
-                    ("per_member", Some(El::W(w))) => (0..w.nodes.len()).collect(),
-                    ("per_member", Some(El::R(r))) => (0..r.members.len()).collect(),
-                    ("per_vertex", Some(El::W(w))) => {
-                        let n = w.nodes.len();
-                        if n > 2 {
-                            let mut v: Vec<usize> = (1..n - 1).collect();
-                            if w.nodes.first() == w.nodes.last() {
-                                v.push(n - 1);
-                            }
-                            v
-                        } else {
-                            vec![]
-                        }
-                    }
-                    _ => vec![],
-                };
-                let mut parts = Vec::with_capacity(positions.len());
-                let Some(arg) = args.first() else { return s(String::new()) };
-                // Nested calls multiply: three levels on a way of 2000 nodes
-                // are 8 x 10^9 values.
-                let mut bytes = 0u64;
-                for p in positions {
-                    self.tick()?;
-                    let v = self.s(arg, Cx { pos: Some(p), ..cx })?;
-                    bytes += held(&v);
-                    self.hold(held(&v))?;
-                    parts.push(v);
-                }
-                self.release(bytes);
-                s(parts.join(";"))
-            }
-            "pos" => s(cx.pos.map(|p| (p + 1).to_string()).unwrap_or_default()),
-            "mtype" => s(match (el, cx.pos) {
-                (Some(El::W(_)), Some(_)) => "node".into(),
-                (Some(El::R(r)), Some(p)) => r.members.get(p).map(|m| m.mtype.name().to_string()).unwrap_or_default(),
-                _ => String::new(),
-            }),
-            "ref" => s(match (el, cx.pos) {
-                (Some(El::W(w)), Some(p)) => w.nodes.get(p).map(|n| n.to_string()).unwrap_or_default(),
-                (Some(El::R(r)), Some(p)) => r.members.get(p).map(|m| m.id.to_string()).unwrap_or_default(),
-                _ => String::new(),
-            }),
-            "role" => s(match (el, cx.pos) {
-                (Some(El::R(r)), Some(p)) => r.members.get(p).map(|m| m.role.to_string()).unwrap_or_default(),
-                _ => String::new(),
-            }),
-            "angle" => s(match (el, cx.pos) {
-                (Some(e @ El::W(w)), Some(p)) => self.angle(e, w, p)?,
-                _ => String::new(),
-            }),
-            "number" => s({
-                let v = arg_s(0)?;
-                match int(&v) {
-                    Some(i) => i_str(i),
-                    None => match pdbl(&v) {
-                        Some(d) => g14(d),
-                        None => "NaN".into(),
-                    },
-                }
-            }),
-            "is_number" => s({
-                let v = arg_s(0)?;
-                if int(&v).is_some() || pdbl(&v).is_some() { "1" } else { "0" }.into()
-            }),
-            "suffix" => s(num::suffix(&arg_s(0)?)),
-            "abs" => s({
-                let v = arg_s(0)?;
-                match int(&v) {
-                    Some(i) => i_str(if i == i64::MIN { i } else { i.abs() }),
-                    None => match pdbl(&v) {
-                        Some(d) => g14(d.abs()),
-                        None => "NaN".into(),
-                    },
-                }
-            }),
-            "date" => s(date(&arg_s(0)?).map(g14).unwrap_or_else(|| "NaD".into())),
-            "is_date" => s(if date(&arg_s(0)?).is_some() { "1" } else { "0" }.into()),
-            "lrs_in" => s(lrs_in(&arg_s(0)?, &arg_s(1)?)),
-            "lrs_isect" => s(lrs_isect(&arg_s(0)?, &arg_s(1)?)),
-            "lrs_union" => s(lrs_union(&arg_s(0)?, &arg_s(1)?)),
-            "lrs_min" | "lrs_max" => {
-                let l = arg_s(0)?;
-                s(if l.is_empty() { String::new() } else { min_max(l.split(';').map(trim_buggy), name == "lrs_max", true) })
-            }
-            "pt" => {
-                let la = arg_s(0)?;
-                let lo = arg_s(1)?;
-                Ok(Some(V::G(match (dbl(&la), dbl(&lo)) {
-                    (Some(a), Some(o)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&o) => DGeom::Point((a, o)),
-                    _ => DGeom::Null,
-                })))
-            }
-            "lstr" | "poly" | "center" | "trace" | "hull" => {
-                // what the algorithms hold while they run (`thread_hold`)
-                let scope = self.eng.f.limits.mem_scope();
-                let mut gs = Vec::new();
-                for a in args {
-                    if let Some(V::G(g)) = self.eval(a, cx)? {
-                        gs.push(g);
-                    }
-                }
-                let g = match name {
-                    "lstr" => DGeom::LineString(gs.iter().filter_map(|g| g.center()).collect()),
-                    "poly" => geomfn::make_polygon(&gs),
-                    "center" => match gs.first() {
-                        None => return Ok(None),
-                        Some(g) => g.center().map(DGeom::Point).unwrap_or(DGeom::Null),
-                    },
-                    "trace" => match gs.first() {
-                        None => return Ok(None),
-                        Some(g) => geomfn::trace(g),
-                    },
-                    _ => match gs.first() {
-                        None => return Ok(None),
-                        Some(g) => geomfn::hull(g),
-                    },
-                };
-                // Geometry algorithms stop early when the query runs out of
-                // time or memory.
-                self.eng.check()?;
-                self.hold(0)?;
-                drop(scope);
-                Ok(Some(V::G(g)))
-            }
-            _ => Err(self.eng.abort(format!("Function \"{name}\" not known"))),
+            },
+            _ => self.coordinate(name, el)?,
+        })
+    }
+
+    fn coordinate(&self, name: &str, el: Option<El>) -> Result<String> {
+        let c = match el {
+            Some(El::A(_)) | None => None,
+            Some(e) => self.geom(e)?.center(),
+        };
+        Ok(match c {
+            Some((la, lo)) => fix(if name == "lat" { la } else { lo }, 7),
+            None => "NaN".into(),
+        })
+    }
+
+    fn per_member(&self, name: &str, args: &[Expr], cx: Cx) -> Result<String> {
+        let Some(arg) = args.first() else { return Ok(String::new()) };
+        let positions = member_positions(name, cx.el);
+        let mut parts = Vec::with_capacity(positions.len());
+        // Nested calls multiply: three levels on a way of 2000 nodes
+        // are 8 x 10^9 values.
+        let mut bytes = 0u64;
+        for p in positions {
+            self.tick()?;
+            let v = self.s(arg, Cx { pos: Some(p), ..cx })?;
+            bytes += held(&v);
+            self.hold(held(&v))?;
+            parts.push(v);
         }
+        self.release(bytes);
+        Ok(parts.join(";"))
+    }
+
+    fn member_call(&self, name: &str, cx: Cx) -> Result<String> {
+        let Some(p) = cx.pos else { return Ok(String::new()) };
+        Ok(match (name, cx.el) {
+            ("pos", _) => (p + 1).to_string(),
+            ("mtype", Some(El::W(_))) => "node".into(),
+            ("ref", Some(El::W(w))) => w.nodes.get(p).map(|n| n.to_string()).unwrap_or_default(),
+            ("angle", Some(e @ El::W(w))) => self.angle(e, w, p)?,
+            (_, Some(El::R(r))) => relation_member(name, r.members.get(p)),
+            _ => String::new(),
+        })
+    }
+
+    fn point(&self, args: &[Expr], cx: Cx) -> Result<DGeom> {
+        let la = self.string_arg(args.first(), cx)?;
+        let lo = self.string_arg(args.get(1), cx)?;
+        Ok(match (dbl(&la), dbl(&lo)) {
+            (Some(a), Some(o)) if (-90.0..=90.0).contains(&a) && (-180.0..=180.0).contains(&o) => DGeom::Point((a, o)),
+            _ => DGeom::Null,
+        })
+    }
+
+    fn geometry_call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
+        // what the algorithms hold while they run (`thread_hold`)
+        let scope = self.eng.f.limits.mem_scope();
+        let mut gs = Vec::new();
+        for a in args {
+            if let Some(V::G(g)) = self.eval(a, cx)? {
+                gs.push(g);
+            }
+        }
+        let Some(g) = geometry_function(name, &gs) else { return Ok(None) };
+        // Geometry algorithms stop early when the query runs out of
+        // time or memory.
+        self.eng.check()?;
+        self.hold(0)?;
+        drop(scope);
+        Ok(Some(V::G(g)))
     }
 
     fn angle(&self, e: El, w: &Way, p: usize) -> Result<String> {
@@ -1066,6 +1028,71 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         let deg = (prod.acos() / (std::f64::consts::PI / 2.0) * 90.0).copysign(cw);
         Ok(fix(deg, 3))
     }
+}
+
+fn element_type(el: Option<El>) -> String {
+    match el {
+        Some(El::N(_)) => "node".into(),
+        Some(El::W(_)) => "way".into(),
+        Some(El::R(_)) => "relation".into(),
+        Some(El::A(_)) => "area".into(),
+        Some(El::D(d)) => d.tname.to_string(),
+        None => String::new(),
+    }
+}
+
+fn member_positions(name: &str, el: Option<El>) -> std::ops::Range<usize> {
+    match (name, el) {
+        ("per_member", Some(El::W(w))) => 0..w.nodes.len(),
+        ("per_member", Some(El::R(r))) => 0..r.members.len(),
+        ("per_vertex", Some(El::W(w))) if w.nodes.len() > 2 => {
+            let n = w.nodes.len();
+            let end = if w.nodes.first() == w.nodes.last() { n } else { n - 1 };
+            1..end
+        }
+        _ => 0..0,
+    }
+}
+
+fn relation_member(name: &str, member: Option<&Member>) -> String {
+    let Some(m) = member else { return String::new() };
+    match name {
+        "mtype" => m.mtype.name().to_string(),
+        "ref" => m.id.to_string(),
+        "role" => m.role.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn string_function(name: &str, v: &str) -> String {
+    match name {
+        "number" | "abs" => number_string(v, name == "abs"),
+        "is_number" => if int(v).is_some() || pdbl(v).is_some() { "1" } else { "0" }.into(),
+        "suffix" => num::suffix(v),
+        "date" => date(v).map(g14).unwrap_or_else(|| "NaD".into()),
+        "is_date" => if date(v).is_some() { "1" } else { "0" }.into(),
+        _ => unreachable!("unknown string function {name}"),
+    }
+}
+
+fn number_string(v: &str, abs: bool) -> String {
+    if let Some(i) = int(v) {
+        return i_str(if abs { i.wrapping_abs() } else { i });
+    }
+    match pdbl(v) {
+        Some(d) => g14(if abs { d.abs() } else { d }),
+        None => "NaN".into(),
+    }
+}
+
+fn geometry_function(name: &str, gs: &[DGeom]) -> Option<DGeom> {
+    Some(match name {
+        "lstr" => DGeom::LineString(gs.iter().filter_map(|g| g.center()).collect()),
+        "poly" => geomfn::make_polygon(gs),
+        "center" => gs.first()?.center().map(DGeom::Point).unwrap_or(DGeom::Null),
+        "trace" => geomfn::trace(gs.first()?),
+        _ => geomfn::hull(gs.first()?),
+    })
 }
 
 /// Binary operators (docs/spec/evaluators.md §4).
