@@ -111,6 +111,56 @@ fn compact_keeps_the_data() {
 }
 
 #[test]
+fn import_options() {
+    let dir = scratch("options");
+    let node = |version: u32, month: u32, lat: u32| format!("<node id=\"1\" version=\"{version}\" timestamp=\"2026-{month:02}-01T00:00:00Z\" lat=\"{lat}\" lon=\"8\"/>");
+    let file = dir.join("in.osm");
+    let file = file.to_str().unwrap();
+    std::fs::write(file, format!("<osm version=\"0.6\">{}{}{}</osm>", node(1, 1, 45), node(2, 3, 46), node(3, 5, 47))).unwrap();
+    let at = |month: u32| ok(&dir, &["query", "-q", &format!("[out:csv(::lat;false)][date:\"2026-{month:02}-15T00:00:00Z\"];node(1);out;")]);
+    let fresh = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(dir.join("db"));
+        ok(&dir, &[&["import", file], args].concat());
+        ok(&dir, &["info"])
+    };
+    assert!(fresh(&["--history"]).contains("attic: 1\n"));
+    assert_eq!([at(1), at(3), at(5)], ["45.0000000\n", "46.0000000\n", "47.0000000\n"]);
+    // version 2 was in effect on that date, version 1 no longer
+    assert!(fresh(&["--since", "2026-04-01"]).contains("attic: 1\n"));
+    assert_eq!([at(1), at(4), at(5)], ["", "46.0000000\n", "47.0000000\n"]);
+
+    std::fs::write(file, format!("<osm version=\"0.6\">{}</osm>", node(3, 5, 47))).unwrap();
+    assert!(fresh(&["--attic"]).contains("attic: 1\n"));
+    let info = fresh(&["--meta", "no", "--since", ""]);
+    assert!(info.contains("meta: no\n") && !info.contains("attic: "), "{info}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_compacts_a_sparse_database() {
+    let dir = scratch("sparse");
+    let (file, diff) = (dir.join("in.osm"), dir.join("diff.osc"));
+    // text that does not compress: an import compacts from 16 MiB of free pages on
+    let mut x = 1u64;
+    let mut noise = || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        format!("{x:016x}")
+    };
+    let nodes: String = (1..=60_000).map(|i| format!("<node id=\"{i}\" version=\"1\" timestamp=\"2026-01-01T00:00:00Z\" lat=\"{:.4}\" lon=\"8.1\"><tag k=\"name\" v=\"{}\"/></node>", 47.0 + i as f64 * 1e-4, (0..25).map(|_| noise()).collect::<String>())).collect();
+    std::fs::write(&file, format!("<osm version=\"0.6\">{nodes}</osm>")).unwrap();
+    let import = |f: &Path| text(&overpass(&dir, &["import", f.to_str().unwrap()]).output().unwrap()).1;
+    let size = || std::fs::metadata(dir.join("db/data.mdb")).unwrap().len();
+    assert!(!import(&file).contains("compacted"));
+    let before = size();
+    let gone: String = (1000..=60_000).map(|i| format!("<node id=\"{i}\" version=\"2\" timestamp=\"2026-02-01T00:00:00Z\"/>")).collect();
+    std::fs::write(&diff, format!("<osmChange version=\"0.6\"><delete>{gone}</delete></osmChange>")).unwrap();
+    let err = import(&diff);
+    assert!(err.contains("compacted ") && size() < before / 2, "{} of {before} bytes: {err}", size());
+    assert_eq!(ok(&dir, &["query", "-q", "[out:csv(::count;false)];node(46,7,54,9);out count;"]), "999\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn check_ways_reports_and_repairs() {
     let dir = scratch("ways");
     std::fs::write(dir.join("in.osm"), data(5)).unwrap();
