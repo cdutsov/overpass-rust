@@ -999,12 +999,7 @@ impl EdgeRows {
         let rows_of = |a: &IP, b: &IP, s: u32| ((a.0.min(b.0) - y0) >> s) as usize..=((a.0.max(b.0) - y0) >> s) as usize;
         let mut rows = rows.clamp(1, span);
         loop {
-            // the least s with rows of 2^s latitudes covering the span in
-            // at most `rows` rows
-            let mut s = 0u32;
-            while rows << s < span {
-                s += 1;
-            }
+            let s = Self::row_shift(rows, span);
             let total: u64 = edges.iter().map(|(a, b)| (((a.0.max(b.0) - y0) >> s) - ((a.0.min(b.0) - y0) >> s) + 1) as u64).sum();
             if total > budget && rows > 1 {
                 rows = (rows / 2).max(1);
@@ -1030,6 +1025,15 @@ impl EdgeRows {
             }
             return EdgeRows { y0, y1, s, #[cfg(test)] h: 1 << s, start, ids };
         }
+    }
+
+    /// The least s with rows of 2^s latitudes covering `span` in at most `rows` rows.
+    fn row_shift(rows: i64, span: i64) -> u32 {
+        let mut s = 0;
+        while rows << s < span {
+            s += 1;
+        }
+        s
     }
 
     fn row(&self, k: usize) -> &[u32] {
