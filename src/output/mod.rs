@@ -91,6 +91,26 @@ pub enum Item<'a> {
     },
 }
 
+impl<'a> Item<'a> {
+    fn name_and_id(&self) -> (&'a str, Id) {
+        match *self {
+            Item::Node(n) => ("node", n.id),
+            Item::Way(w) => ("way", w.id),
+            Item::Relation(r) => ("relation", r.id),
+            Item::Derived { tname, id, .. } => (tname, id),
+        }
+    }
+
+    fn tags(&self) -> TagList<'a> {
+        match *self {
+            Item::Node(n) => TagList::Sorted(&n.tags),
+            Item::Way(w) => TagList::Sorted(&w.tags),
+            Item::Relation(r) => TagList::Sorted(&r.tags),
+            Item::Derived { tags, .. } => tags,
+        }
+    }
+}
+
 /// Tags of any element kind: sorted OSM tags or ordered derived tags.
 #[derive(Clone, Copy)]
 pub enum TagList<'a> {
@@ -863,12 +883,7 @@ impl<W: Write> Printer<W> {
     // ------------------------------------------------------------------ XML
 
     fn xml_item(b: &mut Vec<u8>, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) {
-        let (name, id): (&str, Id) = match item {
-            Item::Node(n) => ("node", n.id),
-            Item::Way(w) => ("way", w.id),
-            Item::Relation(r) => ("relation", r.id),
-            Item::Derived { tname, id, .. } => (tname, *id),
-        };
+        let (name, id) = item.name_and_id();
         b.extend_from_slice(b"  <");
         b.extend_from_slice(name.as_bytes());
         if fl & ID != 0 {
@@ -991,13 +1006,7 @@ impl<W: Write> Printer<W> {
             }
         }
         if fl & TAGS != 0 {
-            let tags: TagList = match item {
-                Item::Node(n) => TagList::Sorted(&n.tags),
-                Item::Way(w) => TagList::Sorted(&w.tags),
-                Item::Relation(r) => TagList::Sorted(&r.tags),
-                Item::Derived { tags, .. } => *tags,
-            };
-            for (k, v) in tags.iter() {
+            for (k, v) in item.tags().iter() {
                 child(b, &mut open);
                 b.extend_from_slice(b"    <tag k=\"");
                 escape_xml(k, b);
@@ -1018,182 +1027,34 @@ impl<W: Write> Printer<W> {
     // ----------------------------------------------------------------- JSON
 
     fn json_item(b: &mut Vec<u8>, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) {
-        let (tname, id): (&str, Id) = match item {
-            Item::Node(n) => ("node", n.id),
-            Item::Way(w) => ("way", w.id),
-            Item::Relation(r) => ("relation", r.id),
-            Item::Derived { tname, id, .. } => (tname, *id),
-        };
-        b.extend_from_slice(b"{\n  \"type\": \"");
-        b.extend_from_slice(tname.as_bytes());
-        b.push(b'"');
-        if fl & ID != 0 {
-            b.extend_from_slice(b",\n  \"id\": ");
-            put_u64(b, id);
-        }
-        if let Item::Node(n) = item {
-            if fl & ANY_POS != 0 {
-                b.extend_from_slice(b",\n  \"lat\": ");
-                put_lat(b, n.pos.y);
-                b.extend_from_slice(b",\n  \"lon\": ");
-                put_lon(b, n.pos.ilon());
-            }
-        }
-        if !matches!(item, Item::Derived { .. }) && fl & META != 0 {
-            if let Some(m) = meta {
-                b.extend_from_slice(b",\n  \"timestamp\": \"");
-                put_timestamp(b, m.meta.timestamp);
-                b.extend_from_slice(b"\",\n  \"version\": ");
-                put_u64(b, m.meta.version as u64);
-                b.extend_from_slice(b",\n  \"changeset\": ");
-                put_u64(b, m.meta.changeset);
-                if let Some(u) = m.user {
-                    b.extend_from_slice(b",\n  \"user\": \"");
-                    escape_json(u, b);
-                    b.push(b'"');
-                }
-                b.extend_from_slice(b",\n  \"uid\": ");
-                put_u64(b, m.meta.uid as u64);
-            }
+        json_head(b, item, fl);
+        if fl & META != 0
+            && !matches!(item, Item::Derived { .. })
+            && let Some(m) = meta
+        {
+            json_meta(b, m);
         }
         match item {
             Item::Node(_) => {}
-            Item::Way(w) => {
-                json_bounds_center(b, fl, geom);
-                if fl & NDS != 0 && !w.nodes.is_empty() {
-                    b.extend_from_slice(b",\n  \"nodes\": [");
-                    for (i, nd) in w.nodes.iter().enumerate() {
-                        if i > 0 {
-                            b.push(b',');
-                        }
-                        b.extend_from_slice(b"\n    ");
-                        put_u64(b, *nd);
-                    }
-                    b.extend_from_slice(b"\n  ]");
-                }
-                if fl & GEOMETRY != 0 {
-                    if let Some(pts) = &geom.way_pts {
-                        b.extend_from_slice(b",\n  \"geometry\": [");
-                        for (i, p) in pts.iter().enumerate() {
-                            if i > 0 {
-                                b.push(b',');
-                            }
-                            match p {
-                                Some((lat, lon)) => {
-                                    b.extend_from_slice(b"\n    { \"lat\": ");
-                                    put_f7(b, *lat);
-                                    b.extend_from_slice(b", \"lon\": ");
-                                    put_f7(b, *lon);
-                                    b.extend_from_slice(b" }");
-                                }
-                                None => b.extend_from_slice(b"\n    null"),
-                            }
-                        }
-                        b.extend_from_slice(b"\n  ]");
-                    }
-                }
-            }
-            Item::Relation(r) => {
-                json_bounds_center(b, fl, geom);
-                if fl & MEMBERS != 0 && !r.members.is_empty() {
-                    b.extend_from_slice(b",\n  \"members\": [");
-                    for (i, m) in r.members.iter().enumerate() {
-                        if i > 0 {
-                            b.push(b',');
-                        }
-                        b.extend_from_slice(b"\n    {\n      \"type\": \"");
-                        b.extend_from_slice(m.mtype.name().as_bytes());
-                        b.extend_from_slice(b"\",\n      \"ref\": ");
-                        put_u64(b, m.id);
-                        b.extend_from_slice(b",\n      \"role\": \"");
-                        escape_json(&m.role, b);
-                        b.push(b'"');
-                        let mg = if fl & GEOMETRY != 0 {
-                            geom.members.as_ref().and_then(|v| v.get(i))
-                        } else {
-                            None
-                        };
-                        match mg {
-                            Some(MemberGeom::Node(Some((lat, lon)))) => {
-                                b.extend_from_slice(b",\n      \"lat\": ");
-                                put_f7(b, *lat);
-                                b.extend_from_slice(b",\n      \"lon\": ");
-                                put_f7(b, *lon);
-                            }
-                            Some(MemberGeom::Way(pts)) => {
-                                b.extend_from_slice(b",\n      \"geometry\": [");
-                                let pts: &[Option<LatLon>] = if pts.len() > 1 { pts } else { &[] };
-                                for (j, p) in pts.iter().enumerate() {
-                                    if j > 0 {
-                                        b.push(b',');
-                                    }
-                                    match p {
-                                        Some((lat, lon)) => {
-                                            b.extend_from_slice(b"\n         { \"lat\": ");
-                                            put_f7(b, *lat);
-                                            b.extend_from_slice(b", \"lon\": ");
-                                            put_f7(b, *lon);
-                                            b.extend_from_slice(b" }");
-                                        }
-                                        None => b.extend_from_slice(b"\n         null"),
-                                    }
-                                }
-                                b.extend_from_slice(b"\n      ]");
-                            }
-                            _ => {}
-                        }
-                        b.extend_from_slice(b"\n    }");
-                    }
-                    b.extend_from_slice(b"\n  ]");
-                }
-            }
-            Item::Derived { .. } => {
-                if let Some(d) = &geom.derived {
-                    if fl & GEOMETRY != 0 && d.center().is_some() {
-                        b.extend_from_slice(b",\n  \"geometry\": ");
-                        json_dgeom(b, d, "  ");
-                    } else if fl & BOUNDS != 0
-                        && let Some(bb) = d.bounds()
-                    {
-                        let (s, w, n, e) = (F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
-                        w!(
-                            b,
-                            ",\n  \"geometry\": {{\n    \"type\": \"Polygon\",\n    \"coordinates\": [\n      [{w}, {s}],\n      [{e}, {s}],\n      [{e}, {n}],\n      [{w}, {n}],\n      [{w}, {s}]\n    ]\n  }}"
-                        );
-                    } else if fl & CENTER != 0 {
-                        if let Some(c) = d.center() {
-                            w!(
-                                b,
-                                ",\n  \"geometry\": {{\n    \"type\": \"Point\",\n    \"coordinates\": [ {}, {} ]\n  }}",
-                                F7(c.1),
-                                F7(c.0)
-                            );
-                        }
-                    }
-                }
-            }
+            Item::Way(w) => json_way(b, w, fl, geom),
+            Item::Relation(r) => json_relation(b, r, fl, geom),
+            Item::Derived { .. } => json_derived(b, fl, geom),
         }
-        if fl & TAGS != 0 {
-            let tags: TagList = match item {
-                Item::Node(n) => TagList::Sorted(&n.tags),
-                Item::Way(w) => TagList::Sorted(&w.tags),
-                Item::Relation(r) => TagList::Sorted(&r.tags),
-                Item::Derived { tags, .. } => *tags,
-            };
-            if !tags.is_empty() {
-                b.extend_from_slice(b",\n  \"tags\": {");
-                for (i, (k, v)) in tags.iter().enumerate() {
-                    if i > 0 {
-                        b.push(b',');
-                    }
+        let tags = item.tags();
+        if fl & TAGS != 0 && !tags.is_empty() {
+            json_list(
+                b,
+                b",\n  \"tags\": {",
+                tags.iter(),
+                b"\n  }",
+                |b, (k, v)| {
                     b.extend_from_slice(b"\n    \"");
                     escape_json(k, b);
                     b.extend_from_slice(b"\": \"");
                     escape_json(v, b);
                     b.push(b'"');
-                }
-                b.extend_from_slice(b"\n  }");
-            }
+                },
+            );
         }
         b.extend_from_slice(b"\n}");
     }
@@ -1208,12 +1069,7 @@ impl<W: Write> Printer<W> {
         geom: &GeomOut,
         meta: Option<&MetaOut>,
     ) {
-        let (tname, id, tags): (&str, Id, TagList) = match item {
-            Item::Node(n) => ("node", n.id, TagList::Sorted(&n.tags)),
-            Item::Way(w) => ("way", w.id, TagList::Sorted(&w.tags)),
-            Item::Relation(r) => ("relation", r.id, TagList::Sorted(&r.tags)),
-            Item::Derived { tname, id, tags } => (tname, *id, *tags),
-        };
+        let ((tname, id), tags) = (item.name_and_id(), item.tags());
         let center: Option<LatLon> = if fl & ANY_POS == 0 {
             None
         } else {
@@ -1445,6 +1301,158 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
 }
 
 /// C++ `print_geometry` for derived elements (JSON).
+/// `open`, the items with commas between them, `close`.
+fn json_list<T>(
+    b: &mut Vec<u8>,
+    open: &[u8],
+    items: impl IntoIterator<Item = T>,
+    close: &[u8],
+    mut put: impl FnMut(&mut Vec<u8>, T),
+) {
+    b.extend_from_slice(open);
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            b.push(b',');
+        }
+        put(b, item);
+    }
+    b.extend_from_slice(close);
+}
+
+fn json_head(b: &mut Vec<u8>, item: &Item, fl: u32) {
+    let (tname, id) = item.name_and_id();
+    b.extend_from_slice(b"{\n  \"type\": \"");
+    b.extend_from_slice(tname.as_bytes());
+    b.push(b'"');
+    if fl & ID != 0 {
+        b.extend_from_slice(b",\n  \"id\": ");
+        put_u64(b, id);
+    }
+    if fl & ANY_POS != 0
+        && let Item::Node(n) = item
+    {
+        b.extend_from_slice(b",\n  \"lat\": ");
+        put_lat(b, n.pos.y);
+        b.extend_from_slice(b",\n  \"lon\": ");
+        put_lon(b, n.pos.ilon());
+    }
+}
+
+fn json_meta(b: &mut Vec<u8>, m: &MetaOut) {
+    b.extend_from_slice(b",\n  \"timestamp\": \"");
+    put_timestamp(b, m.meta.timestamp);
+    b.extend_from_slice(b"\",\n  \"version\": ");
+    put_u64(b, m.meta.version as u64);
+    b.extend_from_slice(b",\n  \"changeset\": ");
+    put_u64(b, m.meta.changeset);
+    if let Some(u) = m.user {
+        b.extend_from_slice(b",\n  \"user\": \"");
+        escape_json(u, b);
+        b.push(b'"');
+    }
+    b.extend_from_slice(b",\n  \"uid\": ");
+    put_u64(b, m.meta.uid as u64);
+}
+
+fn json_way(b: &mut Vec<u8>, w: &Way, fl: u32, geom: &GeomOut) {
+    json_bounds_center(b, fl, geom);
+    if fl & NDS != 0 && !w.nodes.is_empty() {
+        json_list(b, b",\n  \"nodes\": [", &w.nodes, b"\n  ]", |b, nd| {
+            b.extend_from_slice(b"\n    ");
+            put_u64(b, *nd);
+        });
+    }
+    if fl & GEOMETRY != 0
+        && let Some(pts) = &geom.way_pts
+    {
+        json_points(b, b",\n  \"geometry\": [", pts, b"\n    ", b"\n  ]");
+    }
+}
+
+fn json_points(b: &mut Vec<u8>, open: &[u8], pts: &[Option<LatLon>], indent: &[u8], close: &[u8]) {
+    json_list(b, open, pts, close, |b, p| {
+        b.extend_from_slice(indent);
+        match p {
+            Some((lat, lon)) => put_parts(b, [b"{ \"lat\": ", b", \"lon\": "], [*lat, *lon], b" }"),
+            None => b.extend_from_slice(b"null"),
+        }
+    });
+}
+
+fn json_relation(b: &mut Vec<u8>, r: &Relation, fl: u32, geom: &GeomOut) {
+    json_bounds_center(b, fl, geom);
+    if fl & MEMBERS == 0 || r.members.is_empty() {
+        return;
+    }
+    let geoms = geom
+        .members
+        .as_deref()
+        .filter(|_| fl & GEOMETRY != 0)
+        .unwrap_or_default();
+    json_list(
+        b,
+        b",\n  \"members\": [",
+        r.members.iter().enumerate(),
+        b"\n  ]",
+        |b, (i, m)| json_member(b, m, geoms.get(i)),
+    );
+}
+
+fn json_member(b: &mut Vec<u8>, m: &Member, geom: Option<&MemberGeom>) {
+    b.extend_from_slice(b"\n    {\n      \"type\": \"");
+    b.extend_from_slice(m.mtype.name().as_bytes());
+    b.extend_from_slice(b"\",\n      \"ref\": ");
+    put_u64(b, m.id);
+    b.extend_from_slice(b",\n      \"role\": \"");
+    escape_json(&m.role, b);
+    b.push(b'"');
+    match geom {
+        Some(MemberGeom::Node(Some((lat, lon)))) => put_parts(
+            b,
+            [b",\n      \"lat\": ", b",\n      \"lon\": "],
+            [*lat, *lon],
+            b"",
+        ),
+        Some(MemberGeom::Way(pts)) => {
+            let pts = if pts.len() > 1 { &pts[..] } else { &[] };
+            json_points(
+                b,
+                b",\n      \"geometry\": [",
+                pts,
+                b"\n         ",
+                b"\n      ]",
+            );
+        }
+        _ => {}
+    }
+    b.extend_from_slice(b"\n    }");
+}
+
+fn json_derived(b: &mut Vec<u8>, fl: u32, geom: &GeomOut) {
+    let Some(d) = &geom.derived else { return };
+    if fl & GEOMETRY != 0 && d.center().is_some() {
+        b.extend_from_slice(b",\n  \"geometry\": ");
+        json_dgeom(b, d, "  ");
+    } else if fl & BOUNDS != 0
+        && let Some(bb) = d.bounds()
+    {
+        let (s, w, n, e) = (F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
+        w!(
+            b,
+            ",\n  \"geometry\": {{\n    \"type\": \"Polygon\",\n    \"coordinates\": [\n      [{w}, {s}],\n      [{e}, {s}],\n      [{e}, {n}],\n      [{w}, {n}],\n      [{w}, {s}]\n    ]\n  }}"
+        );
+    } else if fl & CENTER != 0
+        && let Some(c) = d.center()
+    {
+        w!(
+            b,
+            ",\n  \"geometry\": {{\n    \"type\": \"Point\",\n    \"coordinates\": [ {}, {} ]\n  }}",
+            F7(c.1),
+            F7(c.0)
+        );
+    }
+}
+
 fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
     if let Some(parts) = g.components() {
         w!(
