@@ -153,13 +153,21 @@ impl Plan {
     }
 }
 
+type SpatialInputs<'a> = (
+    &'a [std::rc::Rc<super::area::AreaCtx>],
+    &'a [(AroundSource, f64)],
+);
+
+fn only_node(types: &Types) -> bool {
+    types.node && !types.way && !types.relation && !types.area && !types.derived
+}
+
 /// A single criterion that the C++ parser turns into its own statement;
 /// those ignore the global bbox.
 fn is_standalone(types: &Types, filters: &[Filter]) -> bool {
     if filters.len() != 1 {
         return false;
     }
-    let only_node = types.node && !types.way && !types.relation && !types.area && !types.derived;
     let single = [
         types.node,
         types.way,
@@ -173,7 +181,7 @@ fn is_standalone(types: &Types, filters: &[Filter]) -> bool {
         == 1;
     let nwr = types.node && types.way && types.relation;
     match &filters[0] {
-        Filter::BBox(_) | Filter::Around { .. } | Filter::Poly(_) => only_node,
+        Filter::BBox(_) | Filter::Around { .. } | Filter::Poly(_) => only_node(types),
         Filter::Ids(_) => single && !types.area && !types.derived,
         Filter::Recurse { .. } => !nwr,
         _ => false,
@@ -605,78 +613,132 @@ fn matches_geometry(
 
 impl<'s, W: Write> Engine<'s, W> {
     pub fn query(&mut self, types: &Types, filters: &[Filter]) -> Result<Set> {
-        // `node(pivot.s)` alone is the standalone pivot statement: it returns
-        // nodes, ways and relations (C++ quirk); the global bbox does not apply.
-        if let [Filter::Pivot(set)] = filters {
-            if types.node && !types.way && !types.relation && !types.area && !types.derived {
-                let inp = self.get(set);
-                let mut r = self.pivot(&inp)?;
-                let current: Vec<Way> = inp
-                    .ways
-                    .iter()
-                    .filter(|w| w.expires == NOW)
-                    .cloned()
-                    .collect();
-                r.ways = super::set::merge(&r.ways, &current);
-                return Ok(r);
-            }
+        if let [Filter::Pivot(set)] = filters
+            && only_node(types)
+        {
+            return self.standalone_pivot(set);
         }
-        let mut filters = filters.to_vec();
-        if !is_standalone(types, &filters) {
-            if let Some(b) = self.settings.bbox {
-                if b.south <= b.north {
-                    filters.push(Filter::BBox(b));
-                }
-            }
-        }
+        let filters = self.with_global_bbox(types, filters);
         let plan = Plan::new(&filters)?;
         let mut out = Set::default();
-        // Area polygons and around sources are shared by all element types.
-        let mut area_ctxs = Vec::new();
-        let mut arounds = Vec::new();
-        if types.node || types.way || types.relation || types.area {
-            for (set, id) in &plan.areas {
-                area_ctxs.push(self.shared_area_ctx(set, *id)?);
-            }
-            for (input, radius, points) in &plan.arounds {
-                let mut src = self.around_source(input, points)?;
-                // a source of a million ways takes seconds to index
-                self.check()?;
-                src.prepare(*radius);
-                self.check()?;
-                arounds.push((src, *radius));
-            }
-        }
-        let pre = (&area_ctxs[..], &arounds[..]);
-        if types.node {
-            out.nodes = self.query_type::<Node>(&plan, pre)?;
-        }
-        if types.way {
-            out.ways = self.query_type::<Way>(&plan, pre)?;
-        }
-        if types.relation {
-            // The nodes and ways of a statement with one `around` clause
-            // and nothing else (`nwr(around.p:3000)`) are those the member
-            // path looks for.
-            let found =
-                (types.node && types.way && matches!(&filters[..], [Filter::Around { .. }]))
-                    .then_some((&out.nodes[..], &out.ways[..]));
-            out.rels = match self.rel_spatial_by_members(&filters, &arounds, found)? {
-                Some(rplan) => self.query_type::<Relation>(&rplan, (&area_ctxs[..], &[]))?,
-                None => self.query_type::<Relation>(&plan, pre)?,
-            };
-        }
-        if types.area {
-            out.areas = self.query_areas(&plan)?;
-            // `area` queries also return matching closed ways.
-            let mut ways = self.query_type::<Way>(&plan, pre)?;
-            ways.retain(|w| !w.nodes.is_empty() && w.nodes.first() == w.nodes.last());
-            out.ways = super::set::merge(&out.ways, &ways);
-        }
+        self.query_elements(types, &filters, &plan, &mut out)?;
         if types.derived {
             out.derived = self.query_derived(&plan)?;
         }
         Ok(out)
+    }
+
+    fn with_global_bbox<'a>(&self, types: &Types, filters: &'a [Filter]) -> Cow<'a, [Filter]> {
+        let mut filters = Cow::Borrowed(filters);
+        if let Some(b) = self.settings.bbox
+            && b.south <= b.north
+            && !is_standalone(types, &filters)
+        {
+            filters.to_mut().push(Filter::BBox(b));
+        }
+        filters
+    }
+
+    // `node(pivot.s)` alone returns nodes, ways and relations (C++ quirk).
+    // The global bbox does not apply.
+    fn standalone_pivot(&mut self, set: &str) -> Result<Set> {
+        let inp = self.get(set);
+        let mut out = self.pivot(&inp)?;
+        let current: Vec<_> = inp
+            .ways
+            .iter()
+            .filter(|w| w.expires == NOW)
+            .cloned()
+            .collect();
+        out.ways = super::set::merge(&out.ways, &current);
+        Ok(out)
+    }
+
+    // Area polygons and around sources are shared by all element types.
+    fn query_elements(
+        &mut self,
+        types: &Types,
+        filters: &[Filter],
+        plan: &Plan,
+        out: &mut Set,
+    ) -> Result<()> {
+        if !(types.node || types.way || types.relation || types.area) {
+            return Ok(());
+        }
+        let mut area_ctxs = Vec::new();
+        for (set, id) in &plan.areas {
+            area_ctxs.push(self.shared_area_ctx(set, *id)?);
+        }
+        let arounds = self.prepare_arounds(plan)?;
+        self.select_elements(types, filters, plan, (&area_ctxs, &arounds), out)
+    }
+
+    fn select_elements(
+        &mut self,
+        types: &Types,
+        filters: &[Filter],
+        plan: &Plan,
+        pre: SpatialInputs<'_>,
+        out: &mut Set,
+    ) -> Result<()> {
+        if types.node {
+            out.nodes = self.query_type::<Node>(plan, pre)?;
+        }
+        if types.way {
+            out.ways = self.query_type::<Way>(plan, pre)?;
+        }
+        if types.relation {
+            out.rels = self.query_relations(types, filters, plan, pre, out)?;
+        }
+        if types.area {
+            self.query_area_elements(plan, pre, out)?;
+        }
+        Ok(())
+    }
+
+    fn prepare_arounds(&self, plan: &Plan) -> Result<Vec<(AroundSource, f64)>> {
+        let mut arounds = Vec::new();
+        for (input, radius, points) in &plan.arounds {
+            let mut src = self.around_source(input, points)?;
+            // A source of a million ways takes seconds to index.
+            self.check()?;
+            src.prepare(*radius);
+            self.check()?;
+            arounds.push((src, *radius));
+        }
+        Ok(arounds)
+    }
+
+    fn query_relations(
+        &mut self,
+        types: &Types,
+        filters: &[Filter],
+        plan: &Plan,
+        pre: SpatialInputs<'_>,
+        out: &Set,
+    ) -> Result<Vec<Relation>> {
+        // With a single around clause the member path can reuse the nodes
+        // and ways already selected by this statement.
+        let found = (types.node && types.way && matches!(filters, [Filter::Around { .. }]))
+            .then_some((&out.nodes[..], &out.ways[..]));
+        match self.rel_spatial_by_members(filters, pre.1, found)? {
+            Some(rplan) => self.query_type::<Relation>(&rplan, (pre.0, &[])),
+            None => self.query_type::<Relation>(plan, pre),
+        }
+    }
+
+    fn query_area_elements(
+        &mut self,
+        plan: &Plan,
+        pre: SpatialInputs<'_>,
+        out: &mut Set,
+    ) -> Result<()> {
+        out.areas = self.query_areas(plan)?;
+        // `area` queries also return matching closed ways.
+        let mut ways = self.query_type::<Way>(plan, pre)?;
+        ways.retain(|w| !w.nodes.is_empty() && w.nodes.first() == w.nodes.last());
+        out.ways = super::set::merge(&out.ways, &ways);
+        Ok(())
     }
 
     /// The polygons of an `(area.set:id)` clause, built once for the
@@ -1128,7 +1190,7 @@ impl<'s, W: Write> Engine<'s, W> {
     fn query_type<T: QElem>(
         &mut self,
         plan: &Plan,
-        (area_ctxs, arounds): (&[std::rc::Rc<super::area::AreaCtx>], &[(AroundSource, f64)]),
+        (area_ctxs, arounds): SpatialInputs<'_>,
     ) -> Result<Vec<T>> {
         let (mut cands, meta_tested) = self.query_candidates::<T>(plan, area_ctxs, arounds)?;
         self.check()?;
@@ -3863,6 +3925,8 @@ mod tests {
                 format!("[bbox:48.84,2.34,48.86,2.36];nwr{around};out ids;"),
                 Some("read"),
             ),
+            (format!("nr{around};out ids;"), Some("read")),
+            (format!("wr{around};out ids;"), Some("read")),
         ];
         let mut outs = Vec::new();
         for (q, from) in cases {
