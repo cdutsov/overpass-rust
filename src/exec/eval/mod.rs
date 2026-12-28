@@ -870,138 +870,63 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         args: &[Expr],
         cx: Cx,
     ) -> Result<Option<V>> {
-        let Some(s) = self.set_of(set) else {
-            return Ok(if name == "count" {
-                Some(V::S("0".into()))
-            } else {
-                None
-            });
-        };
+        let set = self.set_of(set);
         if name == "count" {
-            let what = match args.first() {
-                Some(Expr::Lit(w)) => w.as_str(),
-                _ => "",
-            };
-            let (n, w, r, d) = (
-                s.nodes.len(),
-                s.ways.len(),
-                s.rels.len(),
-                s.areas.len() + s.derived.len(),
-            );
-            let c = match what {
-                "nodes" => n,
-                "ways" => w,
-                "relations" => r,
-                "deriveds" => d,
-                "nwr" => n + w + r,
-                "nw" => n + w,
-                "wr" => w + r,
-                "nr" => n + r,
-                _ => 0,
-            };
-            return Ok(Some(V::S(c.to_string())));
+            let n = set.map_or(0, |s| count(&s, args.first()));
+            return Ok(Some(V::S(n.to_string())));
         }
-        let Some(arg) = args.first() else {
+        let (Some(set), Some(arg)) = (set, args.first()) else {
             return Ok(None);
         };
         if self.null_task(arg) {
             return Ok(None);
         }
-        let els = ordered(&s);
+        let els = ordered(&set);
         self.prefetch(&els, [arg])?;
         if name == "gcat" {
-            let mut parts = Vec::new();
-            for el in &els {
-                self.tick()?;
-                if let Some(V::G(g)) = self.eval(
-                    arg,
-                    Cx {
-                        el: Some(*el),
-                        pos: None,
-                        key: cx.key,
-                    },
-                )? {
-                    parts.push(g);
-                }
-            }
-            return Ok(if parts.is_empty() {
-                None
-            } else {
-                Some(V::G(DGeom::Collection(parts)))
-            });
+            return self.collection(arg, &els, cx.key);
         }
-        let mut vals = Vec::with_capacity(els.len());
-        let mut bytes = 0u64;
-        for el in &els {
+        match combined(name, &self.values(arg, &els, cx.key)?) {
+            Some(v) => Ok(Some(V::S(v))),
+            None => Err(self.eng.abort(format!("Function \"{name}\" not known"))),
+        }
+    }
+
+    /// The geometries of `arg` for the elements, as one collection.
+    fn collection(&self, arg: &Expr, els: &[El], key: Option<&str>) -> Result<Option<V>> {
+        let mut parts = Vec::new();
+        for &el in els {
             self.tick()?;
-            let v = self.s(
-                arg,
-                Cx {
-                    el: Some(*el),
-                    pos: None,
-                    key: cx.key,
-                },
-            )?;
+            let cx = Cx {
+                el: Some(el),
+                pos: None,
+                key,
+            };
+            if let Some(V::G(g)) = self.eval(arg, cx)? {
+                parts.push(g);
+            }
+        }
+        Ok((!parts.is_empty()).then_some(V::G(DGeom::Collection(parts))))
+    }
+
+    /// The value of `arg` for each element.
+    fn values(&self, arg: &Expr, els: &[El], key: Option<&str>) -> Result<Vec<String>> {
+        let mut vals = Vec::with_capacity(els.len());
+        let mut bytes = 0;
+        for &el in els {
+            self.tick()?;
+            let cx = Cx {
+                el: Some(el),
+                pos: None,
+                key,
+            };
+            let v = self.s(arg, cx)?;
             bytes += held(&v);
             self.hold(held(&v))?;
             vals.push(v);
         }
         self.release(bytes);
-        Ok(Some(V::S(match name {
-            "u" => {
-                let mut res: Option<&str> = None;
-                for v in &vals {
-                    if v.is_empty() {
-                        continue;
-                    }
-                    match res {
-                        None => res = Some(v),
-                        Some(r) if r != v => {
-                            res = Some(MULTIPLE);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                res.unwrap_or("").to_string()
-            }
-            "set" => {
-                let mut v: Vec<&str> = vals
-                    .iter()
-                    .map(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                v.sort_unstable();
-                v.dedup();
-                v.join(";")
-            }
-            "min" | "max" => min_max(vals.iter().map(|s| s.as_str()), name == "max", false),
-            "sum" => {
-                let mut ty = 0; // 0 int, 1 double, 2 string
-                let mut l: i64 = 0;
-                let mut d: f64 = 0.0;
-                for v in &vals {
-                    if ty == 0 {
-                        match int(v) {
-                            Some(i) => l = l.wrapping_add(i),
-                            None => ty = 1,
-                        }
-                    }
-                    if ty <= 1 {
-                        match dbl(v) {
-                            Some(x) => d += x,
-                            None => ty = 2,
-                        }
-                    }
-                }
-                match ty {
-                    0 => i_str(l),
-                    1 => g14(d),
-                    _ => "NaN".into(),
-                }
-            }
-            _ => return Err(self.eng.abort(format!("Function \"{name}\" not known"))),
-        })))
+        Ok(vals)
     }
 
     fn call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
@@ -1371,6 +1296,70 @@ pub fn binary(op: BinOp, l: &str, r: &str) -> String {
             (Some(a), Some(c)) => g14(a / c),
             _ => "NaN".into(),
         },
+    }
+}
+
+/// `count(...)` of a set.
+fn count(s: &Set, what: Option<&Expr>) -> usize {
+    let Some(Expr::Lit(what)) = what else {
+        return 0;
+    };
+    let (n, w, r) = (s.nodes.len(), s.ways.len(), s.rels.len());
+    match what.as_str() {
+        "nodes" => n,
+        "ways" => w,
+        "relations" => r,
+        "deriveds" => s.areas.len() + s.derived.len(),
+        "nwr" => n + w + r,
+        "nw" => n + w,
+        "wr" => w + r,
+        "nr" => n + r,
+        _ => 0,
+    }
+}
+
+/// The result of an aggregator for these values, None if its name is not known.
+fn combined(name: &str, vals: &[String]) -> Option<String> {
+    let vals = vals.iter().map(String::as_str);
+    Some(match name {
+        "u" => common_value(vals),
+        "set" => value_set(vals),
+        "min" | "max" => min_max(vals, name == "max", false),
+        "sum" => sum(vals),
+        _ => return None,
+    })
+}
+
+/// The value that all non-empty values have (`u`).
+fn common_value<'a>(vals: impl Iterator<Item = &'a str>) -> String {
+    let mut vals = vals.filter(|v| !v.is_empty());
+    let first = vals.next().unwrap_or("");
+    if vals.all(|v| v == first) {
+        first.to_string()
+    } else {
+        MULTIPLE.to_string()
+    }
+}
+
+fn value_set<'a>(vals: impl Iterator<Item = &'a str>) -> String {
+    let mut vals: Vec<&str> = vals.filter(|v| !v.is_empty()).collect();
+    vals.sort_unstable();
+    vals.dedup();
+    vals.join(";")
+}
+
+/// The sum as an integer if all values are integers, else as a double.
+fn sum<'a>(vals: impl Iterator<Item = &'a str> + Clone) -> String {
+    let whole = vals
+        .clone()
+        .try_fold(0i64, |sum, v| Some(sum.wrapping_add(int(v)?)));
+    if let Some(sum) = whole {
+        return i_str(sum);
+    }
+    let mut vals = vals.map(dbl);
+    match vals.try_fold(0.0, |sum, v| Some(sum + v?)) {
+        Some(sum) => g14(sum),
+        None => "NaN".into(),
     }
 }
 
@@ -1887,6 +1876,41 @@ mod tests {
         for (op, l, r, want) in cases {
             assert_eq!(binary(op, l, r), want, "{l:?} {op:?} {r:?}");
         }
+    }
+
+    #[test]
+    fn aggregator_vectors() {
+        let cases: [(&str, &[&str], &str); 16] = [
+            ("u", &[], ""),
+            ("u", &["", "a", "", "a"], "a"),
+            ("u", &["a", "", "b"], MULTIPLE),
+            ("u", &["1", "1.0"], MULTIPLE),
+            ("set", &["b", "", "a", "b", "10", "9"], "10;9;a;b"),
+            ("min", &["10", "9", "a"], "10"),
+            ("max", &["10", "9"], "10"),
+            ("sum", &[], "0"),
+            ("sum", &["1", "010", "0x10"], "27"),
+            ("sum", &["9223372036854775807", "1"], "-9223372036854775808"),
+            ("sum", &["1", "2.5", "3"], "6.5"),
+            (
+                "sum",
+                &["9223372036854775807", "0.5"],
+                "9.2233720368548e+18",
+            ),
+            ("sum", &["-0.0"], "0"),
+            ("sum", &["1", "a"], "NaN"),
+            ("sum", &["1", ""], "NaN"),
+            ("sum", &["1.5", "", "2"], "NaN"),
+        ];
+        for (name, vals, want) in cases {
+            let vals: Vec<String> = vals.iter().map(|v| v.to_string()).collect();
+            assert_eq!(
+                combined(name, &vals).as_deref(),
+                Some(want),
+                "{name} {vals:?}"
+            );
+        }
+        assert_eq!(combined("avg", &[]), None);
     }
 
     #[test]

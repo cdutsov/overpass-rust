@@ -73,7 +73,7 @@ pub struct AreaDb {
     /// The block tiles as rectangles, one per area and tile (`tile_rects`).
     by_tile: std::sync::OnceLock<Vec<Rect>>,
     /// Node tiles inside an area as a whole, by block tile (`fine_rects`).
-    inside: FxHashMap<u32, [u16; 16]>,
+    inside: FxHashMap<u32, NodeTiles>,
     /// `ranges_for` of `rects` for nodes, and for ways and relations (the
     /// same cells), once computed (`ranges`): the ranges of a country
     /// come from tens of thousands of rectangles, and the relation test
@@ -288,6 +288,99 @@ const FINE_RECTS: usize = 1024;
 /// are marked: the pieces of the way test are rounded to whole units.
 const FINE_MARGIN: i64 = 4;
 
+/// Node tiles of a block tile: bit `column` of row `row`.
+type NodeTiles = [u16; 16];
+
+/// The bits of the columns `c0..=c1`.
+fn columns(c0: u32, c1: u32) -> u16 {
+    (((1u32 << (c1 - c0 + 1)) - 1) << c0) as u16
+}
+
+/// Whether a polyline of an area ends inside the block tile or on its south
+/// edge, and the end is not matched by another polyline (`AreaDb::fine_rects`).
+fn has_open_end((south, west): IC, blocks: &[Block]) -> bool {
+    let on_edge = |&(lat, lon): &IC| {
+        lat == south + 0xfffff
+            || lon == west
+            || lon == west + 0xfffff
+            || lon.unsigned_abs() == 1_800_000_000
+    };
+    let mut ends: Vec<IC> = blocks
+        .iter()
+        .flat_map(|b| [b.pts.first(), b.pts.last()])
+        .flatten()
+        .filter(|e| !on_edge(e))
+        .copied()
+        .collect();
+    ends.sort_unstable();
+    ends.chunk_by(|a, b| a == b).any(|g| g.len() % 2 == 1)
+}
+
+/// Marks the node tiles in the bounding box of a segment. None when the
+/// segment does not lie in the block tile.
+fn mark_segment((south, west): IC, p: IC, q: IC, tiles: &mut NodeTiles) -> Option<()> {
+    let span = |a: i64, b: i64, base: i64| {
+        let (lo, hi) = (a.min(b) - base, a.max(b) - base);
+        let tile = |v: i64| (v >> 16).clamp(0, 15) as u32;
+        (lo >= 0 && hi <= 0xfffff).then(|| (tile(lo - FINE_MARGIN), tile(hi + FINE_MARGIN)))
+    };
+    let (r0, r1) = span(p.0 as i64, q.0 as i64, south as i64)?;
+    let (c0, c1) = span(p.1 as i64, q.1 as i64, west as i64)?;
+    for row in &mut tiles[r0 as usize..=r1 as usize] {
+        *row |= columns(c0, c1);
+    }
+    Some(())
+}
+
+/// The node tiles that a segment of the areas passes. None when a line has
+/// an open end or does not lie in the block tile.
+fn border_tiles(tile: u32, areas: &[(u32, Vec<Block>)]) -> Option<NodeTiles> {
+    let corner = areageom::tile_sw(tile);
+    let mut tiles = NodeTiles::default();
+    for (_, blocks) in areas {
+        if has_open_end(corner, blocks) {
+            return None;
+        }
+        for b in blocks {
+            if let [p] = b.pts[..] {
+                mark_segment(corner, p, p, &mut tiles)?;
+            }
+            for w in b.pts.windows(2) {
+                mark_segment(corner, w[0], w[1], &mut tiles)?;
+            }
+        }
+    }
+    Some(tiles)
+}
+
+/// Adds the node tiles as rectangles: runs of columns, equal runs of
+/// consecutive rows joined.
+fn add_rects(tile: u32, tiles: NodeTiles, out: &mut Vec<Rect>) {
+    let block = tile_rect(tile);
+    let first = out.len();
+    for (r, mut row) in tiles.into_iter().enumerate() {
+        let y0 = block.y0 + ((r as u32) << 16);
+        while row != 0 {
+            let c0 = row.trailing_zeros();
+            let c1 = c0 + (row >> c0).trailing_ones() - 1;
+            row &= !columns(c0, c1);
+            let run = Rect {
+                y0,
+                x0: block.x0 + (c0 << 16),
+                y1: y0 + 0xffff,
+                x1: block.x0 + (c1 << 16) + 0xffff,
+            };
+            let above = out[first..]
+                .iter_mut()
+                .find(|o| (o.x0, o.x1, o.y1 + 1) == (run.x0, run.x1, run.y0));
+            match above {
+                Some(o) => o.y1 = run.y1,
+                None => out.push(run),
+            }
+        }
+    }
+}
+
 impl AreaDb {
     /// Rectangles of the DB areas that follow the node tiles: a block tile
     /// is 16 x 16 node tiles, and an area fills a part of the block tiles at
@@ -318,143 +411,50 @@ impl AreaDb {
     fn fine_rects(
         &self,
         check: impl Fn() -> Result<()>,
-    ) -> Result<(Option<Vec<Rect>>, FxHashMap<u32, [u16; 16]>)> {
-        let mut inside: FxHashMap<u32, [u16; 16]> = FxHashMap::default();
-        if self.tiles.is_empty() || self.tiles.len() > FINE_TILES {
+    ) -> Result<(Option<Vec<Rect>>, FxHashMap<u32, NodeTiles>)> {
+        let mut inside: FxHashMap<u32, NodeTiles> = FxHashMap::default();
+        let blocks = self.tiles.len();
+        if !(1..=FINE_TILES).contains(&blocks) {
             return Ok((None, inside));
         }
+        let most = FINE_RECTS.max(2 * blocks);
         let mut out: Vec<Rect> = Vec::new();
-        let mut too_many = false;
-        let mut kept = 0usize;
+        let mut kept = 0;
         for (tile, areas) in self.tiles.iter() {
+            check()?;
             // every tile is read here: on-demand areas have more tiles
-            let Some(areas) = areas.get() else {
+            let Some(mut tiles) = areas.get().and_then(|areas| border_tiles(tile, areas)) else {
                 return Ok((None, FxHashMap::default()));
             };
-            check()?;
-            let (south, west) = areageom::tile_sw(tile);
-            let (south, west) = (south as i64, west as i64);
-            for (_, blocks) in areas {
-                let mut ends: Vec<IC> = Vec::new();
-                for b in blocks {
-                    if let (Some(&f), Some(&l)) = (b.pts.first(), b.pts.last()) {
-                        for e in [f, l] {
-                            let (la, lo) = (e.0 as i64, e.1 as i64);
-                            if la != south + 0xfffff
-                                && lo != west
-                                && lo != west + 0xfffff
-                                && e.1.unsigned_abs() != 1_800_000_000
-                            {
-                                ends.push(e);
-                            }
-                        }
-                    }
-                }
-                ends.sort_unstable();
-                if ends.chunk_by(|a, b| a == b).any(|g| g.len() % 2 == 1) {
-                    return Ok((None, FxHashMap::default()));
-                }
-            }
-            let mut rows = [0u16; 16];
-            let mut mark = |lat0: i64, lat1: i64, lon0: i64, lon1: i64| -> bool {
-                if lat0 < south || lat1 > south + 0xfffff || lon0 < west || lon1 > west + 0xfffff {
-                    return false;
-                }
-                let sub = |v: i64, base: i64| ((v - base) >> 16).clamp(0, 15) as usize;
-                let (r0, r1) = (
-                    sub(lat0 - FINE_MARGIN, south),
-                    sub(lat1 + FINE_MARGIN, south),
-                );
-                let (c0, c1) = (sub(lon0 - FINE_MARGIN, west), sub(lon1 + FINE_MARGIN, west));
-                let bits = (((1u32 << (c1 - c0 + 1)) - 1) << c0) as u16;
-                for row in &mut rows[r0..=r1] {
-                    *row |= bits;
-                }
-                true
-            };
-            for (_, blocks) in areas {
-                for b in blocks {
-                    if let [p] = b.pts.as_slice() {
-                        if !mark(p.0 as i64, p.0 as i64, p.1 as i64, p.1 as i64) {
-                            return Ok((None, FxHashMap::default()));
-                        }
-                    }
-                    for w in b.pts.windows(2) {
-                        let (p, q) = (w[0], w[1]);
-                        if !mark(
-                            p.0.min(q.0) as i64,
-                            p.0.max(q.0) as i64,
-                            p.1.min(q.1) as i64,
-                            p.1.max(q.1) as i64,
-                        ) {
-                            return Ok((None, FxHashMap::default()));
-                        }
-                    }
-                }
-            }
-            let mut whole = [0u16; 16];
-            for (r, row) in rows.iter_mut().enumerate() {
-                for c in 0..16 {
-                    if *row >> c & 1 == 0 {
-                        let centre = (
-                            (south + ((r as i64) << 16) + 0x8000) as u32,
-                            (west + ((c as i64) << 16) + 0x8000) as i32,
-                        );
-                        if self.point(centre, true) == Some(true) {
-                            *row |= 1 << c;
-                            whole[r] |= 1 << c;
-                        }
-                    }
-                }
-            }
-            if whole.iter().any(|w| *w != 0) {
+            let whole = self.tiles_inside(tile, &tiles);
+            if whole != NodeTiles::default() {
                 inside.insert(tile, whole);
             }
-            kept += rows.iter().map(|r| r.count_ones() as usize).sum::<usize>();
-            if too_many {
-                continue;
+            for (row, whole) in tiles.iter_mut().zip(whole) {
+                *row |= whole;
+                kept += row.count_ones() as usize;
             }
-            let origin = Pt::from_ilat_ilon(south as u32, west as i32);
-            // rectangles still open at the previous row, by their columns
-            let mut open: Vec<(usize, usize, usize)> = Vec::new();
-            for (r, row) in rows.iter().enumerate() {
-                let mut next: Vec<(usize, usize, usize)> = Vec::new();
-                let mut c = 0;
-                while c < 16 {
-                    if row >> c & 1 == 0 {
-                        c += 1;
-                        continue;
-                    }
-                    let c0 = c;
-                    while c < 16 && row >> c & 1 == 1 {
-                        c += 1;
-                    }
-                    let (c1, at) = (c - 1, out.len());
-                    match open.iter().find(|o| o.0 == c0 && o.1 == c1) {
-                        Some(o) => {
-                            out[o.2].y1 = origin.y + ((r as u32) << 16) + 0xffff;
-                            next.push(*o);
-                        }
-                        None => {
-                            out.push(Rect {
-                                y0: origin.y + ((r as u32) << 16),
-                                x0: origin.x + ((c0 as u32) << 16),
-                                y1: origin.y + ((r as u32) << 16) + 0xffff,
-                                x1: origin.x + ((c1 as u32) << 16) + 0xffff,
-                            });
-                            next.push((c0, c1, at));
-                        }
-                    }
-                }
-                open = next;
+            if out.len() <= most {
+                add_rects(tile, tiles, &mut out);
             }
-            too_many = out.len() > FINE_RECTS.max(2 * self.tiles.len());
         }
         // Little left out: the block tiles are fewer rectangles.
-        if too_many || kept * 8 > self.tiles.len() * 256 * 7 {
+        if out.len() > most || kept * 8 > blocks * 256 * 7 {
             return Ok((None, inside));
         }
         Ok((Some(out), inside))
+    }
+
+    /// The node tiles whose centre is in an area, without those in `border`.
+    fn tiles_inside(&self, tile: u32, border: &NodeTiles) -> NodeTiles {
+        let (south, west) = areageom::tile_sw(tile);
+        std::array::from_fn(|r| {
+            let lat = south + ((r as u32) << 16) + 0x8000;
+            (0..16)
+                .filter(|c| border[r] >> c & 1 == 0)
+                .filter(|c| self.point((lat, west + (c << 16) + 0x8000), true) == Some(true))
+                .fold(0, |row, c| row | 1 << c)
+        })
     }
 
     /// The areas with their rectangles and inside tiles; `rects`: the
@@ -1942,6 +1942,40 @@ mod tests {
         );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rectangles of one block tile: runs of node tiles, joined over rows.
+    #[test]
+    fn node_tiles_become_rectangles() {
+        let tile = areageom::block_tile(ilat(47.1), ilon(9.5));
+        let (south, west) = areageom::tile_sw(tile);
+        let at = |row: u32, column: i32| (south + (row << 16) + 100, west + (column << 16) + 100);
+        let border = |lines: &[&[IC]]| {
+            let blocks = lines.iter().map(|l| Block::new(l.to_vec())).collect();
+            border_tiles(tile, &[(1, blocks)])
+        };
+        // a ring over two rows, and a point
+        let ring = [at(2, 3), at(3, 3), at(3, 5), at(2, 5), at(2, 3)];
+        let tiles = border(&[&ring, &[at(3, 15)], &[at(3, 15)]]).unwrap();
+        assert_eq!(tiles[1..5], [0, 0b11_1000, 0b1000_0000_0011_1000, 0]);
+        let mut rects = Vec::new();
+        add_rects(tile, tiles, &mut rects);
+        let block = tile_rect(tile);
+        let rect = |r0: u32, r1: u32, c0: u32, c1: u32| Rect {
+            y0: block.y0 + (r0 << 16),
+            x0: block.x0 + (c0 << 16),
+            y1: block.y0 + (r1 << 16) + 0xffff,
+            x1: block.x0 + (c1 << 16) + 0xffff,
+        };
+        assert_eq!(rects, [rect(2, 3, 3, 5), rect(3, 3, 15, 15)]);
+        // from the west edge to the north edge, then with an end inside the tile
+        let north = (south + 0xfffff, west + 100);
+        assert!(border(&[&[(south + 100, west), north]]).is_some());
+        assert!(border(&[&[(south + 100, west), at(1, 1)]]).is_none());
+        // two lines that meet inside the tile
+        assert!(border(&[&[(south + 100, west), at(1, 1)], &[at(1, 1), north]]).is_some());
+        // a line that leaves the tile
+        assert!(border(&[&[at(1, 1), (south - 1, west), at(1, 1)]]).is_none());
     }
 
     /// The rectangles by node tile hold every point the point test passes
