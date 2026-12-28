@@ -28,9 +28,15 @@ pub fn int(s: &str) -> Option<i64> {
         }
         _ => false,
     };
-    let (base, mut j) = if b.get(i) == Some(&b'0') && matches!(b.get(i + 1), Some(b'x' | b'X')) && b.get(i + 2).is_some_and(|c| c.is_ascii_hexdigit()) {
+    let (base, mut j) = if b.get(i) == Some(&b'0')
+        && matches!(b.get(i + 1), Some(b'x' | b'X'))
+        && b.get(i + 2).is_some_and(|c| c.is_ascii_hexdigit())
+    {
         (16u32, i + 2)
-    } else if b.get(i) == Some(&b'0') && matches!(b.get(i + 1), Some(b'b' | b'B')) && matches!(b.get(i + 2), Some(b'0' | b'1')) {
+    } else if b.get(i) == Some(&b'0')
+        && matches!(b.get(i + 1), Some(b'b' | b'B'))
+        && matches!(b.get(i + 2), Some(b'0' | b'1'))
+    {
         // glibc >= 2.38 (C23) accepts binary literals; the reference build does.
         (2, i + 2)
     } else {
@@ -39,7 +45,9 @@ pub fn int(s: &str) -> Option<i64> {
     let start = j;
     let mut v: u128 = 0;
     while j < b.len() {
-        let Some(d) = (b[j] as char).to_digit(base) else { break };
+        let Some(d) = (b[j] as char).to_digit(base) else {
+            break;
+        };
         v = (v * base as u128 + d as u128).min(1 << 64);
         j += 1;
     }
@@ -47,7 +55,11 @@ pub fn int(s: &str) -> Option<i64> {
         return None;
     }
     Some(if neg {
-        if v > 1u128 << 63 { i64::MIN } else { (v as i128).wrapping_neg() as i64 }
+        if v > 1u128 << 63 {
+            i64::MIN
+        } else {
+            (v as i128).wrapping_neg() as i64
+        }
     } else if v > i64::MAX as u128 {
         i64::MAX
     } else {
@@ -69,10 +81,22 @@ fn strtod_prefix(s: &str) -> Option<(f64, usize, bool)> {
         i += 1;
     }
     let rest = &s[i..];
-    let lower: String = rest.chars().take(8).collect::<String>().to_ascii_lowercase();
+    let lower: String = rest
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
     if lower.starts_with("inf") {
         let n = if lower.starts_with("infinity") { 8 } else { 3 };
-        return Some((if neg { f64::NEG_INFINITY } else { f64::INFINITY }, i + n, false));
+        return Some((
+            if neg {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            i + n,
+            false,
+        ));
     }
     if lower.starts_with("nan") {
         let mut n = i + 3;
@@ -198,14 +222,20 @@ pub fn pdbl(s: &str) -> Option<f64> {
 /// Text after a leading number, without the whitespace that follows it.
 pub fn suffix(s: &str) -> String {
     match strtod_prefix(s) {
-        Some((_, n, false)) if n > 0 => s[n..].trim_start_matches(|c: char| c.is_ascii() && is_c_space(c as u8)).to_string(),
+        Some((_, n, false)) if n > 0 => s[n..]
+            .trim_start_matches(|c: char| c.is_ascii() && is_c_space(c as u8))
+            .to_string(),
         _ => String::new(),
     }
 }
 
 fn nan_inf(x: f64) -> Option<String> {
     if x.is_nan() {
-        return Some(if x.is_sign_negative() { "-nan".into() } else { "nan".into() });
+        return Some(if x.is_sign_negative() {
+            "-nan".into()
+        } else {
+            "nan".into()
+        });
     }
     if x.is_infinite() {
         return Some(if x > 0.0 { "inf".into() } else { "-inf".into() });
@@ -219,7 +249,11 @@ pub fn g14(x: f64) -> String {
         return s;
     }
     if x == 0.0 {
-        return if x.is_sign_negative() { "-0".into() } else { "0".into() };
+        return if x.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let sci = format!("{:.13e}", x);
     let (mant, exp) = sci.split_once('e').unwrap();
@@ -232,7 +266,11 @@ pub fn g14(x: f64) -> String {
 }
 
 fn strip_zeros(s: &str) -> &str {
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s }
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s
+    }
 }
 
 /// `printf("%.{p}f", x)`.
@@ -275,7 +313,11 @@ pub fn date(s: &str) -> Option<f64> {
         return None;
     }
     Some(
-        y as f64 + mo as f64 / 16.0 + d as f64 / (16.0 * 32.0) + h as f64 / (16.0 * 32.0 * 32.0) + mi as f64 / (16.0 * 32.0 * 32.0 * 64.0)
+        y as f64
+            + mo as f64 / 16.0
+            + d as f64 / (16.0 * 32.0)
+            + h as f64 / (16.0 * 32.0 * 32.0)
+            + mi as f64 / (16.0 * 32.0 * 32.0 * 64.0)
             + se as f64 / (16.0 * 32.0 * 32.0 * 64.0 * 64.0),
     )
 }
@@ -326,7 +368,18 @@ mod tests {
 
     #[test]
     fn suffix_cases() {
-        for (i, o) in [("", ""), ("1e100", ""), ("5.5m", "m"), ("200 ", ""), ("40 m/s", "m/s"), ("4 2", "2"), ("3,14", ",14"), ("1e", "e"), ("9 3/4", "3/4"), ("abc", "")] {
+        for (i, o) in [
+            ("", ""),
+            ("1e100", ""),
+            ("5.5m", "m"),
+            ("200 ", ""),
+            ("40 m/s", "m/s"),
+            ("4 2", "2"),
+            ("3,14", ",14"),
+            ("1e", "e"),
+            ("9 3/4", "3/4"),
+            ("abc", ""),
+        ] {
             assert_eq!(suffix(i), o, "{i}");
         }
     }
@@ -372,7 +425,10 @@ mod tests {
     fn dates() {
         assert_eq!(date("2006").map(g14), Some("2006".into()));
         assert_eq!(date("2012-09-13").map(g14), Some("2012.587890625".into()));
-        assert_eq!(date("2013-01-02T12:30:45Z").map(g14), Some("2013.0671679527".into()));
+        assert_eq!(
+            date("2013-01-02T12:30:45Z").map(g14),
+            Some("2013.0671679527".into())
+        );
         assert_eq!(date("christmas_day"), None);
     }
 }

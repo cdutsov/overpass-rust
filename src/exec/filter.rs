@@ -23,12 +23,16 @@ fn posix_class(name: &str, ci: bool) -> Option<&'static str> {
         "lower" => r"[\p{Lowercase}\x{1C5}\x{1C8}\x{1CB}\x{1F2}]",
         "digit" => "[0-9]",
         "xdigit" => "[0-9A-Fa-f]",
-        "space" => r"[\t-\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2028}\x{2029}\x{205F}\x{3000}]",
+        "space" => {
+            r"[\t-\r \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{2028}\x{2029}\x{205F}\x{3000}]"
+        }
         "blank" => r"[\t \x{1680}\x{2000}-\x{2006}\x{2008}-\x{200A}\x{205F}\x{3000}]",
         "cntrl" => r"[\x00-\x1F\x7F-\x9F\x{2028}\x{2029}]",
         "print" => r"[^\p{Cn}\p{Cc}\p{Zl}\p{Zp}]",
         "graph" => r"[[^\p{Cn}\p{Cc}\p{Zs}\p{Zl}\p{Zp}]\x{A0}\x{2007}\x{202F}]",
-        "punct" => r"[[[^\p{Cn}\p{Cc}\p{Zs}\p{Zl}\p{Zp}]--[\p{Alphabetic}\p{Nd}]]\x{A0}\x{2007}\x{202F}]",
+        "punct" => {
+            r"[[[^\p{Cn}\p{Cc}\p{Zs}\p{Zl}\p{Zp}]--[\p{Alphabetic}\p{Nd}]]\x{A0}\x{2007}\x{202F}]"
+        }
         _ => return None,
     })
 }
@@ -43,7 +47,9 @@ fn class_of(text: &str) -> Option<ClassUnicode> {
         HirKind::Literal(l) => {
             let mut it = std::str::from_utf8(&l.0).ok()?.chars();
             let c = it.next()?;
-            it.next().is_none().then(|| ClassUnicode::new([ClassUnicodeRange::new(c, c)]))
+            it.next()
+                .is_none()
+                .then(|| ClassUnicode::new([ClassUnicodeRange::new(c, c)]))
         }
         _ => None,
     }
@@ -72,14 +78,20 @@ fn class_text(set: &ClassUnicode) -> String {
 fn fold_case(set: &mut ClassUnicode) {
     static CASED: std::sync::OnceLock<ClassUnicode> = std::sync::OnceLock::new();
     let mut cased = set.clone();
-    cased.intersect(CASED.get_or_init(|| class_of(r"\p{Changes_When_Casemapped}").expect("letters with another case")));
+    cased.intersect(CASED.get_or_init(|| {
+        class_of(r"\p{Changes_When_Casemapped}").expect("letters with another case")
+    }));
     cased.case_fold_simple();
     set.union(&cased);
 }
 
 /// `[...]` as `[^...]` when `neg`.
 fn negated(neg: bool, class: &str) -> String {
-    if neg { format!("[^{}", &class[1..]) } else { class.to_string() }
+    if neg {
+        format!("[^{}", &class[1..])
+    } else {
+        class.to_string()
+    }
 }
 
 /// A literal character, under `ci` the class of what it matches, under
@@ -100,7 +112,11 @@ fn literal(c: char, flags: Flags, words: bool, out: &mut String) {
     if flags.ci {
         set.case_fold_simple();
     }
-    let set: Vec<char> = set.iter().flat_map(|r| r.start()..=r.end()).map(|x| if words { word_sub(x).unwrap_or(x) } else { x }).collect();
+    let set: Vec<char> = set
+        .iter()
+        .flat_map(|r| r.start()..=r.end())
+        .map(|x| if words { word_sub(x).unwrap_or(x) } else { x })
+        .collect();
     if set.len() > 1 {
         out.push('[');
         for x in set {
@@ -120,7 +136,8 @@ fn literal(c: char, flags: Flags, words: bool, out: &mut String) {
 fn word_diff() -> &'static (ClassUnicode, Vec<u32>) {
     static D: std::sync::OnceLock<(ClassUnicode, Vec<u32>)> = std::sync::OnceLock::new();
     D.get_or_init(|| {
-        let d = class_of(r"[[\p{M}\p{Pc}\p{Join_Control}]--[\p{Alphabetic}\p{Nd}_]]").expect("word difference class");
+        let d = class_of(r"[[\p{M}\p{Pc}\p{Join_Control}]--[\p{Alphabetic}\p{Nd}_]]")
+            .expect("word difference class");
         let mut rank = Vec::with_capacity(d.ranges().len());
         let mut n = 0u32;
         for r in d.ranges() {
@@ -162,14 +179,24 @@ fn word_sub(c: char) -> Option<char> {
 /// at their substitutes, the substitutes of the others out.
 fn word_class(set: &ClassUnicode) -> ClassUnicode {
     let (d, rank) = word_diff();
-    let last = d.ranges().last().map_or(0, |r| rank[rank.len() - 1] + r.end() as u32 - r.start() as u32);
-    let subs = ClassUnicode::new([ClassUnicodeRange::new(char::from_u32(WORD_SUB).unwrap(), char::from_u32(WORD_SUB + last).unwrap())]);
+    let last = d.ranges().last().map_or(0, |r| {
+        rank[rank.len() - 1] + r.end() as u32 - r.start() as u32
+    });
+    let subs = ClassUnicode::new([ClassUnicodeRange::new(
+        char::from_u32(WORD_SUB).unwrap(),
+        char::from_u32(WORD_SUB + last).unwrap(),
+    )]);
     let mut inside = set.clone();
     inside.intersect(d);
     let mut m = set.clone();
     m.difference(d);
     m.difference(&subs);
-    m.union(&ClassUnicode::new(inside.ranges().iter().filter_map(|r| Some(ClassUnicodeRange::new(word_sub(r.start())?, word_sub(r.end())?)))));
+    m.union(&ClassUnicode::new(inside.ranges().iter().filter_map(|r| {
+        Some(ClassUnicodeRange::new(
+            word_sub(r.start())?,
+            word_sub(r.end())?,
+        ))
+    })));
     m
 }
 
@@ -238,7 +265,12 @@ fn bracket(chars: &[char], i: &mut usize, flags: Flags) -> Option<(String, Vec<&
             *i += 2;
             continue;
         }
-        if matches!(d, '\\' | '[' | '&' | '~' | '^' | '-') && !(d == '-' && chars.get(*i + 1) != Some(&']') && out.len() > start && !out.ends_with('[')) {
+        if matches!(d, '\\' | '[' | '&' | '~' | '^' | '-')
+            && !(d == '-'
+                && chars.get(*i + 1) != Some(&']')
+                && out.len() > start
+                && !out.ends_with('['))
+        {
             out.push('\\');
         }
         out.push(d);
@@ -249,7 +281,10 @@ fn bracket(chars: &[char], i: &mut usize, flags: Flags) -> Option<(String, Vec<&
     } else if flags != Flags::default() {
         let mut set = class_of(&out)?;
         if flags.accents {
-            let plain: Vec<&str> = accents::changed().filter(|&(c, _)| range_of(&set, c).is_some()).map(|(_, p)| p).collect();
+            let plain: Vec<&str> = accents::changed()
+                .filter(|&(c, _)| range_of(&set, c).is_some())
+                .map(|(_, p)| p)
+                .collect();
             for p in plain {
                 let mut it = p.chars();
                 match (it.next(), it.next()) {
@@ -266,7 +301,17 @@ fn bracket(chars: &[char], i: &mut usize, flags: Flags) -> Option<(String, Vec<&
         }
         out = class_text(&set);
     }
-    Some((negated(neg, &if classes.is_empty() { out } else { format!("[{classes}{out}]") }), long))
+    Some((
+        negated(
+            neg,
+            &if classes.is_empty() {
+                out
+            } else {
+                format!("[{classes}{out}]")
+            },
+        ),
+        long,
+    ))
 }
 
 /// Translate a glibc POSIX extended regular expression into Rust syntax;
@@ -290,7 +335,11 @@ pub fn translate_ere(re: &str, flags: Flags) -> Option<String> {
 /// The translation and whether it has word boundaries.
 fn translate(re: &str, flags: Flags) -> Option<(String, bool)> {
     let (t, words) = translate_with(re, flags, false)?;
-    if words { translate_with(re, flags, true) } else { Some((t, false)) }
+    if words {
+        translate_with(re, flags, true)
+    } else {
+        Some((t, false))
+    }
 }
 
 fn translate_with(re: &str, flags: Flags, words: bool) -> Option<(String, bool)> {
@@ -304,8 +353,16 @@ fn translate_with(re: &str, flags: Flags, words: bool) -> Option<(String, bool)>
             '\\' => {
                 let &n = chars.get(i + 1)?;
                 match n {
-                    'w' | 'W' => put_class(&mut out, &negated(n == 'W', &format!("[_{}]", posix_class("alnum", flags.ci)?)), words)?,
-                    's' | 'S' => put_class(&mut out, &negated(n == 'S', &format!("[{}]", posix_class("space", flags.ci)?)), words)?,
+                    'w' | 'W' => put_class(
+                        &mut out,
+                        &negated(n == 'W', &format!("[_{}]", posix_class("alnum", flags.ci)?)),
+                        words,
+                    )?,
+                    's' | 'S' => put_class(
+                        &mut out,
+                        &negated(n == 'S', &format!("[{}]", posix_class("space", flags.ci)?)),
+                        words,
+                    )?,
                     'b' | 'B' | '<' | '>' => {
                         bounds = true;
                         out.push_str(match n {
@@ -337,9 +394,16 @@ fn translate_with(re: &str, flags: Flags, words: bool) -> Option<(String, bool)>
             // refuses white space inside. Other braces go to the regex crate,
             // which refuses the same forms as glibc (`{}`, `{z}`, `{2`).
             '{' => {
-                let close = chars[i + 1..].iter().position(|&d| d == '}').map(|p| i + 1 + p);
+                let close = chars[i + 1..]
+                    .iter()
+                    .position(|&d| d == '}')
+                    .map(|p| i + 1 + p);
                 match close {
-                    Some(j) if chars[i + 1..j].iter().all(|d| d.is_ascii_digit() || *d == ',' || d.is_whitespace()) => {
+                    Some(j)
+                        if chars[i + 1..j]
+                            .iter()
+                            .all(|d| d.is_ascii_digit() || *d == ',' || d.is_whitespace()) =>
+                    {
                         let inner: String = chars[i + 1..j].iter().collect();
                         if inner.contains(char::is_whitespace) {
                             return None;
@@ -358,7 +422,10 @@ fn translate_with(re: &str, flags: Flags, words: bool) -> Option<(String, bool)>
                     }
                 }
             }
-            _ if (flags.ci && c.is_alphabetic()) || (flags.accents && !c.is_ascii()) || (words && word_sub(c).is_some()) => {
+            _ if (flags.ci && c.is_alphabetic())
+                || (flags.accents && !c.is_ascii())
+                || (words && word_sub(c).is_some()) =>
+            {
                 literal(c, flags, words, &mut out);
                 i += 1;
             }
@@ -384,7 +451,11 @@ pub struct Ere {
 
 impl Ere {
     pub fn is_match(&self, s: &str) -> bool {
-        let plain = if self.accents { accents::plain(s) } else { s.into() };
+        let plain = if self.accents {
+            accents::plain(s)
+        } else {
+            s.into()
+        };
         let s = &*plain;
         if self.words && !s.is_ascii() && s.chars().any(|c| word_sub(c).is_some()) {
             let t: String = s.chars().map(|c| word_sub(c).unwrap_or(c)).collect();
@@ -421,7 +492,11 @@ pub fn compile_regex(re: &str, flags: Flags) -> Result<Ere> {
         .dfa_size_limit(8 << 20)
         .build()
         .map_err(|_| err())?;
-    Ok(Ere { re, words, accents: flags.accents })
+    Ok(Ere {
+        re,
+        words,
+        accents: flags.accents,
+    })
 }
 
 /// Value prefixes up to this many bytes are always kept whole in the tag
@@ -435,16 +510,28 @@ const MAX_PREFIX: usize = 180;
 pub fn anchored_prefixes(re: &Ere) -> Option<Vec<Vec<u8>>> {
     use regex_syntax::hir::Look;
     use regex_syntax::hir::literal::{ExtractKind, Extractor};
-    let hir = regex_syntax::ParserBuilder::new().dot_matches_new_line(true).build().parse(re.as_str()).ok()?;
+    let hir = regex_syntax::ParserBuilder::new()
+        .dot_matches_new_line(true)
+        .build()
+        .parse(re.as_str())
+        .ok()?;
     // `^` without multi-line mode: every match starts at the beginning of the value.
     if !hir.properties().look_set_prefix().contains(Look::Start) {
         return None;
     }
     let seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
-    let mut lits: Vec<Vec<u8>> = seq.literals()?.iter().map(|l| l.as_bytes()[..l.as_bytes().len().min(MAX_PREFIX)].to_vec()).collect();
+    let mut lits: Vec<Vec<u8>> = seq
+        .literals()?
+        .iter()
+        .map(|l| l.as_bytes()[..l.as_bytes().len().min(MAX_PREFIX)].to_vec())
+        .collect();
     // An empty prefix restricts nothing; NUL bytes are stored differently;
     // substitutes of word-difference characters (lead byte F1) are not in values.
-    if lits.is_empty() || lits.iter().any(|l| l.is_empty() || l.contains(&0) || l.contains(&0xF1)) {
+    if lits.is_empty()
+        || lits
+            .iter()
+            .any(|l| l.is_empty() || l.contains(&0) || l.contains(&0xF1))
+    {
         return None;
     }
     if re.accents {
@@ -469,7 +556,10 @@ const MAX_LITERALS: usize = 16;
 /// `k`: `park` has 24 spellings and counts 16. Longer sets, such as most
 /// words of 5 letters and more under `,i`, do not give a prefilter.
 fn literals_fit(v: &[Vec<u8>]) -> bool {
-    let counted: std::collections::BTreeSet<String> = v.iter().map(|l| String::from_utf8_lossy(l).replace('\u{212a}', "k")).collect();
+    let counted: std::collections::BTreeSet<String> = v
+        .iter()
+        .map(|l| String::from_utf8_lossy(l).replace('\u{212a}', "k"))
+        .collect();
     v.iter().all(|l| l.len() >= 3) && counted.len() <= MAX_LITERALS
 }
 
@@ -479,7 +569,11 @@ fn literals_fit(v: &[Vec<u8>]) -> bool {
 /// when they would not tell much (`literals_fit`).
 pub fn required_literals(re: &str) -> Option<Vec<Vec<u8>>> {
     use regex_syntax::hir::literal::{ExtractKind, Extractor};
-    let hir = regex_syntax::ParserBuilder::new().dot_matches_new_line(true).build().parse(re).ok()?;
+    let hir = regex_syntax::ParserBuilder::new()
+        .dot_matches_new_line(true)
+        .build()
+        .parse(re)
+        .ok()?;
     for kind in [ExtractKind::Prefix, ExtractKind::Suffix] {
         let seq = Extractor::new().kind(kind).extract(&hir);
         let Some(lits) = seq.literals() else { continue };
@@ -507,8 +601,18 @@ pub enum TagFilter {
     Ne(String, Vec<String>),
     /// `prefixes`: see `anchored_prefixes` (for the tag index);
     /// `literals`: see `required_literals`.
-    Regex { key: String, re: Ere, neg: bool, prefixes: Option<Vec<Vec<u8>>>, literals: Option<Vec<Vec<u8>>> },
-    KeyRegex { key: Ere, value: Ere, value_prefixes: Option<Vec<Vec<u8>>> },
+    Regex {
+        key: String,
+        re: Ere,
+        neg: bool,
+        prefixes: Option<Vec<Vec<u8>>>,
+        literals: Option<Vec<Vec<u8>>>,
+    },
+    KeyRegex {
+        key: Ere,
+        value: Ere,
+        value_prefixes: Option<Vec<Vec<u8>>>,
+    },
     NotKeyRegex(Ere),
 }
 
@@ -531,18 +635,39 @@ impl TagFilter {
             Filter::NotKey(k) => TagFilter::NotKey(k.clone()),
             Filter::Eq(k, vs) => TagFilter::Eq(k.clone(), vs.clone()),
             Filter::Ne(k, vs) => TagFilter::Ne(k.clone(), vs.clone()),
-            Filter::Regex { key, re, flags, neg } => {
+            Filter::Regex {
+                key,
+                re,
+                flags,
+                neg,
+            } => {
                 let re = compile_regex(re, *flags)?;
                 let prefixes = anchored_prefixes(&re);
-                let literals = if flags.accents { None } else { required_literals(re.as_str()) };
-                TagFilter::Regex { key: key.clone(), re, neg: *neg, prefixes, literals }
+                let literals = if flags.accents {
+                    None
+                } else {
+                    required_literals(re.as_str())
+                };
+                TagFilter::Regex {
+                    key: key.clone(),
+                    re,
+                    neg: *neg,
+                    prefixes,
+                    literals,
+                }
             }
             Filter::KeyRegex { key, value, flags } => {
                 let value = compile_regex(value, *flags)?;
                 let value_prefixes = anchored_prefixes(&value);
-                TagFilter::KeyRegex { key: compile_regex(key, *flags)?, value, value_prefixes }
+                TagFilter::KeyRegex {
+                    key: compile_regex(key, *flags)?,
+                    value,
+                    value_prefixes,
+                }
             }
-            Filter::NotKeyRegex(key) => TagFilter::NotKeyRegex(compile_regex(key, Flags::default())?),
+            Filter::NotKeyRegex(key) => {
+                TagFilter::NotKeyRegex(compile_regex(key, Flags::default())?)
+            }
             _ => return Ok(None),
         }))
     }
@@ -557,7 +682,9 @@ impl TagFilter {
                 let m = tags.values(key).any(|v| re.is_match(v));
                 m != *neg
             }
-            TagFilter::KeyRegex { key, value, .. } => tags.iter().any(|(k, v)| key.is_match(k) && value.is_match(v)),
+            TagFilter::KeyRegex { key, value, .. } => tags
+                .iter()
+                .any(|(k, v)| key.is_match(k) && value.is_match(v)),
             TagFilter::NotKeyRegex(key) => !tags.iter().any(|(k, _)| key.is_match(k)),
         }
     }
@@ -566,10 +693,27 @@ impl TagFilter {
     /// that rules a tag out.
     pub fn need(&self) -> Option<Need<'_>> {
         Some(match self {
-            TagFilter::HasKey(k) => Need { key: KeyTest::Is(k), value: None },
-            TagFilter::Eq(k, vs) => Need { key: KeyTest::Is(k), value: Some(Box::new(|v| listed(vs, v))) },
-            TagFilter::Regex { key, re, neg: false, .. } => Need { key: KeyTest::Is(key), value: Some(Box::new(|v| re.is_match(v))) },
-            TagFilter::KeyRegex { key, value, .. } => Need { key: KeyTest::Passes(Box::new(|k| key.is_match(k))), value: Some(Box::new(|v| value.is_match(v))) },
+            TagFilter::HasKey(k) => Need {
+                key: KeyTest::Is(k),
+                value: None,
+            },
+            TagFilter::Eq(k, vs) => Need {
+                key: KeyTest::Is(k),
+                value: Some(Box::new(|v| listed(vs, v))),
+            },
+            TagFilter::Regex {
+                key,
+                re,
+                neg: false,
+                ..
+            } => Need {
+                key: KeyTest::Is(key),
+                value: Some(Box::new(|v| re.is_match(v))),
+            },
+            TagFilter::KeyRegex { key, value, .. } => Need {
+                key: KeyTest::Passes(Box::new(|k| key.is_match(k))),
+                value: Some(Box::new(|v| value.is_match(v))),
+            },
             _ => return None,
         })
     }
@@ -578,15 +722,27 @@ impl TagFilter {
     /// the filter contains (at least 3 bytes each), or None.
     pub fn value_literals(&self) -> Option<Vec<&[u8]>> {
         match self {
-            TagFilter::Eq(_, vs) if vs.len() <= MAX_LITERALS && vs.iter().all(|v| v.len() >= 3) => Some(vs.iter().map(|v| v.as_bytes()).collect()),
-            TagFilter::Regex { neg: false, literals: Some(l), .. } => Some(l.iter().map(|l| l.as_slice()).collect()),
+            TagFilter::Eq(_, vs) if vs.len() <= MAX_LITERALS && vs.iter().all(|v| v.len() >= 3) => {
+                Some(vs.iter().map(|v| v.as_bytes()).collect())
+            }
+            TagFilter::Regex {
+                neg: false,
+                literals: Some(l),
+                ..
+            } => Some(l.iter().map(|l| l.as_slice()).collect()),
             _ => None,
         }
     }
 
     /// Whether the filter can generate candidates from the tag index.
     pub fn is_positive(&self) -> bool {
-        matches!(self, TagFilter::HasKey(_) | TagFilter::Eq(..) | TagFilter::Regex { neg: false, .. } | TagFilter::KeyRegex { .. })
+        matches!(
+            self,
+            TagFilter::HasKey(_)
+                | TagFilter::Eq(..)
+                | TagFilter::Regex { neg: false, .. }
+                | TagFilter::KeyRegex { .. }
+        )
     }
 }
 
@@ -650,7 +806,9 @@ mod tests {
         let many = "([^[:alnum:]]*x[^[:alpha:]]*y[^[:alnum:]]*){8}";
         assert!(compile_regex(many, true).is_ok());
         // A client word search with 120 classes (6 MB), as glibc compiles it.
-        let words: Vec<String> = (0..60).map(|k| format!("(^|[^[:alnum:]])word{k}([^[:alnum:]]|$)")).collect();
+        let words: Vec<String> = (0..60)
+            .map(|k| format!("(^|[^[:alnum:]])word{k}([^[:alnum:]]|$)"))
+            .collect();
         let words = format!("({})", words.join("|"));
         for ci in [false, true] {
             let r = compile_regex(&words, ci).unwrap();
@@ -663,7 +821,13 @@ mod tests {
 
     #[test]
     fn case_insensitive_pairs() {
-        for (plain, name) in [("zurich", "Zürich"), ("lodz", "Łódź"), ("tromso", "Tromsø"), ("istanbul", "İstanbul"), ("diyarbakir", "Diyarbakır")] {
+        for (plain, name) in [
+            ("zurich", "Zürich"),
+            ("lodz", "Łódź"),
+            ("tromso", "Tromsø"),
+            ("istanbul", "İstanbul"),
+            ("diyarbakir", "Diyarbakır"),
+        ] {
             assert!(!mi(plain, name) && mi(name, name), "{name}");
         }
         assert!(!mi("^ı$", "I") && !mi("^ı$", "i") && !mi("^I$", "ı") && mi("^ı$", "ı"));
@@ -671,12 +835,31 @@ mod tests {
         assert!(mi("^k$", "\u{212a}") && mi("^\u{212a}$", "K") && mi("^k$", "K"));
         assert!(mi("^ω$", "\u{2126}") && mi("^å$", "\u{212b}") && mi("^θ$", "\u{3f4}"));
         assert!(mi("^ß$", "ẞ") && mi("^ẞ$", "ß") && mi("^ß$", "ß") && !mi("^ß$", "ss"));
-        assert!(mi("^σ$", "ς") && mi("^ς$", "Σ") && mi("^µ$", "Μ") && mi("^ǅ$", "ǆ") && mi("^s$", "ſ"));
+        assert!(
+            mi("^σ$", "ς") && mi("^ς$", "Σ") && mi("^µ$", "Μ") && mi("^ǅ$", "ǆ") && mi("^s$", "ſ")
+        );
         assert!(mi("^école$", "ÉCOLE") && mi("^москва$", "МОСКВА") && mi("^ϑ$", "θ"));
-        assert!(mi("^[a-z]$", "ſ") && !mi("^[a-z]$", "ı") && mi("^[A-Z]$", "a") && mi("^[a-z]$", "\u{212a}"));
+        assert!(
+            mi("^[a-z]$", "ſ")
+                && !mi("^[a-z]$", "ı")
+                && mi("^[A-Z]$", "a")
+                && mi("^[a-z]$", "\u{212a}")
+        );
         assert!(mi("^[A-z]$", "q") && mi("^[A-z]$", "_") && mi("^[а-ё]$", "Ж"));
-        assert!(mi("^[^A-Z]$", "ı") && !mi("^[^A-Z]$", "\u{212a}") && !mi("^[^a]$", "A") && mi("^[^ı]$", "I"));
-        assert!(mi("^[ik]$", "I") && mi("^[IK]$", "k") && mi("^[ß]$", "ẞ") && mi("^[é]$", "É") && mi("^[]I-]$", "i") && mi("^[[=i=]]$", "I"));
+        assert!(
+            mi("^[^A-Z]$", "ı")
+                && !mi("^[^A-Z]$", "\u{212a}")
+                && !mi("^[^a]$", "A")
+                && mi("^[^ı]$", "I")
+        );
+        assert!(
+            mi("^[ik]$", "I")
+                && mi("^[IK]$", "k")
+                && mi("^[ß]$", "ẞ")
+                && mi("^[é]$", "É")
+                && mi("^[]I-]$", "i")
+                && mi("^[[=i=]]$", "I")
+        );
         assert!(!mi("^[a-h]$", "I") && !mi("^[à-ÿ]$", "č") && mi("^[à-ÿ]$", "É"));
         assert!(mi("^[0-9a-f]+$", "A1f") && !mi("^[0-9a-f]$", "g"));
         assert!(mi("^\\w+$", "Diyarbakır_1") && !mi("^\\W$", "_") && mi("^\\W$", " "));
@@ -711,44 +894,100 @@ mod tests {
         ] {
             for (ci, expected) in [(false, plain), (true, folded)] {
                 let r = compile_regex(&format!("^{re}$"), ci).unwrap();
-                let found: String = "05-ABZ^_abz".chars().filter(|c| r.is_match(&c.to_string())).collect();
+                let found: String = "05-ABZ^_abz"
+                    .chars()
+                    .filter(|c| r.is_match(&c.to_string()))
+                    .collect();
                 assert_eq!(found, expected, "{re} {ci}");
             }
         }
-        for bad in ["[a^-A]", "[a-[:digit:]]", "[a-[:digit:]z]", "[^A-[:digit:]]", "[a^-[:digit:]]", "[[.a.]-[:digit:]]"] {
-            assert!(compile_regex(bad, false).is_err() && compile_regex(bad, true).is_err(), "{bad}");
+        for bad in [
+            "[a^-A]",
+            "[a-[:digit:]]",
+            "[a-[:digit:]z]",
+            "[^A-[:digit:]]",
+            "[a^-[:digit:]]",
+            "[[.a.]-[:digit:]]",
+        ] {
+            assert!(
+                compile_regex(bad, false).is_err() && compile_regex(bad, true).is_err(),
+                "{bad}"
+            );
         }
     }
 
     #[test]
     fn accents_ignored() {
-        let re = |re: &str, ci: bool| super::compile_regex(re, Flags { ci, accents: true }).unwrap();
+        let re =
+            |re: &str, ci: bool| super::compile_regex(re, Flags { ci, accents: true }).unwrap();
         for (plain, name) in [
-            ("Zurich", "Zürich"), ("Zurich", "Zu\u{308}rich"), ("Lodz", "Łódź"), ("Tromso", "Tromsø"), ("Istanbul", "İstanbul"), ("Diyarbakir", "Diyarbakır"),
-            ("Strasse", "Straße"), ("Αθηνα", "Αθήνα"), ("Орел", "Орёл"), ("Ho Chi Minh", "Hồ Chí Minh"),
+            ("Zurich", "Zürich"),
+            ("Zurich", "Zu\u{308}rich"),
+            ("Lodz", "Łódź"),
+            ("Tromso", "Tromsø"),
+            ("Istanbul", "İstanbul"),
+            ("Diyarbakir", "Diyarbakır"),
+            ("Strasse", "Straße"),
+            ("Αθηνα", "Αθήνα"),
+            ("Орел", "Орёл"),
+            ("Ho Chi Minh", "Hồ Chí Minh"),
         ] {
             let whole = format!("^{plain}$");
-            assert!(re(&whole, false).is_match(name) && re(&format!("^{name}$"), false).is_match(plain), "{name}");
-            assert!(re(&whole.to_lowercase(), true).is_match(name) && !re(&plain.to_lowercase(), false).is_match(name), "{name}");
-            assert!(re(&format!("^{}$", name.to_uppercase()), true).is_match(plain), "{name}");
+            assert!(
+                re(&whole, false).is_match(name) && re(&format!("^{name}$"), false).is_match(plain),
+                "{name}"
+            );
+            assert!(
+                re(&whole.to_lowercase(), true).is_match(name)
+                    && !re(&plain.to_lowercase(), false).is_match(name),
+                "{name}"
+            );
+            assert!(
+                re(&format!("^{}$", name.to_uppercase()), true).is_match(plain),
+                "{name}"
+            );
         }
         assert!(!re("zuerich", true).is_match("Zürich") && !re("か", true).is_match("が"));
         let a = |p: &str, s: &str| re(p, false).is_match(s);
-        assert!(a("^[é]$", "e") && a("^[e]$", "é") && !a("^[^e]$", "é") && !a("^[^é]$", "e") && a("^[à-ÿ]$", "o"));
-        assert!(a("^[ß]$", "ss") && a("^[xß]e$", "ße") && a("^ß+$", "ssß") && a("^e\u{301}+$", "éé") && a("^.$", "e\u{301}"));
-        assert!(a("\\bcafe\\b", "le café") && !a("\\bcafe\\b", "cafés") && a("^[[:alpha:]é]+$", "Zürich"));
+        assert!(
+            a("^[é]$", "e")
+                && a("^[e]$", "é")
+                && !a("^[^e]$", "é")
+                && !a("^[^é]$", "e")
+                && a("^[à-ÿ]$", "o")
+        );
+        assert!(
+            a("^[ß]$", "ss")
+                && a("^[xß]e$", "ße")
+                && a("^ß+$", "ssß")
+                && a("^e\u{301}+$", "éé")
+                && a("^.$", "e\u{301}")
+        );
+        assert!(
+            a("\\bcafe\\b", "le café")
+                && !a("\\bcafe\\b", "cafés")
+                && a("^[[:alpha:]é]+$", "Zürich")
+        );
         assert!(re("KADIKÖY", true).is_match("Kadıköy"));
     }
 
     #[test]
     fn posix_classes_hold_both_cases() {
-        for name in ["alnum", "alpha", "upper", "lower", "digit", "xdigit", "space", "blank", "cntrl", "print", "graph", "punct"] {
+        for name in [
+            "alnum", "alpha", "upper", "lower", "digit", "xdigit", "space", "blank", "cntrl",
+            "print", "graph", "punct",
+        ] {
             let set = class_of(posix_class(name, true).unwrap()).unwrap();
             let mut folded = set.clone();
             folded.case_fold_simple();
             assert_eq!(set, folded, "{name}");
         }
-        assert!(mi("^[[:digit:]a]+$", "1A") && !mi("^[^[:digit:]a]$", "A") && mi("^[a[:digit:]-]+$", "A-1") && !m("^[a[:digit:]-z]$", "b"));
+        assert!(
+            mi("^[[:digit:]a]+$", "1A")
+                && !mi("^[^[:digit:]a]$", "A")
+                && mi("^[a[:digit:]-]+$", "A-1")
+                && !m("^[a[:digit:]-z]$", "b")
+        );
     }
 
     #[test]
@@ -774,21 +1013,43 @@ mod tests {
 
     #[test]
     fn case_insensitive_prefixes_hold_every_match() {
-        assert_eq!(pre("^ki", true), Some(["KI", "Ki", "kI", "ki", "\u{212a}I", "\u{212a}i"].map(String::from).to_vec()));
+        assert_eq!(
+            pre("^ki", true),
+            Some(
+                ["KI", "Ki", "kI", "ki", "\u{212a}I", "\u{212a}i"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
         let mut pairs = 0;
         for c in (0x80..=0x10FFFFu32).filter_map(char::from_u32) {
             let mut set = ClassUnicode::new([ClassUnicodeRange::new(c, c)]);
             set.case_fold_simple();
-            let same: Vec<char> = set.ranges().iter().flat_map(|r| r.start()..=r.end()).collect();
+            let same: Vec<char> = set
+                .ranges()
+                .iter()
+                .flat_map(|r| r.start()..=r.end())
+                .collect();
             if same.len() == 1 {
                 continue;
             }
             let re = compile_regex(&format!("^{c}{c}"), true).unwrap();
-            let (prefixes, literals) = (anchored_prefixes(&re).unwrap(), required_literals(re.as_str()));
+            let (prefixes, literals) = (
+                anchored_prefixes(&re).unwrap(),
+                required_literals(re.as_str()),
+            );
             for x in same {
                 for v in [format!("{c}{x}"), format!("{x}{c}")] {
-                    assert!(re.is_match(&v) && prefixes.iter().any(|p| v.as_bytes().starts_with(p)), "{c} {v}");
-                    assert!(literals.as_ref().is_none_or(|l| l.iter().any(|l| v.as_bytes().starts_with(l))), "{c} {v}");
+                    assert!(
+                        re.is_match(&v) && prefixes.iter().any(|p| v.as_bytes().starts_with(p)),
+                        "{c} {v}"
+                    );
+                    assert!(
+                        literals
+                            .as_ref()
+                            .is_none_or(|l| l.iter().any(|l| v.as_bytes().starts_with(l))),
+                        "{c} {v}"
+                    );
                     pairs += 1;
                 }
             }
@@ -801,16 +1062,34 @@ mod tests {
     /// connector punctuation other than `_` end a word.
     #[test]
     fn word_boundaries_as_glibc() {
-        assert!(m("Cafe\\b", "Cafe\u{301}") && !m("Cafe\\B", "Cafe\u{301}") && m("\\<Cafe\\>", "Cafe\u{301}"));
-        assert!(m("\\bکتاب\\b", "کتاب\u{200c}ها") && m("x\\b", "x\u{203f}y") && m("x\\b", "x\u{200d}y"));
+        assert!(
+            m("Cafe\\b", "Cafe\u{301}")
+                && !m("Cafe\\B", "Cafe\u{301}")
+                && m("\\<Cafe\\>", "Cafe\u{301}")
+        );
+        assert!(
+            m("\\bکتاب\\b", "کتاب\u{200c}ها") && m("x\\b", "x\u{203f}y") && m("x\\b", "x\u{200d}y")
+        );
         assert!(m("น\\b", "น\u{e49}ำ") && !m("\\B", "x\u{203f}y") && m("\\B", "\u{301}"));
-        assert!(m("\\b\u{301}", "e\u{301}") && !m("\u{301}\\b", "e\u{301}") && m("\u{301}\\b", "b\u{301}c"));
-        assert!(m("[\u{301}]\\b", "b\u{301}c") && !m("e.\\b", "e\u{301}") && !m("\\b[^a]\\b", "🍺\u{fe0f} Bar"));
+        assert!(
+            m("\\b\u{301}", "e\u{301}")
+                && !m("\u{301}\\b", "e\u{301}")
+                && m("\u{301}\\b", "b\u{301}c")
+        );
+        assert!(
+            m("[\u{301}]\\b", "b\u{301}c")
+                && !m("e.\\b", "e\u{301}")
+                && !m("\\b[^a]\\b", "🍺\u{fe0f} Bar")
+        );
         // \< is the start and \> the end of a word, not any boundary.
-        assert!(!m("a\\<", "a b") && !m("\\>a", "a b") && m("\\<b", "a b") && m("b\\>", "b\u{301}c"));
+        assert!(
+            !m("a\\<", "a b") && !m("\\>a", "a b") && m("\\<b", "a b") && m("b\\>", "b\u{301}c")
+        );
         assert!(mi("\\bCAFE\\b", "cafe\u{301}") && mi("\\bKADIKÖY\\b", "Kadiköy\u{200c}"));
         // Without boundaries the text is matched as it is.
-        assert!(m("^e\u{301}$", "e\u{301}") && m("^[^[:alnum:]]$", "\u{301}") && m("^.$", "\u{200c}"));
+        assert!(
+            m("^e\u{301}$", "e\u{301}") && m("^[^[:alnum:]]$", "\u{301}") && m("^.$", "\u{200c}")
+        );
         // The tag index prefixes leave out the substitutes.
         assert_eq!(pre("^Cafe\u{301}\\b", false), None);
         assert_eq!(pre("^Cafe\\b", false), Some(vec!["Cafe".to_string()]));
@@ -832,10 +1111,19 @@ mod tests {
         assert!(m("\\.", "."));
         assert!(!m("\\.", "x"));
         // Intervals as glibc reads them.
-        assert!(m("^a{,2}$", "") && m("^a{,2}$", "aa") && !m("^a{,2}$", "aaa") && m("^(ab){,2}$", "abab"));
-        assert!(m("^a{,}$", "aaa") && m("^a{,0}$", "") && !m("^a{,0}$", "a") && m("^a{,2}b$", "aab"));
+        assert!(
+            m("^a{,2}$", "")
+                && m("^a{,2}$", "aa")
+                && !m("^a{,2}$", "aaa")
+                && m("^(ab){,2}$", "abab")
+        );
+        assert!(
+            m("^a{,}$", "aaa") && m("^a{,0}$", "") && !m("^a{,0}$", "a") && m("^a{,2}b$", "aab")
+        );
         assert!(m("^x{1}{2}$", "xx") && mi("^A{,2}$", "aA"));
-        for bad in ["^a{ 2}$", "^a{2 }$", "^a{}$", "^a{2$", "^{$", "{z}", "^a{x}$", "^a{2,1}$", "^a{,2"] {
+        for bad in [
+            "^a{ 2}$", "^a{2 }$", "^a{}$", "^a{2$", "^{$", "{z}", "^a{x}$", "^a{2,1}$", "^a{,2",
+        ] {
             assert!(compile_regex(bad, false).is_err(), "{bad}");
         }
     }
@@ -844,30 +1132,65 @@ mod tests {
     fn value_lists_match_and_give_literals() {
         let list = |vs: &[&str]| vs.iter().map(|v| v.to_string()).collect::<Vec<_>>();
         let tags = |v: &str| Tags::from_pairs([("a", "x"), ("k", v), ("z", "bus")]);
-        let (eq, ne) = (TagFilter::Eq("k".into(), list(&["bus", "stop", "tram"])), TagFilter::Ne("k".into(), list(&["bus", "stop", "tram"])));
-        for (v, hit) in [("bus", true), ("stop", true), ("tram", true), ("", false), ("bu", false), ("bus|tram", false), ("train", false), ("zoo", false)] {
-            assert_eq!((eq.matches(&tags(v)), ne.matches(&tags(v))), (hit, !hit), "{v}");
+        let (eq, ne) = (
+            TagFilter::Eq("k".into(), list(&["bus", "stop", "tram"])),
+            TagFilter::Ne("k".into(), list(&["bus", "stop", "tram"])),
+        );
+        for (v, hit) in [
+            ("bus", true),
+            ("stop", true),
+            ("tram", true),
+            ("", false),
+            ("bu", false),
+            ("bus|tram", false),
+            ("train", false),
+            ("zoo", false),
+        ] {
+            assert_eq!(
+                (eq.matches(&tags(v)), ne.matches(&tags(v))),
+                (hit, !hit),
+                "{v}"
+            );
         }
         let other = Tags::from_pairs([("z", "bus")]);
         assert!(!eq.matches(&other) && ne.matches(&other));
         let two = Tags::from_pairs([("k", "bus"), ("k", "ferry")]);
         assert!(eq.matches(&two) && !ne.matches(&two));
-        assert_eq!(eq.value_literals(), Some(vec![&b"bus"[..], b"stop", b"tram"]));
+        assert_eq!(
+            eq.value_literals(),
+            Some(vec![&b"bus"[..], b"stop", b"tram"])
+        );
         assert!(eq.is_positive() && !ne.is_positive() && ne.value_literals().is_none());
-        assert_eq!(TagFilter::Eq("k".into(), list(&["bus", "no"])).value_literals(), None);
+        assert_eq!(
+            TagFilter::Eq("k".into(), list(&["bus", "no"])).value_literals(),
+            None
+        );
         let many: Vec<String> = (10..27).map(|k| format!("w{k}")).collect();
-        assert_eq!(TagFilter::Eq("k".into(), many[..16].to_vec()).value_literals().map(|v| v.len()), Some(16));
+        assert_eq!(
+            TagFilter::Eq("k".into(), many[..16].to_vec())
+                .value_literals()
+                .map(|v| v.len()),
+            Some(16)
+        );
         assert_eq!(TagFilter::Eq("k".into(), many).value_literals(), None);
     }
 
     fn pre(re: &str, ci: bool) -> Option<Vec<String>> {
         let r = compile_regex(re, ci).unwrap();
-        anchored_prefixes(&r).map(|v| v.into_iter().map(|b| String::from_utf8(b).unwrap()).collect())
+        anchored_prefixes(&r).map(|v| {
+            v.into_iter()
+                .map(|b| String::from_utf8(b).unwrap())
+                .collect()
+        })
     }
 
     fn lits(re: &str, ci: bool) -> Option<Vec<String>> {
         let r = compile_regex(re, ci).unwrap();
-        required_literals(r.as_str()).map(|v| v.into_iter().map(|b| String::from_utf8_lossy(&b).into_owned()).collect())
+        required_literals(r.as_str()).map(|v| {
+            v.into_iter()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .collect()
+        })
     }
 
     #[test]
@@ -879,10 +1202,16 @@ mod tests {
         assert_eq!(lits("[[:alpha:]]+x", false), None);
         let many: Vec<String> = (10..27).map(|k| format!("w{k}x")).collect();
         assert_eq!(lits(&many.join("|"), false), None);
-        assert_eq!(lits(&many[..16].join("|"), false).map(|v| v.len()), Some(16));
+        assert_eq!(
+            lits(&many[..16].join("|"), false).map(|v| v.len()),
+            Some(16)
+        );
         assert_eq!(lits("rue", true).map(|v| v.len()), Some(8));
         let mini = lits("Mini", true).unwrap();
-        assert!(mini.len() == 16 && mini.contains(&"MINI".to_string()), "{mini:?}");
+        assert!(
+            mini.len() == 16 && mini.contains(&"MINI".to_string()),
+            "{mini:?}"
+        );
         for s in ["Minigolf", "MINI pitch", "Kalamini"] {
             assert!(mini.iter().any(|x| s.contains(x.as_str())), "{s}");
         }
@@ -890,14 +1219,20 @@ mod tests {
         // Longer words under ,i: none.
         assert_eq!(lits("Peletier", true), None);
         // The extractor cuts long alternatives itself: as before, 8 prefixes.
-        assert_eq!(lits("^(улица Ленина|Ленина|Ленина улица)$", true).map(|v| v.len()), Some(8));
+        assert_eq!(
+            lits("^(улица Ленина|Ленина|Ленина улица)$", true).map(|v| v.len()),
+            Some(8)
+        );
     }
 
     #[test]
     fn anchored_prefixes_of_common_regexes() {
         let v = |xs: &[&str]| Some(xs.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(pre("^Aldi", false), v(&["Aldi"]));
-        assert_eq!(pre("^(primary|secondary)$", false), v(&["primary", "secondary"]));
+        assert_eq!(
+            pre("^(primary|secondary)$", false),
+            v(&["primary", "secondary"])
+        );
         assert_eq!(pre("^(a|ab|b)", false), v(&["a", "b"]));
         assert_eq!(pre("^ab", true), v(&["AB", "Ab", "aB", "ab"]));
         assert_eq!(pre("^Stra(ss|ß)e", false), v(&["Strasse", "Straße"]));
@@ -908,7 +1243,10 @@ mod tests {
         assert_eq!(pre("^", false), None);
         assert_eq!(pre("^[[:alpha:]]", false), None);
         // Every value the regex matches starts with a prefix.
-        for (re, vals) in [("^Al(di|ber)", &["Aldi Süd", "Alberto", "Al"][..]), ("^(x|y)z?$", &["x", "yz", "q"])] {
+        for (re, vals) in [
+            ("^Al(di|ber)", &["Aldi Süd", "Alberto", "Al"][..]),
+            ("^(x|y)z?$", &["x", "yz", "q"]),
+        ] {
             let r = compile_regex(re, false).unwrap();
             let ps = anchored_prefixes(&r).unwrap();
             for s in vals {

@@ -5,8 +5,8 @@
 //! Geometry functions of the evaluator: `length`, `trace`, `hull`, `poly`
 //! (docs/spec/evaluators.md §10).
 
-use crate::geo::{V3, cartesian, great_circle_dist};
 use super::polygon::polygon;
+use crate::geo::{V3, cartesian, great_circle_dist};
 use crate::output::{DGeom, LatLon};
 
 fn gc(a: LatLon, b: LatLon) -> f64 {
@@ -33,7 +33,9 @@ pub fn length(g: &DGeom) -> f64 {
 }
 
 fn lt(a: &LatLon, b: &LatLon) -> std::cmp::Ordering {
-    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    a.0.partial_cmp(&b.0)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
 }
 
 fn collect_trace(g: &DGeom, nodes: &mut Vec<LatLon>, lines: &mut Vec<Vec<LatLon>>) {
@@ -75,7 +77,9 @@ pub fn trace(g: &DGeom) -> DGeom {
     let mut out: Vec<DGeom> = nodes.iter().map(|p| DGeom::Point(*p)).collect();
     let mut seen: rustc_hash::FxHashSet<Vec<(u64, u64)>> = rustc_hash::FxHashSet::default();
     let mut emit = |piece: Vec<LatLon>, out: &mut Vec<DGeom>| {
-        let oriented: Vec<(u64, u64)> = if piece.len() > 1 && lt(piece.last().unwrap(), &piece[0]) == std::cmp::Ordering::Less {
+        let oriented: Vec<(u64, u64)> = if piece.len() > 1
+            && lt(piece.last().unwrap(), &piece[0]) == std::cmp::Ordering::Less
+        {
             piece.iter().rev().map(key).collect()
         } else {
             piece.iter().map(key).collect()
@@ -137,7 +141,11 @@ struct HullSeg {
 pub fn hull(g: &DGeom) -> DGeom {
     let mut pts = Vec::new();
     collect_points(g, &mut pts);
-    pts.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)));
+    pts.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
     pts.dedup();
     match pts.len() {
         0 => return DGeom::Null,
@@ -169,11 +177,27 @@ pub fn hull(g: &DGeom) -> DGeom {
     let v = |p: &LatLon| cartesian(p.0, p.1);
     let mut segs: Vec<HullSeg> = Vec::new();
     if w.1 != e.1 {
-        segs.push(HullSeg { pt: w, v: v(&w), edge: V3(0.0, 0.0, 0.0) });
-        segs.push(HullSeg { pt: e, v: v(&e), edge: V3(0.0, 0.0, 0.0) });
+        segs.push(HullSeg {
+            pt: w,
+            v: v(&w),
+            edge: V3(0.0, 0.0, 0.0),
+        });
+        segs.push(HullSeg {
+            pt: e,
+            v: v(&e),
+            edge: V3(0.0, 0.0, 0.0),
+        });
     } else if n.0 != s.0 {
-        segs.push(HullSeg { pt: s, v: v(&s), edge: V3(0.0, 0.0, 0.0) });
-        segs.push(HullSeg { pt: n, v: v(&n), edge: V3(0.0, 0.0, 0.0) });
+        segs.push(HullSeg {
+            pt: s,
+            v: v(&s),
+            edge: V3(0.0, 0.0, 0.0),
+        });
+        segs.push(HullSeg {
+            pt: n,
+            v: v(&n),
+            edge: V3(0.0, 0.0, 0.0),
+        });
     }
     if !segs.is_empty() {
         segs[1].edge = norm_cross(&segs[0].v, &segs[1].v);
@@ -206,10 +230,21 @@ pub fn hull(g: &DGeom) -> DGeom {
             let k = k.saturating_sub(1);
             segs[k].edge = norm_cross(&sv, &segs[k].v);
             if k == 0 {
-                segs.insert(0, HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) });
+                segs.insert(
+                    0,
+                    HullSeg {
+                        pt: *p,
+                        v: sv,
+                        edge: V3(0.0, 0.0, 0.0),
+                    },
+                );
             } else {
                 segs.drain(1..k);
-                segs[0] = HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) };
+                segs[0] = HullSeg {
+                    pt: *p,
+                    v: sv,
+                    edge: V3(0.0, 0.0, 0.0),
+                };
             }
             0
         } else {
@@ -225,14 +260,29 @@ pub fn hull(g: &DGeom) -> DGeom {
             let f = f + 1;
             segs[t].edge = norm_cross(&sv, &segs[t].v);
             if f == t {
-                segs.insert(f, HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) });
+                segs.insert(
+                    f,
+                    HullSeg {
+                        pt: *p,
+                        v: sv,
+                        edge: V3(0.0, 0.0, 0.0),
+                    },
+                );
             } else {
                 segs.drain(f + 1..t);
-                segs[f] = HullSeg { pt: *p, v: sv, edge: V3(0.0, 0.0, 0.0) };
+                segs[f] = HullSeg {
+                    pt: *p,
+                    v: sv,
+                    edge: V3(0.0, 0.0, 0.0),
+                };
             }
             f
         };
-        let prev = if new_at == 0 { segs.len() - 1 } else { new_at - 1 };
+        let prev = if new_at == 0 {
+            segs.len() - 1
+        } else {
+            new_at - 1
+        };
         let pv = segs[prev].v;
         segs[new_at].edge = norm_cross(&pv, &sv);
     }
@@ -253,7 +303,11 @@ pub fn hull(g: &DGeom) -> DGeom {
 pub fn make_polygon(gs: &[DGeom]) -> DGeom {
     let rings: Vec<Vec<LatLon>> = gs.iter().filter_map(|g| g.line()).collect();
     let rings = polygon(&rings);
-    if rings.is_empty() { DGeom::Null } else { DGeom::Polygon(rings) }
+    if rings.is_empty() {
+        DGeom::Null
+    } else {
+        DGeom::Polygon(rings)
+    }
 }
 
 #[cfg(test)]
@@ -264,12 +318,20 @@ mod tests {
     fn hull_keeps_its_points_inside() {
         // 2 m wide and 15 km long; with points every 0.1 degrees it fell into two rings
         let thin = [(47.0, 9.0), (47.0, 9.2), (47.00002, 9.05)];
-        assert!(matches!(hull(&DGeom::LineString(thin.to_vec())), DGeom::Polygon(r) if r.len() == 1));
+        assert!(
+            matches!(hull(&DGeom::LineString(thin.to_vec())), DGeom::Polygon(r) if r.len() == 1)
+        );
         // the last point was 5.6 m outside
         let wide = [(70.0, 9.0), (70.0, 9.28), (69.9, 9.1), (70.00005, 9.14)];
-        let DGeom::Polygon(rings) = hull(&DGeom::LineString(wide.to_vec())) else { panic!() };
-        let north = rings[0].windows(2).find(|w| w[1].1 <= 9.14 && 9.14 <= w[0].1).unwrap();
-        let at = north[0].0 + (north[1].0 - north[0].0) * (9.14 - north[0].1) / (north[1].1 - north[0].1);
+        let DGeom::Polygon(rings) = hull(&DGeom::LineString(wide.to_vec())) else {
+            panic!()
+        };
+        let north = rings[0]
+            .windows(2)
+            .find(|w| w[1].1 <= 9.14 && 9.14 <= w[0].1)
+            .unwrap();
+        let at = north[0].0
+            + (north[1].0 - north[0].0) * (9.14 - north[0].1) / (north[1].1 - north[0].1);
         assert!((at - 70.00005).abs() < 3e-6, "{at}");
     }
 
@@ -278,8 +340,13 @@ mod tests {
         let row = DGeom::LineString(vec![(47.0, 9.0), (47.0, 9.01), (47.0, 9.02)]);
         assert!(matches!(hull(&row), DGeom::LineString(l) if l == [(47.0, 9.0), (47.0, 9.02)]));
         let across = DGeom::LineString(vec![(47.0, 179.99), (47.0, -180.0), (47.0, -179.99)]);
-        assert!(matches!(hull(&across), DGeom::LineString(l) if l == [(47.0, 179.99), (47.0, -179.99)]));
-        for flat in [vec![(47.0, 9.0), (47.001, 9.001), (47.0, 9.0)], vec![(47.0, 9.0)]] {
+        assert!(
+            matches!(hull(&across), DGeom::LineString(l) if l == [(47.0, 179.99), (47.0, -179.99)])
+        );
+        for flat in [
+            vec![(47.0, 9.0), (47.001, 9.001), (47.0, 9.0)],
+            vec![(47.0, 9.0)],
+        ] {
             let got = make_polygon(&[DGeom::LineString(flat)]);
             assert!(matches!(got, DGeom::Null) && got.center().is_none());
         }

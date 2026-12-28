@@ -6,7 +6,10 @@
 //! and relations are split further where the geometry of their nodes or
 //! members changes, so that a state always has one box and one cell.
 
-use super::{Change, ChunkEditor, Elem, ElemEditor, Stats, Stored, apply_nodes, apply_rels, apply_ways, relation_geometry, rels_to_touch, way_bboxes, way_geometry, ways_to_touch};
+use super::{
+    Change, ChunkEditor, Elem, ElemEditor, Stats, Stored, apply_nodes, apply_rels, apply_ways,
+    relation_geometry, rels_to_touch, way_bboxes, way_geometry, ways_to_touch,
+};
 use crate::geo::{Cell, Pt, Rect};
 use crate::model::*;
 use crate::store::codec::{self, AtticBody, AtticRec, AtticState, Pick};
@@ -44,25 +47,44 @@ fn last_versions(m: &BTreeMap<Id, Vec<Change>>) -> Vec<Change> {
 
 /// Current rows with their meta data, and when their state began.
 /// `ed` keeps the chunks it read: the plain step edits the same ones.
-fn current_rows<T: Stored>(txn: &WriteTxn, ids: &[Id], ed: &mut ElemEditor<T>) -> Result<HashMap<Id, (T, Meta, Stamp)>> {
+fn current_rows<T: Stored>(
+    txn: &WriteTxn,
+    ids: &[Id],
+    ed: &mut ElemEditor<T>,
+) -> Result<HashMap<Id, (T, Meta, Stamp)>> {
     let cells = txn.cells_of(T::KIND, ids)?;
     let attic = txn.attic_cells(T::KIND, ids)?;
     let mut out = HashMap::with_capacity(cells.len());
     for (id, cell) in cells {
-        let Some(e) = ed.get(txn, cell, id)? else { continue };
+        let Some(e) = ed.get(txn, cell, id)? else {
+            continue;
+        };
         let meta = ed.get_meta(txn, cell, id)?.unwrap_or_default();
-        let last = attic.get(&id).map_or(0, |v| v.iter().map(|c| c.1).max().unwrap_or(0));
+        let last = attic
+            .get(&id)
+            .map_or(0, |v| v.iter().map(|c| c.1).max().unwrap_or(0));
         out.insert(id, (e, meta, stamp_of(meta.timestamp).max(last)));
     }
     Ok(out)
 }
 
 /// Store a state in the record of its cell, with its index entries.
-fn add_state<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<AtticRec<T>>, cell: Cell, id: Id, s: AtticState<T>) -> Result<()> {
+fn add_state<T: Stored + AtticBody>(
+    txn: &mut WriteTxn,
+    ed: &mut ChunkEditor<AtticRec<T>>,
+    cell: Cell,
+    id: Id,
+    s: AtticState<T>,
+) -> Result<()> {
     let expires = s.expires;
     // A state with the tags of another one in this cell adds nothing to the index.
     let known = match (&s.elem, ed.peek(txn, cell, id)?) {
-        (Some(e), Some(rec)) => rec.states.iter().rev().filter_map(|o| o.elem.as_ref()).any(|o| o.body_tags() == e.body_tags()),
+        (Some(e), Some(rec)) => rec
+            .states
+            .iter()
+            .rev()
+            .filter_map(|o| o.elem.as_ref())
+            .any(|o| o.body_tags() == e.body_tags()),
         _ => false,
     };
     if let (Some(e), false) = (&s.elem, known) {
@@ -70,11 +92,24 @@ fn add_state<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<Att
             txn.attic_tag_add(T::KIND, k, v, cell, id);
         }
     }
-    ed.edit(txn, cell, id, || AtticRec { cell, id, states: Vec::new() }, |rec| {
-        if let Err(i) = rec.states.binary_search_by_key(&(s.from, s.expires), |o| (o.from, o.expires)) {
-            rec.states.insert(i, s);
-        }
-    })?;
+    ed.edit(
+        txn,
+        cell,
+        id,
+        || AtticRec {
+            cell,
+            id,
+            states: Vec::new(),
+        },
+        |rec| {
+            if let Err(i) = rec
+                .states
+                .binary_search_by_key(&(s.from, s.expires), |o| (o.from, o.expires))
+            {
+                rec.states.insert(i, s);
+            }
+        },
+    )?;
     txn.attic_cell_add(T::KIND, id, cell, expires);
     Ok(())
 }
@@ -82,7 +117,9 @@ fn add_state<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<Att
 /// The cell for a deletion of an element without a known preceding state:
 /// that of its latest attic record.
 fn latest_cell(cells: Option<&Vec<(Cell, Stamp)>>) -> Option<Cell> {
-    cells.and_then(|v| v.iter().max_by_key(|c| c.1)).map(|c| c.0)
+    cells
+        .and_then(|v| v.iter().max_by_key(|c| c.1))
+        .map(|c| c.0)
 }
 
 /// A new version older than the current state of its element: the state came
@@ -97,9 +134,18 @@ fn late_version<T>(old: &Option<(T, Meta, Stamp)>, versions: &[Change]) -> Optio
 
 /// Take back what the states of versions before `version` claimed from `at`
 /// on: a new version covers that time now.
-fn rewind<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<AtticRec<T>>, id: Id, cells: Option<&Vec<(Cell, Stamp)>>, at: Stamp, version: u32) -> Result<()> {
+fn rewind<T: Stored + AtticBody>(
+    txn: &mut WriteTxn,
+    ed: &mut ChunkEditor<AtticRec<T>>,
+    id: Id,
+    cells: Option<&Vec<(Cell, Stamp)>>,
+    at: Stamp,
+    version: u32,
+) -> Result<()> {
     for (cell, _) in cells.map(|v| v.as_slice()).unwrap_or(&[]) {
-        let Some(mut rec) = ed.get(txn, *cell, id)? else { continue };
+        let Some(mut rec) = ed.get(txn, *cell, id)? else {
+            continue;
+        };
         rec.states.retain_mut(|s| {
             if s.elem.is_none() || s.meta.version >= version {
                 return true;
@@ -173,24 +219,47 @@ impl<V: PartialEq + Copy> Spans<V> {
 /// `settled` tells of elements whose stored history cannot matter, given their
 /// latest `expires`: see `settled_since`. Their attic records are not read; the
 /// current row stands for the whole stretch.
-fn load_spans<T: Stored + AtticBody, V: PartialEq + Copy>(txn: &WriteTxn, ids: &[Id], value: impl Fn(&T) -> V, current: &HashMap<Id, V>, mark: impl Fn(V, u32) -> V, settled: impl Fn(Id, Stamp) -> bool) -> Result<HashMap<Id, Spans<V>>> {
+fn load_spans<T: Stored + AtticBody, V: PartialEq + Copy>(
+    txn: &WriteTxn,
+    ids: &[Id],
+    value: impl Fn(&T) -> V,
+    current: &HashMap<Id, V>,
+    mark: impl Fn(V, u32) -> V,
+    settled: impl Fn(Id, Stamp) -> bool,
+) -> Result<HashMap<Id, Spans<V>>> {
     let mut cells = txn.attic_cells(T::KIND, ids)?;
     cells.retain(|id, c| !settled(*id, c.iter().map(|x| x.1).max().unwrap_or(0)));
     // Each chunk is decoded once, without tags, and only what the spans need
     // is kept: a batch of ways spread over a region touches most of the node
     // history, which does not fit in memory as decoded records.
-    let pairs: Vec<(Cell, Id)> = cells.iter().flat_map(|(id, v)| v.iter().map(move |(c, _)| (*c, *id))).collect();
+    let pairs: Vec<(Cell, Id)> = cells
+        .iter()
+        .flat_map(|(id, v)| v.iter().map(move |(c, _)| (*c, *id)))
+        .collect();
     let mut found: HashMap<Id, Vec<(Stamp, Stamp, V, bool)>> = HashMap::with_capacity(cells.len());
     for (v, want) in txn.chunks_at(Table::Attic(T::KIND), pairs)? {
         for rec in codec::decode_attic_with::<T>(v, Pick::Ids(&want), false)? {
             let states = found.entry(rec.id).or_default();
-            states.extend(rec.states.iter().filter_map(|s| s.elem.as_ref().map(|e| (s.from, s.expires, value(e), s.shape_ended))));
+            states.extend(rec.states.iter().filter_map(|s| {
+                s.elem
+                    .as_ref()
+                    .map(|e| (s.from, s.expires, value(e), s.shape_ended))
+            }));
         }
     }
     // When the current rows of elements with attic records began.
-    let positions = txn.cells_of(T::KIND, &ids.iter().filter(|id| cells.contains_key(id) && current.contains_key(id)).copied().collect::<Vec<_>>())?;
+    let positions = txn.cells_of(
+        T::KIND,
+        &ids.iter()
+            .filter(|id| cells.contains_key(id) && current.contains_key(id))
+            .copied()
+            .collect::<Vec<_>>(),
+    )?;
     let mut began: HashMap<Id, i64> = HashMap::with_capacity(positions.len());
-    for (v, want) in txn.chunks_at(Table::Meta(T::KIND), positions.iter().map(|(id, c)| (*c, *id)).collect())? {
+    for (v, want) in txn.chunks_at(
+        Table::Meta(T::KIND),
+        positions.iter().map(|(id, c)| (*c, *id)).collect(),
+    )? {
         for m in codec::decode_meta(v, Pick::Ids(&want))? {
             began.insert(m.id, m.meta.timestamp);
         }
@@ -208,7 +277,8 @@ fn load_spans<T: Stored + AtticBody, V: PartialEq + Copy>(txn: &WriteTxn, ids: &
         if let Some(v) = current.get(&id) {
             // Without attic records the current row is all that is known.
             let from = match cells.get(&id) {
-                Some(c) => stamp_of(began.get(&id).copied().unwrap_or_default()).max(c.iter().map(|x| x.1).max().unwrap_or(0)),
+                Some(c) => stamp_of(began.get(&id).copied().unwrap_or_default())
+                    .max(c.iter().map(|x| x.1).max().unwrap_or(0)),
                 None => 0,
             };
             spans.push((from, NOW, mark(*v, shape)));
@@ -221,11 +291,29 @@ fn load_spans<T: Stored + AtticBody, V: PartialEq + Copy>(txn: &WriteTxn, ids: &
 /// Spans of node and way members from the tables written so far, for a load
 /// that writes every version of the nodes and ways before the relations
 /// (the bulk history import): no history is left out.
-pub(crate) fn stored_member_spans(txn: &WriteTxn, node_ids: &[Id], way_ids: &[Id]) -> Result<(HashMap<Id, Spans<Pt>>, HashMap<Id, Spans<WayShape>>)> {
+pub(crate) fn stored_member_spans(
+    txn: &WriteTxn,
+    node_ids: &[Id],
+    way_ids: &[Id],
+) -> Result<(HashMap<Id, Spans<Pt>>, HashMap<Id, Spans<WayShape>>)> {
     let current = super::node_positions(txn, node_ids)?;
-    let mut nspans = load_spans::<Node, Pt>(txn, node_ids, |n| n.pos, &current, |v, _| v, |_, _| false)?;
-    let current: HashMap<Id, WayShape> = way_bboxes(txn, way_ids)?.into_iter().map(|(id, geometry)| (id, WayShape { geometry, shape: 0 })).collect();
-    let mut wspans = load_spans::<Way, WayShape>(txn, way_ids, |w| WayShape { geometry: (w.bbox, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |_, _| false)?;
+    let mut nspans =
+        load_spans::<Node, Pt>(txn, node_ids, |n| n.pos, &current, |v, _| v, |_, _| false)?;
+    let current: HashMap<Id, WayShape> = way_bboxes(txn, way_ids)?
+        .into_iter()
+        .map(|(id, geometry)| (id, WayShape { geometry, shape: 0 }))
+        .collect();
+    let mut wspans = load_spans::<Way, WayShape>(
+        txn,
+        way_ids,
+        |w| WayShape {
+            geometry: (w.bbox, !w.missing),
+            shape: 0,
+        },
+        &current,
+        |v, shape| WayShape { shape, ..v },
+        |_, _| false,
+    )?;
     nspans.retain(|_, s| !s.spans.is_empty());
     wspans.retain(|_, s| !s.spans.is_empty());
     Ok((nspans, wspans))
@@ -253,12 +341,22 @@ pub(crate) struct Stretch<T> {
 
 /// The stretches of an element with its deletions: the old current row
 /// until the first new version, then the new versions.
-pub(crate) fn stretches<T: Clone>(old: Option<(T, Meta, Stamp)>, versions: &[Change], elem_of: impl Fn(&Elem) -> Option<T>) -> (Vec<Stretch<T>>, Vec<(usize, Stamp, Meta)>) {
+pub(crate) fn stretches<T: Clone>(
+    old: Option<(T, Meta, Stamp)>,
+    versions: &[Change],
+    elem_of: impl Fn(&Elem) -> Option<T>,
+) -> (Vec<Stretch<T>>, Vec<(usize, Stamp, Meta)>) {
     let mut out = Vec::new();
     let mut deletions = Vec::new();
     let first = versions.first().map_or(NOW, time_of);
     if let Some((elem, meta, start)) = old {
-        out.push(Stretch { elem, meta, start, end: first, old: true });
+        out.push(Stretch {
+            elem,
+            meta,
+            start,
+            end: first,
+            old: true,
+        });
     }
     for (i, c) in versions.iter().enumerate() {
         let (start, meta) = (time_of(c), c.meta.unwrap_or_default());
@@ -267,7 +365,13 @@ pub(crate) fn stretches<T: Clone>(old: Option<(T, Meta, Stamp)>, versions: &[Cha
             deletions.push((out.len(), start, meta));
         } else if let Some(elem) = elem_of(&c.elem) {
             let end = versions.get(i + 1).map_or(NOW, time_of);
-            out.push(Stretch { elem, meta, start, end, old: false });
+            out.push(Stretch {
+                elem,
+                meta,
+                start,
+                end,
+                old: false,
+            });
         }
     }
     (out, deletions)
@@ -314,20 +418,41 @@ const EDITOR_LIMIT: usize = 20_000_000;
 pub(crate) type Placed<T> = Vec<(Cell, AtticState<T>)>;
 
 fn deletion<T>(at: Stamp, meta: Meta) -> AtticState<T> {
-    AtticState { from: at, expires: at, meta, elem: None, shape_ended: false }
+    AtticState {
+        from: at,
+        expires: at,
+        meta,
+        elem: None,
+        shape_ended: false,
+    }
 }
 
 /// The states the versions of a node end, and its deletions (in the cell of
 /// the state before; `last_cell` if none). `cur` is the current row with the
 /// start of its state; returns what is current after the versions. Every
 /// version time goes to `changes`.
-pub(crate) fn node_states(mut cur: Option<(Node, Meta, Stamp)>, mut last_cell: Option<Cell>, versions: &[Change], out: &mut Placed<Node>, changes: &mut Vec<Stamp>) -> Option<(Node, Meta, Stamp)> {
+pub(crate) fn node_states(
+    mut cur: Option<(Node, Meta, Stamp)>,
+    mut last_cell: Option<Cell>,
+    versions: &[Change],
+    out: &mut Placed<Node>,
+    changes: &mut Vec<Stamp>,
+) -> Option<(Node, Meta, Stamp)> {
     for c in versions {
         let at = time_of(c);
         changes.push(at);
         if let Some((n, meta, from)) = cur.take() {
             if from < at {
-                out.push((n.cell(), AtticState { from, expires: at, meta, elem: Some(n), shape_ended: false }));
+                out.push((
+                    n.cell(),
+                    AtticState {
+                        from,
+                        expires: at,
+                        meta,
+                        elem: Some(n),
+                        shape_ended: false,
+                    },
+                ));
             }
         }
         match (&c.elem, c.delete) {
@@ -346,7 +471,12 @@ pub(crate) fn node_states(mut cur: Option<(Node, Meta, Stamp)>, mut last_cell: O
 }
 
 /// Store placed states with their index entries.
-fn store<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<AtticRec<T>>, id: Id, placed: Placed<T>) -> Result<()> {
+fn store<T: Stored + AtticBody>(
+    txn: &mut WriteTxn,
+    ed: &mut ChunkEditor<AtticRec<T>>,
+    id: Id,
+    placed: Placed<T>,
+) -> Result<()> {
     for (cell, st) in placed {
         add_state(txn, ed, cell, id, st)?;
     }
@@ -356,7 +486,11 @@ fn store<T: Stored + AtticBody>(txn: &mut WriteTxn, ed: &mut ChunkEditor<AtticRe
 /// Store the states the new node versions end. Returns the old positions of
 /// nodes that were somewhere else between the versions of the batch, even if
 /// they end up where they were: their ways have a state for that time.
-fn attic_nodes(txn: &mut WriteTxn, nodes: &BTreeMap<Id, Vec<Change>>, data: &mut ElemEditor<Node>) -> Result<Vec<(Id, Pt)>> {
+fn attic_nodes(
+    txn: &mut WriteTxn,
+    nodes: &BTreeMap<Id, Vec<Change>>,
+    data: &mut ElemEditor<Node>,
+) -> Result<Vec<(Id, Pt)>> {
     let ids: Vec<Id> = nodes.keys().copied().collect();
     let mut old: HashMap<Id, (Node, Meta, Stamp)> = current_rows(txn, &ids, data)?;
     let cells = txn.attic_cells(Kind::Node, &ids)?;
@@ -366,11 +500,17 @@ fn attic_nodes(txn: &mut WriteTxn, nodes: &BTreeMap<Id, Vec<Change>>, data: &mut
     for (&id, versions) in nodes {
         let cur = old.remove(&id);
         if let Some(pos) = cur.as_ref().map(|c| c.0.pos) {
-            if versions.iter().any(|c| matches!(&c.elem, Elem::Node(n) if !c.delete && n.pos != pos)) {
+            if versions
+                .iter()
+                .any(|c| matches!(&c.elem, Elem::Node(n) if !c.delete && n.pos != pos))
+            {
                 moved.push((id, pos));
             }
         }
-        let last_cell = cur.as_ref().map(|c| c.0.cell()).or_else(|| latest_cell(cells.get(&id)));
+        let last_cell = cur
+            .as_ref()
+            .map(|c| c.0.cell())
+            .or_else(|| latest_cell(cells.get(&id)));
         node_states(cur, last_cell, versions, &mut placed, &mut changes);
         for t in changes.drain(..) {
             txn.change_add(Kind::Node, t, id);
@@ -384,7 +524,14 @@ fn attic_nodes(txn: &mut WriteTxn, nodes: &BTreeMap<Id, Vec<Change>>, data: &mut
 /// The states of the stretches of one way, split where its nodes change,
 /// and its deletions. Change times C++ logs for the way go to `logged`.
 /// Returns the part without an end with its geometry: the current row.
-pub(crate) fn way_states(st: &[Stretch<Way>], dels: &[(usize, Stamp, Meta)], mut last_cell: Option<Cell>, spans: &HashMap<Id, Spans<Pt>>, out: &mut Placed<Way>, logged: &mut Vec<Stamp>) -> Option<(Stamp, Way)> {
+pub(crate) fn way_states(
+    st: &[Stretch<Way>],
+    dels: &[(usize, Stamp, Meta)],
+    mut last_cell: Option<Cell>,
+    spans: &HashMap<Id, Spans<Pt>>,
+    out: &mut Placed<Way>,
+    logged: &mut Vec<Stamp>,
+) -> Option<(Stamp, Way)> {
     let mut open = None;
     let mut di = 0;
     for (i, s) in st.iter().enumerate() {
@@ -404,14 +551,25 @@ pub(crate) fn way_states(st: &[Stretch<Way>], dels: &[(usize, Stamp, Meta)], mut
         logged.extend(l);
         // At the end of the stretch the shape stays if the next version
         // follows at once with the same nodes: a change of tags.
-        let same_next = st.get(i + 1).is_some_and(|n| n.start == s.end && n.elem.nodes == s.elem.nodes);
+        let same_next = st
+            .get(i + 1)
+            .is_some_and(|n| n.start == s.end && n.elem.nodes == s.elem.nodes);
         for (from, to) in parts(s.start, s.end, &times) {
             let mut w = s.elem.clone();
             (w.bbox, w.missing) = way_geometry(&w, |n| spans.get(&n).and_then(|sp| sp.at(from)));
             last_cell = Some(w.cell());
             if to != NOW && from < to {
                 let shape_ended = to != s.end || !same_next;
-                out.push((w.cell(), AtticState { from, expires: to, meta: s.meta, elem: Some(w), shape_ended }));
+                out.push((
+                    w.cell(),
+                    AtticState {
+                        from,
+                        expires: to,
+                        meta: s.meta,
+                        elem: Some(w),
+                        shape_ended,
+                    },
+                ));
             } else if to == NOW {
                 open = Some((from, w));
             }
@@ -427,8 +585,20 @@ pub(crate) fn way_states(st: &[Stretch<Way>], dels: &[(usize, Stamp, Meta)], mut
 
 /// Store the states of ways. Returns the ways with a late version and its
 /// time: relations using them were split with what is outdated now.
-fn attic_ways(txn: &mut WriteTxn, ways: &BTreeMap<Id, Vec<Change>>, touched: &BTreeSet<Id>, data: &mut ElemEditor<Way>, nodes: &BTreeMap<Id, Vec<Change>>) -> Result<HashMap<Id, Stamp>> {
-    let ids: Vec<Id> = ways.keys().chain(touched).copied().collect::<BTreeSet<Id>>().into_iter().collect();
+fn attic_ways(
+    txn: &mut WriteTxn,
+    ways: &BTreeMap<Id, Vec<Change>>,
+    touched: &BTreeSet<Id>,
+    data: &mut ElemEditor<Way>,
+    nodes: &BTreeMap<Id, Vec<Change>>,
+) -> Result<HashMap<Id, Stamp>> {
+    let ids: Vec<Id> = ways
+        .keys()
+        .chain(touched)
+        .copied()
+        .collect::<BTreeSet<Id>>()
+        .into_iter()
+        .collect();
     let mut old: HashMap<Id, (Way, Meta, Stamp)> = current_rows(txn, &ids, data)?;
     let cells = txn.attic_cells(Kind::Way, &ids)?;
     let mut work = Vec::with_capacity(ids.len());
@@ -440,7 +610,13 @@ fn attic_ways(txn: &mut WriteTxn, ways: &BTreeMap<Id, Vec<Change>>, touched: &BT
         if late.is_some() {
             row = None;
         }
-        let (st, dels) = stretches(row, versions, |e| if let Elem::Way(w) = e { Some(w.clone()) } else { None });
+        let (st, dels) = stretches(row, versions, |e| {
+            if let Elem::Way(w) = e {
+                Some(w.clone())
+            } else {
+                None
+            }
+        });
         node_ids.extend(st.iter().flat_map(|s| s.elem.nodes.iter().copied()));
         for c in versions {
             txn.change_add(Kind::Way, time_of(c), id);
@@ -453,11 +629,21 @@ fn attic_ways(txn: &mut WriteTxn, ways: &BTreeMap<Id, Vec<Change>>, touched: &BT
     for (_, late, st, _) in &work {
         for s in st {
             let start = if s.old && late.is_none() { s.start } else { 0 };
-            s.elem.nodes.iter().for_each(|n| note_use(&mut since, *n, start));
+            s.elem
+                .nodes
+                .iter()
+                .for_each(|n| note_use(&mut since, *n, start));
         }
     }
     let current = super::node_positions(txn, &node_ids)?;
-    let spans = load_spans::<Node, Pt>(txn, &node_ids, |n| n.pos, &current, |v, _| v, |id, last| !nodes.contains_key(&id) && since.get(&id).is_some_and(|s| last <= *s))?;
+    let spans = load_spans::<Node, Pt>(
+        txn,
+        &node_ids,
+        |n| n.pos,
+        &current,
+        |v, _| v,
+        |id, last| !nodes.contains_key(&id) && since.get(&id).is_some_and(|s| last <= *s),
+    )?;
     let mut ed: ChunkEditor<AtticRec<Way>> = ChunkEditor::new(Table::Attic(Kind::Way));
     let mut rewound = HashMap::new();
     let (mut placed, mut logged) = (Vec::new(), Vec::new());
@@ -467,11 +653,21 @@ fn attic_ways(txn: &mut WriteTxn, ways: &BTreeMap<Id, Vec<Change>>, touched: &BT
             rewind(txn, &mut ed, id, cells.get(&id), at, version)?;
             rewound.insert(id, at);
         }
-        way_states(&st, &dels, latest_cell(cells.get(&id)), &spans, &mut placed, &mut logged);
+        way_states(
+            &st,
+            &dels,
+            latest_cell(cells.get(&id)),
+            &spans,
+            &mut placed,
+            &mut logged,
+        );
         for t in logged.drain(..) {
             txn.change_add(Kind::Way, t, id);
         }
-        held += placed.iter().map(|(_, st)| 1 + st.elem.as_ref().map_or(0, |w| w.nodes.len())).sum::<usize>();
+        held += placed
+            .iter()
+            .map(|(_, st)| 1 + st.elem.as_ref().map_or(0, |w| w.nodes.len()))
+            .sum::<usize>();
         store(txn, &mut ed, id, std::mem::take(&mut placed))?;
         if held > EDITOR_LIMIT {
             ed.flush(txn)?;
@@ -482,8 +678,22 @@ fn attic_ways(txn: &mut WriteTxn, ways: &BTreeMap<Id, Vec<Change>>, touched: &BT
     Ok(rewound)
 }
 
-fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BTreeSet<Id>, rewound_ways: &HashMap<Id, Stamp>, data: &mut ElemEditor<Relation>, nodes: &BTreeMap<Id, Vec<Change>>, changed_ways: &[Id]) -> Result<()> {
-    let ids: Vec<Id> = rels.keys().chain(touched).copied().collect::<BTreeSet<Id>>().into_iter().collect();
+fn attic_rels(
+    txn: &mut WriteTxn,
+    rels: &BTreeMap<Id, Vec<Change>>,
+    touched: &BTreeSet<Id>,
+    rewound_ways: &HashMap<Id, Stamp>,
+    data: &mut ElemEditor<Relation>,
+    nodes: &BTreeMap<Id, Vec<Change>>,
+    changed_ways: &[Id],
+) -> Result<()> {
+    let ids: Vec<Id> = rels
+        .keys()
+        .chain(touched)
+        .copied()
+        .collect::<BTreeSet<Id>>()
+        .into_iter()
+        .collect();
     let mut old: HashMap<Id, (Relation, Meta, Stamp)> = current_rows(txn, &ids, data)?;
     let cells = txn.attic_cells(Kind::Relation, &ids)?;
     let mut work = Vec::with_capacity(ids.len());
@@ -497,13 +707,27 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
         }
         // A member way got a late version: split the old row anew from there.
         if let Some((rel, meta, start)) = &mut row {
-            let t = rel.members.iter().filter(|m| m.mtype == ElemType::Way).filter_map(|m| rewound_ways.get(&m.id)).min();
-            if let Some(t) = t.map(|t| (*t).max(stamp_of(meta.timestamp))).filter(|t| t < start) {
+            let t = rel
+                .members
+                .iter()
+                .filter(|m| m.mtype == ElemType::Way)
+                .filter_map(|m| rewound_ways.get(&m.id))
+                .min();
+            if let Some(t) = t
+                .map(|t| (*t).max(stamp_of(meta.timestamp)))
+                .filter(|t| t < start)
+            {
                 *start = t;
                 late = Some((t, meta.version + 1));
             }
         }
-        let (st, dels) = stretches(row, versions, |e| if let Elem::Relation(r) = e { Some(r.clone()) } else { None });
+        let (st, dels) = stretches(row, versions, |e| {
+            if let Elem::Relation(r) = e {
+                Some(r.clone())
+            } else {
+                None
+            }
+        });
         for m in st.iter().flat_map(|s| s.elem.members.iter()) {
             match m.mtype {
                 ElemType::Node => node_ids.push(m.id),
@@ -535,9 +759,29 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
     }
     let batch_ways: std::collections::HashSet<Id> = changed_ways.iter().copied().collect();
     let current = super::node_positions(txn, &node_ids)?;
-    let nspans = load_spans::<Node, Pt>(txn, &node_ids, |n| n.pos, &current, |v, _| v, |id, last| !nodes.contains_key(&id) && nsince.get(&id).is_some_and(|s| last <= *s))?;
-    let current: HashMap<Id, WayShape> = way_bboxes(txn, &way_ids)?.into_iter().map(|(id, geometry)| (id, WayShape { geometry, shape: 0 })).collect();
-    let wspans = load_spans::<Way, WayShape>(txn, &way_ids, |w| WayShape { geometry: (w.bbox, !w.missing), shape: 0 }, &current, |v, shape| WayShape { shape, ..v }, |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s))?;
+    let nspans = load_spans::<Node, Pt>(
+        txn,
+        &node_ids,
+        |n| n.pos,
+        &current,
+        |v, _| v,
+        |id, last| !nodes.contains_key(&id) && nsince.get(&id).is_some_and(|s| last <= *s),
+    )?;
+    let current: HashMap<Id, WayShape> = way_bboxes(txn, &way_ids)?
+        .into_iter()
+        .map(|(id, geometry)| (id, WayShape { geometry, shape: 0 }))
+        .collect();
+    let wspans = load_spans::<Way, WayShape>(
+        txn,
+        &way_ids,
+        |w| WayShape {
+            geometry: (w.bbox, !w.missing),
+            shape: 0,
+        },
+        &current,
+        |v, shape| WayShape { shape, ..v },
+        |id, last| !batch_ways.contains(&id) && wsince.get(&id).is_some_and(|s| last <= *s),
+    )?;
     let mut ed: ChunkEditor<AtticRec<Relation>> = ChunkEditor::new(Table::Attic(Kind::Relation));
     let (mut placed, mut logged) = (Vec::new(), Vec::new());
     let mut held = 0;
@@ -545,7 +789,15 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
         if let Some((at, version)) = late {
             rewind(txn, &mut ed, id, cells.get(&id), at, version)?;
         }
-        rel_states(&st, &dels, latest_cell(cells.get(&id)), &nspans, &wspans, &mut placed, &mut logged);
+        rel_states(
+            &st,
+            &dels,
+            latest_cell(cells.get(&id)),
+            &nspans,
+            &wspans,
+            &mut placed,
+            &mut logged,
+        );
         for t in logged.drain(..) {
             txn.change_add(Kind::Relation, t, id);
         }
@@ -554,7 +806,10 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
                 txn.attic_relmember_add(m.mtype, m.id, id);
             }
         }
-        held += placed.iter().map(|(_, st)| 1 + st.elem.as_ref().map_or(0, |r| r.members.len())).sum::<usize>();
+        held += placed
+            .iter()
+            .map(|(_, st)| 1 + st.elem.as_ref().map_or(0, |r| r.members.len()))
+            .sum::<usize>();
         store(txn, &mut ed, id, std::mem::take(&mut placed))?;
         if held > EDITOR_LIMIT {
             ed.flush(txn)?;
@@ -567,7 +822,15 @@ fn attic_rels(txn: &mut WriteTxn, rels: &BTreeMap<Id, Vec<Change>>, touched: &BT
 /// The states of the stretches of one relation, split where its node and
 /// way members change, and its deletions. Change times C++ logs for the
 /// relation go to `logged`. Returns the part without an end: the current row.
-pub(crate) fn rel_states(st: &[Stretch<Relation>], dels: &[(usize, Stamp, Meta)], mut last_cell: Option<Cell>, nspans: &HashMap<Id, Spans<Pt>>, wspans: &HashMap<Id, Spans<WayShape>>, out: &mut Placed<Relation>, logged: &mut Vec<Stamp>) -> Option<(Stamp, Relation)> {
+pub(crate) fn rel_states(
+    st: &[Stretch<Relation>],
+    dels: &[(usize, Stamp, Meta)],
+    mut last_cell: Option<Cell>,
+    nspans: &HashMap<Id, Spans<Pt>>,
+    wspans: &HashMap<Id, Spans<WayShape>>,
+    out: &mut Placed<Relation>,
+    logged: &mut Vec<Stamp>,
+) -> Option<(Stamp, Relation)> {
     let mut open = None;
     let mut di = 0;
     for (i, s) in st.iter().enumerate() {
@@ -597,10 +860,28 @@ pub(crate) fn rel_states(st: &[Stretch<Relation>], dels: &[(usize, Stamp, Meta)]
         logged.extend(l);
         for (from, to) in parts(s.start, s.end, &times) {
             let mut r = s.elem.clone();
-            (r.bbox, r.spatial) = relation_geometry(&r, |n| nspans.get(&n).and_then(|sp| sp.at(from)), |w| wspans.get(&w).and_then(|sp| sp.at(from)).map(|s| s.geometry));
+            (r.bbox, r.spatial) = relation_geometry(
+                &r,
+                |n| nspans.get(&n).and_then(|sp| sp.at(from)),
+                |w| {
+                    wspans
+                        .get(&w)
+                        .and_then(|sp| sp.at(from))
+                        .map(|s| s.geometry)
+                },
+            );
             last_cell = Some(r.cell());
             if to != NOW && from < to {
-                out.push((r.cell(), AtticState { from, expires: to, meta: s.meta, elem: Some(r), shape_ended: false }));
+                out.push((
+                    r.cell(),
+                    AtticState {
+                        from,
+                        expires: to,
+                        meta: s.meta,
+                        elem: Some(r),
+                        shape_ended: false,
+                    },
+                ));
             } else if to == NOW {
                 open = Some((from, r));
             }
@@ -621,7 +902,10 @@ pub fn apply(txn: &mut WriteTxn, changes: Vec<Change>) -> Result<Stats> {
     let (mut nodes, mut ways, mut rels) = (Vec::new(), Vec::new(), Vec::new());
     for c in changes {
         let Some(m) = &c.meta.filter(|m| m.timestamp != 0) else {
-            anyhow::bail!("element {} does not have a timestamp, which attic data needs", c.elem.id());
+            anyhow::bail!(
+                "element {} does not have a timestamp, which attic data needs",
+                c.elem.id()
+            );
         };
         txn.set_user(m.uid, c.user.as_deref().unwrap_or(""))?;
         match &c.elem {
@@ -646,7 +930,15 @@ pub fn apply(txn: &mut WriteTxn, changes: Vec<Change>) -> Result<Stats> {
 
     let touched_rels = rels_to_touch(txn, &done, &changed_ways)?;
     let mut rel_ed = ElemEditor::new();
-    attic_rels(txn, &rels, &touched_rels, &rewound_ways, &mut rel_ed, &nodes, &changed_ways)?;
+    attic_rels(
+        txn,
+        &rels,
+        &touched_rels,
+        &rewound_ways,
+        &mut rel_ed,
+        &nodes,
+        &changed_ways,
+    )?;
     apply_rels(txn, last_versions(&rels), touched_rels, &mut stats, rel_ed)?;
     Ok(stats)
 }
@@ -656,23 +948,64 @@ mod tests {
     use super::*;
 
     fn change(id: Id, version: u32, timestamp: i64, delete: bool) -> Change {
-        let node = Node { id, pos: Pt { y: 1, x: 1 }, tags: Tags::new(), expires: NOW };
-        Change { elem: Elem::Node(node), delete, meta: Some(Meta { version, timestamp, changeset: 1, uid: 1 }), user: None }
+        let node = Node {
+            id,
+            pos: Pt { y: 1, x: 1 },
+            tags: Tags::new(),
+            expires: NOW,
+        };
+        Change {
+            elem: Elem::Node(node),
+            delete,
+            meta: Some(Meta {
+                version,
+                timestamp,
+                changeset: 1,
+                uid: 1,
+            }),
+            user: None,
+        }
     }
 
     #[test]
     fn versions_keep_their_order_and_later_ones_replace_older_times() {
-        let m = by_id(vec![change(5, 2, 20, false), change(5, 1, 10, false), change(7, 1, 10, false)]);
-        assert_eq!(m[&5].iter().map(|c| c.meta.unwrap().version).collect::<Vec<_>>(), vec![1, 2]);
+        let m = by_id(vec![
+            change(5, 2, 20, false),
+            change(5, 1, 10, false),
+            change(7, 1, 10, false),
+        ]);
+        assert_eq!(
+            m[&5]
+                .iter()
+                .map(|c| c.meta.unwrap().version)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         // Version 3 is not later than version 2: it takes its place.
-        let m = by_id(vec![change(5, 1, 10, false), change(5, 2, 30, false), change(5, 3, 20, false)]);
-        assert_eq!(m[&5].iter().map(|c| c.meta.unwrap().version).collect::<Vec<_>>(), vec![1, 3]);
+        let m = by_id(vec![
+            change(5, 1, 10, false),
+            change(5, 2, 30, false),
+            change(5, 3, 20, false),
+        ]);
+        assert_eq!(
+            m[&5]
+                .iter()
+                .map(|c| c.meta.unwrap().version)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
     }
 
     #[test]
     fn spans_answer_for_any_time() {
-        let s = Spans { spans: vec![(10, 20, 1), (20, 30, 2), (40, NOW, 3)] };
-        assert_eq!(s.at(5), Some(1), "before the first span the first value holds");
+        let s = Spans {
+            spans: vec![(10, 20, 1), (20, 30, 2), (40, NOW, 3)],
+        };
+        assert_eq!(
+            s.at(5),
+            Some(1),
+            "before the first span the first value holds"
+        );
         assert_eq!(s.at(10), Some(1));
         assert_eq!(s.at(20), Some(2));
         assert_eq!(s.at(35), None, "a gap: the element was deleted");
@@ -687,7 +1020,9 @@ mod tests {
 
     #[test]
     fn equal_values_are_no_change() {
-        let s = Spans { spans: vec![(10, 20, 1), (20, NOW, 1)] };
+        let s = Spans {
+            spans: vec![(10, 20, 1), (20, NOW, 1)],
+        };
         let mut v = Vec::new();
         s.changes(0, NOW, &mut v);
         assert!(v.is_empty());

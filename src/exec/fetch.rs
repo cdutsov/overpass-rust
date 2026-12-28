@@ -4,13 +4,16 @@
 //! cheap pointer walks over the memory map) and decoded in parallel.
 
 use super::filter::TagFilter;
-use rayon::prelude::*;
-use crate::geo::{Cell, CodeRange, Pt, Rect, arc_bulge, level_ranges, level_ranges_many, loose_ranges, merge_ranges, tile_ranges, MAX_LEVEL};
+use crate::geo::{
+    Cell, CodeRange, MAX_LEVEL, Pt, Rect, arc_bulge, level_ranges, level_ranges_many, loose_ranges,
+    merge_ranges, tile_ranges,
+};
 use crate::model::*;
 use crate::store::codec::{self, Pick};
-use crate::store::{Index, Kind, Snapshot, Scan};
+use crate::store::{Index, Kind, Scan, Snapshot};
 use crate::update::Stored;
 use anyhow::Result;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell as TimeCell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -60,7 +63,8 @@ pub struct Fetch<'s> {
 }
 
 /// The C++ error for a date on a database without attic data.
-pub const NO_ATTIC: &str = "Tried to use museum file but no museum files available on this instance.";
+pub const NO_ATTIC: &str =
+    "Tried to use museum file but no museum files available on this instance.";
 
 /// Error raised when a query exceeds its time budget or is cancelled; the
 /// engine turns it into the C++ message naming the current statement.
@@ -76,7 +80,10 @@ impl std::error::Error for Interrupted {}
 
 /// The printer passes it on inside an `io::Error`.
 pub fn is_interrupted(e: &anyhow::Error) -> bool {
-    e.is::<Interrupted>() || e.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).is_some_and(|e| e.is::<Interrupted>())
+    e.is::<Interrupted>()
+        || e.downcast_ref::<std::io::Error>()
+            .and_then(|e| e.get_ref())
+            .is_some_and(|e| e.is::<Interrupted>())
 }
 
 /// Error raised when the elements decoded by the running statement, added to
@@ -105,25 +112,35 @@ pub struct MemBudget {
 
 impl MemBudget {
     pub fn new(max: u64) -> MemBudget {
-        MemBudget { max, ..Default::default() }
+        MemBudget {
+            max,
+            ..Default::default()
+        }
     }
 
     /// Start a statement with these bytes beside the stored sets.
     pub fn reset(&self, bytes: u64) {
-        self.bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
+        self.bytes
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Bytes until the limit.
     pub fn room(&self) -> u64 {
         use std::sync::atomic::Ordering::Relaxed;
-        self.max.saturating_sub(self.sets.load(Relaxed)).saturating_sub(self.bytes.load(Relaxed))
+        self.max
+            .saturating_sub(self.sets.load(Relaxed))
+            .saturating_sub(self.bytes.load(Relaxed))
     }
 
     /// Account for newly decoded elements; fails past the limit.
     pub fn add(&self, bytes: u64) -> Result<()> {
         use std::sync::atomic::Ordering::Relaxed;
         let now = self.bytes.fetch_add(bytes, Relaxed) + bytes;
-        if now + self.sets.load(Relaxed) > self.max { Err(OutOfMemory.into()) } else { Ok(()) }
+        if now + self.sets.load(Relaxed) > self.max {
+            Err(OutOfMemory.into())
+        } else {
+            Ok(())
+        }
     }
 
     /// Take bytes off the memory estimate that `add` counted for data
@@ -131,7 +148,10 @@ impl MemBudget {
     pub fn release(&self, bytes: u64) {
         use std::sync::atomic::Ordering::Relaxed;
         let mut cur = self.bytes.load(Relaxed);
-        while let Err(now) = self.bytes.compare_exchange_weak(cur, cur.saturating_sub(bytes), Relaxed, Relaxed) {
+        while let Err(now) =
+            self.bytes
+                .compare_exchange_weak(cur, cur.saturating_sub(bytes), Relaxed, Relaxed)
+        {
             cur = now;
         }
     }
@@ -185,7 +205,13 @@ impl MemSize for Area {
 
 impl MemSize for Relation {
     fn mem_size(&self) -> u64 {
-        std::mem::size_of::<Relation>() as u64 + self.members.iter().map(|m| std::mem::size_of::<Member>() as u64 + m.role.len() as u64).sum::<u64>() + tags_bytes(&self.tags)
+        std::mem::size_of::<Relation>() as u64
+            + self
+                .members
+                .iter()
+                .map(|m| std::mem::size_of::<Member>() as u64 + m.role.len() as u64)
+                .sum::<u64>()
+            + tags_bytes(&self.tags)
     }
 }
 
@@ -206,11 +232,19 @@ pub struct Limits {
 impl Limits {
     #[inline]
     pub fn expired(&self) -> bool {
-        self.deadline.is_some_and(|d| std::time::Instant::now() > d) || self.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        self.deadline.is_some_and(|d| std::time::Instant::now() > d)
+            || self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     pub fn check(&self) -> Result<()> {
-        if self.expired() { Err(Interrupted.into()) } else { Ok(()) }
+        if self.expired() {
+            Err(Interrupted.into())
+        } else {
+            Ok(())
+        }
     }
 
     /// Account for decoded elements against the memory budget.
@@ -230,7 +264,8 @@ pub struct MemScope {
 impl Drop for MemScope {
     fn drop(&mut self) {
         if let Some(m) = &self.mem {
-            m.bytes.fetch_min(self.mark, std::sync::atomic::Ordering::Relaxed);
+            m.bytes
+                .fetch_min(self.mark, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -244,7 +279,13 @@ impl Limits {
     /// geometry of 3 x 10^6 ways runs out of the 2 GiB of the default
     /// `maxsize` while it holds a few MB.
     pub fn mem_scope(&self) -> MemScope {
-        MemScope { mark: self.mem.as_ref().map_or(0, |m| m.bytes.load(std::sync::atomic::Ordering::Relaxed)), mem: self.mem.clone() }
+        MemScope {
+            mark: self
+                .mem
+                .as_ref()
+                .map_or(0, |m| m.bytes.load(std::sync::atomic::Ordering::Relaxed)),
+            mem: self.mem.clone(),
+        }
     }
 }
 
@@ -264,7 +305,9 @@ impl Limits {
 
     /// Candidate pairs the memory budget has room for.
     pub fn pairs_room(&self) -> usize {
-        self.mem.as_ref().map_or(usize::MAX, |m| (m.room() / PAIR_BYTES) as usize)
+        self.mem
+            .as_ref()
+            .map_or(usize::MAX, |m| (m.room() / PAIR_BYTES) as usize)
     }
 }
 
@@ -287,7 +330,10 @@ impl IdBits {
     }
 
     fn at(&self, id: Id) -> (&AtomicU64, u64) {
-        (&self.0[(id / 64) as usize & (self.0.len() - 1)], 1 << (id % 64))
+        (
+            &self.0[(id / 64) as usize & (self.0.len() - 1)],
+            1 << (id % 64),
+        )
     }
 
     fn set(&self, id: Id) {
@@ -333,7 +379,11 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
     filters
         .into_iter()
         .filter_map(|f| match f {
-            TagFilter::HasKey(k) | TagFilter::Eq(k, _) | TagFilter::Regex { key: k, neg: false, .. } => Some(k.as_str()),
+            TagFilter::HasKey(k)
+            | TagFilter::Eq(k, _)
+            | TagFilter::Regex {
+                key: k, neg: false, ..
+            } => Some(k.as_str()),
             _ => None,
         })
         .collect()
@@ -343,7 +393,6 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
 const POS_CACHE_LIMIT: usize = 8_000_000;
 
 pub use crate::geo::cell_in_ranges;
-
 
 /// Cell ranges where elements of a kind intersecting the rectangles may be stored.
 /// Many rectangles (the tiles of an area) are joined into rows and walked
@@ -369,7 +418,9 @@ pub fn ranges_for_many(kind: Kind, rects: &[Rect]) -> Vec<CodeRange> {
     let rows = join_rows(tile_runs(rects));
     merge_ranges(match kind {
         Kind::Node => level_ranges_many(MAX_LEVEL, &rows, false),
-        _ => (0..=MAX_LEVEL).flat_map(|level| level_ranges_many(level, &rows, true)).collect(),
+        _ => (0..=MAX_LEVEL)
+            .flat_map(|level| level_ranges_many(level, &rows, true))
+            .collect(),
     })
 }
 
@@ -393,8 +444,15 @@ pub fn ranges_near(kind: Kind, rects: &[Rect], near: &[Rect]) -> Vec<CodeRange> 
         vec![b]
     };
     let within = |m: u32| -> Vec<Rect> {
-        let windows: Vec<Rect> = near.iter().filter(|w| !w.is_empty()).map(|w| w.grow(m)).collect();
-        rects.iter().flat_map(|r| windows.iter().filter_map(move |w| r.clip(w))).collect()
+        let windows: Vec<Rect> = near
+            .iter()
+            .filter(|w| !w.is_empty())
+            .map(|w| w.grow(m))
+            .collect();
+        rects
+            .iter()
+            .flat_map(|r| windows.iter().filter_map(move |w| r.clip(w)))
+            .collect()
     };
     match kind {
         Kind::Node => ranges_for(kind, &within(0)),
@@ -403,7 +461,11 @@ pub fn ranges_near(kind: Kind, rects: &[Rect], near: &[Rect]) -> Vec<CodeRange> 
                 .flat_map(|level| {
                     let m = (2u64 << (32 - level as u32)).min(u32::MAX as u64) as u32;
                     let part = within(m);
-                    let part = if part.len() > 32 { join_rows(tile_runs(&part)) } else { part };
+                    let part = if part.len() > 32 {
+                        join_rows(tile_runs(&part))
+                    } else {
+                        part
+                    };
                     level_ranges_many(level, &part, true)
                 })
                 .collect(),
@@ -467,8 +529,16 @@ pub fn tile_runs(rects: &[Rect]) -> Vec<Rect> {
     const MAX_TILES: u64 = 1 << 20;
     const MAX_RUN: u32 = 128;
     let rects: Vec<&Rect> = rects.iter().filter(|r| !r.is_empty()).collect();
-    let tiles_of = |r: &Rect| ((r.y1 >> 16) - (r.y0 >> 16) + 1) as u64 * ((r.x1 >> 16) - (r.x0 >> 16) + 1) as u64;
-    if rects.iter().map(|r| tiles_of(r)).filter(|n| *n <= SMALL).sum::<u64>() > MAX_TILES {
+    let tiles_of = |r: &Rect| {
+        ((r.y1 >> 16) - (r.y0 >> 16) + 1) as u64 * ((r.x1 >> 16) - (r.x0 >> 16) + 1) as u64
+    };
+    if rects
+        .iter()
+        .map(|r| tiles_of(r))
+        .filter(|n| *n <= SMALL)
+        .sum::<u64>()
+        > MAX_TILES
+    {
         return rects.into_iter().copied().collect();
     }
     let mut out = Vec::new();
@@ -493,7 +563,12 @@ pub fn tile_runs(rects: &[Rect]) -> Vec<Rect> {
             tx1 += 1;
             i += 1;
         }
-        out.push(Rect { y0: ty << 16, x0: tx0 << 16, y1: (ty << 16) | 0xffff, x1: (tx1 << 16) | 0xffff });
+        out.push(Rect {
+            y0: ty << 16,
+            x0: tx0 << 16,
+            y1: (ty << 16) | 0xffff,
+            x1: (tx1 << 16) | 0xffff,
+        });
     }
     out
 }
@@ -513,7 +588,15 @@ const PREFETCH_BATCH: usize = 64 << 20;
 fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     const PAGE: usize = 4096;
     const GAP: usize = 16 * PAGE;
-    let mut spans: Vec<(usize, usize)> = slices.filter(|s| s.len() >= PAGE).map(|s| (s.as_ptr() as usize & !(PAGE - 1), s.as_ptr() as usize + s.len())).collect();
+    let mut spans: Vec<(usize, usize)> = slices
+        .filter(|s| s.len() >= PAGE)
+        .map(|s| {
+            (
+                s.as_ptr() as usize & !(PAGE - 1),
+                s.as_ptr() as usize + s.len(),
+            )
+        })
+        .collect();
     if spans.is_empty() {
         return;
     }
@@ -522,7 +605,13 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     let flush = |(a, b): (usize, usize)| {
         // SAFETY: WILLNEED does not change what the memory holds, and the
         // kernel answers with an error for addresses that are not mapped.
-        let _ = unsafe { rustix::mm::madvise(a as *mut std::ffi::c_void, b - a, rustix::mm::Advice::WillNeed) };
+        let _ = unsafe {
+            rustix::mm::madvise(
+                a as *mut std::ffi::c_void,
+                b - a,
+                rustix::mm::Advice::WillNeed,
+            )
+        };
     };
     let mut cur = spans[0];
     for &(a, b) in &spans[1..] {
@@ -539,7 +628,12 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
 /// bytes: the pages of the next batch are requested while the current one
 /// is decoded.
-fn decode_chunks<I: Sync, T: Send + MemSize>(limits: &Limits, items: &[I], bytes: impl Fn(&I) -> &[u8], f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send) -> Result<Vec<T>> {
+fn decode_chunks<I: Sync, T: Send + MemSize>(
+    limits: &Limits,
+    items: &[I],
+    bytes: impl Fn(&I) -> &[u8],
+    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
+) -> Result<Vec<T>> {
     let mut batches: Vec<&[I]> = Vec::new();
     let (mut start, mut size) = (0, 0);
     for (i, it) in items.iter().enumerate() {
@@ -552,7 +646,9 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(limits: &Limits, items: &[I], bytes
     if start < items.len() {
         batches.push(&items[start..]);
     }
-    let Some(first) = batches.first() else { return Ok(Vec::new()) };
+    let Some(first) = batches.first() else {
+        return Ok(Vec::new());
+    };
     prefetch(first.iter().map(&bytes));
     if batches.len() == 1 {
         return par_flat_map(limits, items, f);
@@ -569,17 +665,26 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(limits: &Limits, items: &[I], bytes
 
 /// Decode work items, in parallel when there are many (`par_run`). Stops
 /// early when the query runs out of time.
-fn par_flat_map<I: Sync, T: Send + MemSize>(limits: &Limits, items: &[I], f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send) -> Result<Vec<T>> {
+fn par_flat_map<I: Sync, T: Send + MemSize>(
+    limits: &Limits,
+    items: &[I],
+    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
+) -> Result<Vec<T>> {
     let mut out = Vec::new();
-    let parts = super::par_parts(items, PAR_THRESHOLD, &|it| -> Result<Vec<T>> {
-        limits.check()?;
-        let es = f(it)?;
-        limits.account(&es)?;
-        Ok(es)
-    }, |es| {
-        out.extend(es);
-        Ok(())
-    })?;
+    let parts = super::par_parts(
+        items,
+        PAR_THRESHOLD,
+        &|it| -> Result<Vec<T>> {
+            limits.check()?;
+            let es = f(it)?;
+            limits.account(&es)?;
+            Ok(es)
+        },
+        |es| {
+            out.extend(es);
+            Ok(())
+        },
+    )?;
     // the parts of the pool in one reservation: growing the vector part by
     // part copies it and holds up to twice its size meanwhile
     out.reserve_exact(parts.iter().flatten().map(Vec::len).sum());
@@ -603,9 +708,20 @@ impl FirstPairs {
     fn of(re: &super::filter::Ere) -> Option<FirstPairs> {
         use regex_syntax::hir::literal::{ExtractKind, Extractor};
         // the parser of `filter::required_literals`
-        let hir = regex_syntax::ParserBuilder::new().dot_matches_new_line(true).build().parse(re.as_str()).ok()?;
-        let seq = Extractor::new().kind(ExtractKind::Prefix).limit_literal_len(if re.accents() { 8 } else { 2 }).extract(&hir);
-        let mut lits: Vec<Vec<u8>> = seq.literals()?.iter().map(|l| l.as_bytes().to_vec()).collect();
+        let hir = regex_syntax::ParserBuilder::new()
+            .dot_matches_new_line(true)
+            .build()
+            .parse(re.as_str())
+            .ok()?;
+        let seq = Extractor::new()
+            .kind(ExtractKind::Prefix)
+            .limit_literal_len(if re.accents() { 8 } else { 2 })
+            .extract(&hir);
+        let mut lits: Vec<Vec<u8>> = seq
+            .literals()?
+            .iter()
+            .map(|l| l.as_bytes().to_vec())
+            .collect();
         // Substitutes of word-difference characters (lead byte F1) are not
         // in values (as in `required_literals`).
         if lits.is_empty() || lits.iter().any(|l| l.contains(&0xF1)) {
@@ -638,7 +754,9 @@ impl FirstPairs {
 /// (it holds a byte 1) is taken and tested on the element.
 #[inline]
 fn value_passes(re: &super::filter::Ere, pairs: Option<&FirstPairs>, val: &[u8]) -> bool {
-    val.contains(&1) || (pairs.is_none_or(|p| p.may_match(val)) && std::str::from_utf8(val).is_ok_and(|s| re.is_match(s)))
+    val.contains(&1)
+        || (pairs.is_none_or(|p| p.may_match(val))
+            && std::str::from_utf8(val).is_ok_and(|s| re.is_match(s)))
 }
 
 /// The places of `elems` in the order of their (cell, id). The elements of
@@ -683,7 +801,10 @@ fn by_cell(elems: &[(Cell, Id)]) -> Vec<u32> {
     }
     for (g, &s) in starts.iter().enumerate() {
         let run = &mut order[s as usize..next[g] as usize];
-        if run.windows(2).any(|w| elems[w[0] as usize].1 > elems[w[1] as usize].1) {
+        if run
+            .windows(2)
+            .any(|w| elems[w[0] as usize].1 > elems[w[1] as usize].1)
+        {
             run.sort_unstable_by_key(|&i| elems[i as usize].1);
         }
     }
@@ -783,7 +904,11 @@ impl<'s> Fetch<'s> {
     }
 
     /// `keep_current_at` with the attic cells of the rows known.
-    fn keep_current_with<T: Stored>(&self, rows: &mut Vec<T>, cells: &[(Id, Cell, Stamp)]) -> Result<()> {
+    fn keep_current_with<T: Stored>(
+        &self,
+        rows: &mut Vec<T>,
+        cells: &[(Id, Cell, Stamp)],
+    ) -> Result<()> {
         let at = self.time();
         // Rows know their cell: no lookups in the id index, and of the meta
         // data only the time is read.
@@ -795,7 +920,12 @@ impl<'s> Fetch<'s> {
         } else {
             chunks.iter().map(decode).collect::<Result<_>>()?
         };
-        let started: FxHashSet<Id> = parts.into_iter().flatten().filter(|(_, t)| stamp_of(*t) <= at).map(|(id, _)| id).collect();
+        let started: FxHashSet<Id> = parts
+            .into_iter()
+            .flatten()
+            .filter(|(_, t)| stamp_of(*t) <= at)
+            .map(|(id, _)| id)
+            .collect();
         let mut last: FxHashMap<Id, Stamp> = FxHashMap::default();
         for &(id, _, expires) in cells {
             let e = last.entry(id).or_insert(expires);
@@ -823,7 +953,13 @@ impl<'s> Fetch<'s> {
         sorted.sort_unstable();
         sorted.dedup();
         let at = self.time();
-        let pairs = self.snap.attic_cells(T::KIND, &sorted)?.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+        let pairs = self
+            .snap
+            .attic_cells(T::KIND, &sorted)?
+            .into_iter()
+            .filter(|e| e.2 > at)
+            .map(|e| (e.1, e.0))
+            .collect();
         self.attic_at_pairs::<T>(pairs)
     }
 
@@ -831,13 +967,25 @@ impl<'s> Fetch<'s> {
     /// without their tags, the attic id index read once.
     fn nodes_untagged_at(&self, sorted: &[Id]) -> Result<Vec<Node>> {
         let chunks = self.snap.chunks_with_ids(Kind::Node, sorted)?;
-        let mut out = par_flat_map(&self.limits, &chunks, |(v, want)| codec::decode_nodes(v, Pick::Ids(want), false))?;
+        let mut out = par_flat_map(&self.limits, &chunks, |(v, want)| {
+            codec::decode_nodes(v, Pick::Ids(want), false)
+        })?;
         let cells = self.snap.attic_cells(Kind::Node, sorted)?;
         self.keep_current_with(&mut out, &cells)?;
         let at = self.time();
-        let pairs = cells.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+        let pairs = cells
+            .into_iter()
+            .filter(|e| e.2 > at)
+            .map(|e| (e.1, e.0))
+            .collect();
         let chunks = self.snap.attic_chunks_at(Kind::Node, pairs)?;
-        out.extend(par_flat_map(&self.limits, &chunks, |(v, want)| Node::attic_states(v, Pick::Ids(want), at, false))?.into_iter().map(|(n, _)| n));
+        out.extend(
+            par_flat_map(&self.limits, &chunks, |(v, want)| {
+                Node::attic_states(v, Pick::Ids(want), at, false)
+            })?
+            .into_iter()
+            .map(|(n, _)| n),
+        );
         out.sort_unstable_by_key(|e| e.id());
         out.dedup_by_key(|e| e.id());
         Ok(out)
@@ -846,7 +994,11 @@ impl<'s> Fetch<'s> {
     fn attic_at_pairs<T: Stored>(&self, pairs: Vec<(Cell, Id)>) -> Result<Vec<T>> {
         let at = self.time();
         let chunks = self.snap.attic_chunks_at(T::KIND, pairs)?;
-        Ok(self.note_states(par_flat_map(&self.limits, &chunks, |(v, want)| T::attic_states(v, Pick::Ids(want), at, true))?))
+        Ok(
+            self.note_states(par_flat_map(&self.limits, &chunks, |(v, want)| {
+                T::attic_states(v, Pick::Ids(want), at, true)
+            })?),
+        )
     }
 
     /// Elements of a set as a query at the read time sees them, which may
@@ -857,15 +1009,23 @@ impl<'s> Fetch<'s> {
             return Ok(elems);
         }
         let ids: Vec<Id> = elems.iter().map(|e| e.id()).collect();
-        let states: FxHashMap<Id, T> = self.by_ids::<T>(&ids)?.into_iter().map(|e| (e.id(), e)).collect();
+        let states: FxHashMap<Id, T> = self
+            .by_ids::<T>(&ids)?
+            .into_iter()
+            .map(|e| (e.id(), e))
+            .collect();
         let metas = self.metas_of(&states.values().collect::<Vec<_>>())?;
         elems.retain_mut(|e| {
-            let Some(s) = states.get(&e.id()) else { return false };
+            let Some(s) = states.get(&e.id()) else {
+                return false;
+            };
             if s.expires() != NOW {
                 e.set_expires(s.expires());
                 e.set_tags(s.tags().clone());
                 if let Some(m) = metas.get(&s.set_key()) {
-                    self.attic_meta.borrow_mut().insert((T::KIND, e.id(), s.expires()), *m);
+                    self.attic_meta
+                        .borrow_mut()
+                        .insert((T::KIND, e.id(), s.expires()), *m);
                 }
             }
             true
@@ -879,7 +1039,12 @@ impl<'s> Fetch<'s> {
             return Ok(Vec::new());
         }
         let chunks = self.snap.chunks_with_ids(T::KIND, ids)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| T::decode(v, Pick::Ids(want)))?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |(v, _)| *v,
+            |(v, want)| T::decode(v, Pick::Ids(want)),
+        )?;
         if self.in_attic::<T>()? {
             self.keep_current_at(&mut out)?;
             out.extend(self.attic_by_ids::<T>(ids)?);
@@ -895,7 +1060,12 @@ impl<'s> Fetch<'s> {
             return Ok(Vec::new());
         }
         let chunks = self.snap.chunks_with_ids(Kind::Way, ids)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |(v, _)| *v,
+            |(v, want)| codec::decode_ways(v, Pick::Ids(want), false),
+        )?;
         if self.in_attic::<Way>()? {
             let mut sorted = ids.to_vec();
             sorted.sort_unstable();
@@ -903,9 +1073,19 @@ impl<'s> Fetch<'s> {
             let cells = self.snap.attic_cells(Kind::Way, &sorted)?;
             self.keep_current_with(&mut out, &cells)?;
             let at = self.time();
-            let pairs = cells.into_iter().filter(|e| e.2 > at).map(|e| (e.1, e.0)).collect();
+            let pairs = cells
+                .into_iter()
+                .filter(|e| e.2 > at)
+                .map(|e| (e.1, e.0))
+                .collect();
             let chunks = self.snap.attic_chunks_at(Kind::Way, pairs)?;
-            out.extend(par_flat_map(&self.limits, &chunks, |(v, want)| Way::attic_states(v, Pick::Ids(want), at, false))?.into_iter().map(|(w, _)| w));
+            out.extend(
+                par_flat_map(&self.limits, &chunks, |(v, want)| {
+                    Way::attic_states(v, Pick::Ids(want), at, false)
+                })?
+                .into_iter()
+                .map(|(w, _)| w),
+            );
         }
         sort_by_id(&mut out);
         out.dedup_by_key(|w| w.id);
@@ -913,21 +1093,35 @@ impl<'s> Fetch<'s> {
     }
 
     /// All elements stored in the given cell ranges that pass `keep`.
-    pub fn in_ranges<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+    pub fn in_ranges<T: Stored>(
+        &self,
+        ranges: &[CodeRange],
+        keep: impl Fn(&T) -> bool + Sync + Send,
+    ) -> Result<Vec<T>> {
         self.in_ranges_by(ranges, T::decode, keep)
     }
 
     /// `in_ranges` with a decoder of its own (e.g. without tags).
-    pub fn in_ranges_by<T: Stored>(&self, ranges: &[CodeRange], decode: impl Fn(&[u8], Pick) -> Result<Vec<T>> + Sync + Send, keep: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+    pub fn in_ranges_by<T: Stored>(
+        &self,
+        ranges: &[CodeRange],
+        decode: impl Fn(&[u8], Pick) -> Result<Vec<T>> + Sync + Send,
+        keep: impl Fn(&T) -> bool + Sync + Send,
+    ) -> Result<Vec<T>> {
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| {
-            let mut es = decode(v, Pick::Cells(ranges))?;
-            es.retain(|e| keep(e));
-            // retain keeps the capacity of the whole chunk; without this a
-            // scan of many chunks holds memory for every element it decoded
-            es.shrink_to_fit();
-            Ok(es)
-        })?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |v| *v,
+            |v| {
+                let mut es = decode(v, Pick::Cells(ranges))?;
+                es.retain(|e| keep(e));
+                // retain keeps the capacity of the whole chunk; without this a
+                // scan of many chunks holds memory for every element it decoded
+                es.shrink_to_fit();
+                Ok(es)
+            },
+        )?;
         if self.in_attic::<T>()? {
             self.keep_current_at(&mut out)?;
             let at = self.time();
@@ -947,15 +1141,29 @@ impl<'s> Fetch<'s> {
     /// The current elements in the given cell ranges whose meta data pass
     /// `keep` and that pass `inside`. The meta data are read first and only
     /// these elements are decoded.
-    pub fn in_ranges_by_meta<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&Meta) -> bool + Sync + Send, inside: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+    pub fn in_ranges_by_meta<T: Stored>(
+        &self,
+        ranges: &[CodeRange],
+        keep: impl Fn(&Meta) -> bool + Sync + Send,
+        inside: impl Fn(&T) -> bool + Sync + Send,
+    ) -> Result<Vec<T>> {
         const BATCH: usize = 1 << 20;
         let chunks = self.snap.meta_chunks_in_ranges(T::KIND, ranges)?;
-        let mut pairs = decode_chunks(&self.limits, &chunks, |v| *v, |v| {
-            let mut out: Vec<(Cell, Id)> = codec::decode_meta(v, Pick::Cells(ranges))?.into_iter().filter(|m| keep(&m.meta)).map(|m| (m.cell, m.id)).collect();
-            // `collect` keeps the allocation of the whole chunk
-            out.shrink_to_fit();
-            Ok(out)
-        })?;
+        let mut pairs = decode_chunks(
+            &self.limits,
+            &chunks,
+            |v| *v,
+            |v| {
+                let mut out: Vec<(Cell, Id)> = codec::decode_meta(v, Pick::Cells(ranges))?
+                    .into_iter()
+                    .filter(|m| keep(&m.meta))
+                    .map(|m| (m.cell, m.id))
+                    .collect();
+                // `collect` keeps the allocation of the whole chunk
+                out.shrink_to_fit();
+                Ok(out)
+            },
+        )?;
         let held = pairs.len() as u64 * PAIR_BYTES;
         pairs.sort_unstable();
         pairs.dedup();
@@ -963,12 +1171,17 @@ impl<'s> Fetch<'s> {
         for part in pairs.chunks(BATCH) {
             self.limits.check()?;
             let work = self.snap.chunks_at(T::KIND, part.to_vec())?;
-            out.extend(decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, want)| {
-                let mut es = T::decode(v, Pick::Ids(want))?;
-                es.retain(|e| inside(e));
-                es.shrink_to_fit();
-                Ok(es)
-            })?);
+            out.extend(decode_chunks(
+                &self.limits,
+                &work,
+                |(v, _)| *v,
+                |(v, want)| {
+                    let mut es = T::decode(v, Pick::Ids(want))?;
+                    es.retain(|e| inside(e));
+                    es.shrink_to_fit();
+                    Ok(es)
+                },
+            )?);
         }
         drop(pairs);
         if let Some(m) = &self.limits.mem {
@@ -987,9 +1200,13 @@ impl<'s> Fetch<'s> {
             if !self.snap.has_attic()? {
                 return Err(super::Abort(NO_ATTIC.to_string()).into());
             }
-            cells.extend(self.snap.attic_cells(kind, sorted)?.into_iter()
-                .filter(|&(_, _, expires)| expires > at)
-                .map(|(id, cell, _)| (id, cell)));
+            cells.extend(
+                self.snap
+                    .attic_cells(kind, sorted)?
+                    .into_iter()
+                    .filter(|&(_, _, expires)| expires > at)
+                    .map(|(id, cell, _)| (id, cell)),
+            );
         }
         Ok(cells)
     }
@@ -1000,12 +1217,23 @@ impl<'s> Fetch<'s> {
             return self.ways_untagged(&pairs.iter().map(|(_, id)| *id).collect::<Vec<_>>());
         }
         let chunks = self.snap.chunks_at(Kind::Way, pairs)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| codec::decode_ways(v, Pick::Ids(want), false))?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |(v, _)| *v,
+            |(v, want)| codec::decode_ways(v, Pick::Ids(want), false),
+        )?;
         sort_by_id(&mut out);
         Ok(out)
     }
 
-    pub fn in_ranges_tagged<T: Stored>(&self, ranges: &[CodeRange], filters: &[TagFilter], chunk: &(dyn Fn(&[u8]) -> bool + Sync), keep: &(dyn Fn(&Tags) -> bool + Sync)) -> Result<Vec<T>> {
+    pub fn in_ranges_tagged<T: Stored>(
+        &self,
+        ranges: &[CodeRange],
+        filters: &[TagFilter],
+        chunk: &(dyn Fn(&[u8]) -> bool + Sync),
+        keep: &(dyn Fn(&Tags) -> bool + Sync),
+    ) -> Result<Vec<T>> {
         if self.in_attic::<T>()? {
             return self.in_ranges(ranges, |e: &T| keep(e.tags()));
         }
@@ -1015,11 +1243,24 @@ impl<'s> Fetch<'s> {
         // they do not occur in the payload at all, no element has the key, and
         // the chunk is dropped before anything of it is read (to reach the key
         // table of a way chunk every way has to be stepped over).
-        let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
+        let key_bytes = keys
+            .iter()
+            .filter(|k| k.len() >= 3 && k.is_ascii())
+            .map(|k| regex::bytes::Regex::new(&regex::escape(k)))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
         let needs: Vec<codec::Need> = filters.iter().filter_map(TagFilter::need).collect();
-        let test = codec::TagTest { chunk, keep, needs: &needs };
-        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
+        let test = codec::TagTest {
+            chunk,
+            keep,
+            needs: &needs,
+        };
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |v| *v,
+            |v| T::decode_where(v, Pick::Cells(ranges), test),
+        )?;
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
@@ -1058,7 +1299,11 @@ impl<'s> Fetch<'s> {
 
     /// `at` without the elements that fail `test`, which are not decoded
     /// whole (`Stored::decode_where`).
-    pub fn at_where<T: Stored>(&self, pairs: Vec<(Cell, Id)>, test: Option<codec::TagTest>) -> Result<Vec<T>> {
+    pub fn at_where<T: Stored>(
+        &self,
+        pairs: Vec<(Cell, Id)>,
+        test: Option<codec::TagTest>,
+    ) -> Result<Vec<T>> {
         // In batches, so that a query with millions of candidates (a common
         // key over a country) sees its deadline while they are grouped by
         // chunk; a chunk on a batch border is read twice for disjoint ids.
@@ -1068,10 +1313,15 @@ impl<'s> Fetch<'s> {
         for part in pairs.chunks(BATCH) {
             self.limits.check()?;
             let work = self.snap.chunks_at(T::KIND, part.to_vec())?;
-            out.extend(decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, want)| match test {
-                Some(t) => T::decode_where(v, Pick::Ids(want), t),
-                None => T::decode(v, Pick::Ids(want)),
-            })?);
+            out.extend(decode_chunks(
+                &self.limits,
+                &work,
+                |(v, _)| *v,
+                |(v, want)| match test {
+                    Some(t) => T::decode_where(v, Pick::Ids(want), t),
+                    None => T::decode(v, Pick::Ids(want)),
+                },
+            )?);
         }
         if historical {
             self.keep_current_at(&mut out)?;
@@ -1093,9 +1343,19 @@ impl<'s> Fetch<'s> {
     /// as both grow. Lets a caller try a source whose cost only shows while
     /// it is read (relations with their members), and lose about what it
     /// allows. The pairs of `At` are read in one batch (see `at`).
-    pub fn bounded<T: Stored>(&self, src: Source<'_>, keep: impl Fn(&T) -> bool + Sync + Send, weight: impl Fn(&T) -> usize + Sync + Send, over: impl Fn(usize, usize) -> bool + Sync + Send) -> Result<Option<Vec<T>>> {
+    pub fn bounded<T: Stored>(
+        &self,
+        src: Source<'_>,
+        keep: impl Fn(&T) -> bool + Sync + Send,
+        weight: impl Fn(&T) -> usize + Sync + Send,
+        over: impl Fn(usize, usize) -> bool + Sync + Send,
+    ) -> Result<Option<Vec<T>>> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-        let (count, sum, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
+        let (count, sum, stop) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicBool::new(false),
+        );
         let take = |mut es: Vec<T>| {
             es.retain(|e| keep(e));
             es.shrink_to_fit();
@@ -1118,11 +1378,33 @@ impl<'s> Fetch<'s> {
         let mut out = match src {
             Source::Ranges(ranges) => {
                 let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
-                decode_chunks(&self.limits, &chunks, |v| *v, |v| if stop.load(Relaxed) { Ok(Vec::new()) } else { Ok(take(T::decode(v, Pick::Cells(ranges))?)) })?
+                decode_chunks(
+                    &self.limits,
+                    &chunks,
+                    |v| *v,
+                    |v| {
+                        if stop.load(Relaxed) {
+                            Ok(Vec::new())
+                        } else {
+                            Ok(take(T::decode(v, Pick::Cells(ranges))?))
+                        }
+                    },
+                )?
             }
             Source::At(pairs) => {
                 let work = self.snap.chunks_at(T::KIND, pairs)?;
-                decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, want)| if stop.load(Relaxed) { Ok(Vec::new()) } else { Ok(take(T::decode(v, Pick::Ids(want))?)) })?
+                decode_chunks(
+                    &self.limits,
+                    &work,
+                    |(v, _)| *v,
+                    |(v, want)| {
+                        if stop.load(Relaxed) {
+                            Ok(Vec::new())
+                        } else {
+                            Ok(take(T::decode(v, Pick::Ids(want))?))
+                        }
+                    },
+                )?
             }
         };
         if stop.load(Relaxed) {
@@ -1136,8 +1418,20 @@ impl<'s> Fetch<'s> {
     /// Candidate (cell, id) pairs from the tag index. `ranges` optionally
     /// restricts the cells. Entries with truncated keys or values are always
     /// included; callers verify candidates against the element.
-    pub fn tag_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>) -> Result<Vec<(Cell, Id)>> {
-        if let Some(mut out) = self.tag_candidates_par(kind, f, ranges, par_scan_values(), |cell, ids, out| out.extend(ids.iter().map(|id| (cell, *id))), usize::MAX)? {
+    pub fn tag_candidates(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+    ) -> Result<Vec<(Cell, Id)>> {
+        if let Some(mut out) = self.tag_candidates_par(
+            kind,
+            f,
+            ranges,
+            par_scan_values(),
+            |cell, ids, out| out.extend(ids.iter().map(|id| (cell, *id))),
+            usize::MAX,
+        )? {
             self.limits.check()?;
             out.sort_unstable();
             out.dedup();
@@ -1145,15 +1439,21 @@ impl<'s> Fetch<'s> {
         }
         let mut out = Vec::new();
         let mut n = 0u32;
-        self.scan_candidates(kind, f, ranges, || true, |cell, ids| {
-            n = n.wrapping_add(1);
-            if n % 4096 == 0 {
-                self.limits.check()?;
-            }
-            self.limits.account_pairs(ids.len())?;
-            out.extend(ids.iter().map(|id| (cell, *id)));
-            Ok(Scan::Next)
-        })?;
+        self.scan_candidates(
+            kind,
+            f,
+            ranges,
+            || true,
+            |cell, ids| {
+                n = n.wrapping_add(1);
+                if n % 4096 == 0 {
+                    self.limits.check()?;
+                }
+                self.limits.account_pairs(ids.len())?;
+                out.extend(ids.iter().map(|id| (cell, *id)));
+                Ok(Scan::Next)
+            },
+        )?;
         // sorting millions of candidates takes a second or more
         self.limits.check()?;
         out.sort_unstable();
@@ -1166,7 +1466,13 @@ impl<'s> Fetch<'s> {
     /// shared by many values, a common value). Lets a caller try the index
     /// where another source may cost less, and lose at most `max_steps`
     /// index steps.
-    pub fn tag_candidates_bounded(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, max_steps: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    pub fn tag_candidates_bounded(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        max_steps: usize,
+    ) -> Result<Option<Vec<(Cell, Id)>>> {
         let mut out = Vec::new();
         let steps = std::cell::Cell::new(0usize);
         let step = || {
@@ -1199,7 +1505,14 @@ impl<'s> Fetch<'s> {
     /// `tag_candidates_bounded`). An element has its tag index entries in
     /// its own cell, so a pair that one filter lists and another does not
     /// is an element without one of the tags.
-    pub fn tag_intersect(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, pairs: &[(Cell, Id)], max_steps: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    pub fn tag_intersect(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        pairs: &[(Cell, Id)],
+        max_steps: usize,
+    ) -> Result<Option<Vec<(Cell, Id)>>> {
         let mut hit = vec![false; pairs.len()];
         let steps = std::cell::Cell::new(0usize);
         let step = || {
@@ -1229,7 +1542,14 @@ impl<'s> Fetch<'s> {
         if over || steps.get() > max_steps {
             return Ok(None);
         }
-        Ok(Some(pairs.iter().zip(hit).filter(|(_, h)| *h).map(|(p, _)| *p).collect()))
+        Ok(Some(
+            pairs
+                .iter()
+                .zip(hit)
+                .filter(|(_, h)| *h)
+                .map(|(p, _)| *p)
+                .collect(),
+        ))
     }
 
     /// Chunks of a kind in the cell ranges, and in all.
@@ -1245,7 +1565,13 @@ impl<'s> Fetch<'s> {
     /// lies in `within` (a filter, not a seek per range and value), or None
     /// once more than `max` are kept. On several threads where the key has
     /// many values (`tag_candidates_par`).
-    pub fn tag_candidates_in(&self, kind: Kind, f: &TagFilter, within: Option<&[CodeRange]>, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    pub fn tag_candidates_in(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        within: Option<&[CodeRange]>,
+        max: usize,
+    ) -> Result<Option<Vec<(Cell, Id)>>> {
         self.read_list(kind, f, par_scan_values(), max, |cell, ids, out| {
             if within.is_none_or(|r| cell_in_ranges(cell, r)) {
                 out.extend(ids.iter().map(|id| (cell, *id)));
@@ -1256,8 +1582,17 @@ impl<'s> Fetch<'s> {
     /// The pairs that the tag index lists for every one of the filters, and
     /// a few that it does not (`IdBits`). Each list is read once, and only
     /// the pairs of the last one are held.
-    pub fn tag_candidates_all(&self, kind: Kind, filters: &[&TagFilter], within: Option<&[CodeRange]>) -> Result<Vec<(Cell, Id)>> {
-        let values = if filters.len() > 1 { 0 } else { par_scan_values() };
+    pub fn tag_candidates_all(
+        &self,
+        kind: Kind,
+        filters: &[&TagFilter],
+        within: Option<&[CodeRange]>,
+    ) -> Result<Vec<(Cell, Id)>> {
+        let values = if filters.len() > 1 {
+            0
+        } else {
+            par_scan_values()
+        };
         let bits = IdBits::size_in(self.limits.pairs_room() / 3);
         // at most two at a time: the ids found so far, and those of them in
         // the next list
@@ -1268,15 +1603,19 @@ impl<'s> Fetch<'s> {
         let mut out = Vec::new();
         for (i, f) in filters.iter().enumerate() {
             let next = (i + 1 < filters.len()).then(|| IdBits::new(bits));
-            out = self.read_list(kind, f, values, usize::MAX, |cell, ids, out| {
-                if within.is_none_or(|r| cell_in_ranges(cell, r)) {
-                    let both = ids.iter().filter(|id| found.as_ref().is_none_or(|b| b.has(**id)));
-                    match &next {
-                        Some(b) => both.for_each(|id| b.set(*id)),
-                        None => out.extend(both.map(|id| (cell, *id))),
+            out = self
+                .read_list(kind, f, values, usize::MAX, |cell, ids, out| {
+                    if within.is_none_or(|r| cell_in_ranges(cell, r)) {
+                        let both = ids
+                            .iter()
+                            .filter(|id| found.as_ref().is_none_or(|b| b.has(**id)));
+                        match &next {
+                            Some(b) => both.for_each(|id| b.set(*id)),
+                            None => out.extend(both.map(|id| (cell, *id))),
+                        }
                     }
-                }
-            })?.unwrap_or_default();
+                })?
+                .unwrap_or_default();
             found = next;
         }
         drop(scope);
@@ -1286,25 +1625,42 @@ impl<'s> Fetch<'s> {
 
     /// The pairs that `keep` takes from the tag index entries of a filter,
     /// sorted, or None once they are more than `max`.
-    fn read_list(&self, kind: Kind, f: &TagFilter, values: usize, max: usize, keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync) -> Result<Option<Vec<(Cell, Id)>>> {
+    fn read_list(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        values: usize,
+        max: usize,
+        keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
+    ) -> Result<Option<Vec<(Cell, Id)>>> {
         let scope = self.limits.mem_scope();
         let mut out = match self.tag_candidates_par(kind, f, None, values, &keep, max)? {
             Some(out) => out,
             None => {
                 let mut out = Vec::new();
                 let mut n = 0u32;
-                self.scan_candidates(kind, f, None, || true, |cell, ids| {
-                    n = n.wrapping_add(1);
-                    if n % 4096 == 0 {
-                        self.limits.check()?;
-                    }
-                    let before = out.len();
-                    keep(cell, ids, &mut out);
-                    if out.len() > before {
-                        self.limits.account_pairs(out.len() - before)?;
-                    }
-                    Ok(if out.len() > max { Scan::Stop } else { Scan::Next })
-                })?;
+                self.scan_candidates(
+                    kind,
+                    f,
+                    None,
+                    || true,
+                    |cell, ids| {
+                        n = n.wrapping_add(1);
+                        if n % 4096 == 0 {
+                            self.limits.check()?;
+                        }
+                        let before = out.len();
+                        keep(cell, ids, &mut out);
+                        if out.len() > before {
+                            self.limits.account_pairs(out.len() - before)?;
+                        }
+                        Ok(if out.len() > max {
+                            Scan::Stop
+                        } else {
+                            Scan::Next
+                        })
+                    },
+                )?;
                 out
             }
         };
@@ -1330,7 +1686,15 @@ impl<'s> Fetch<'s> {
     /// the same snapshot; the caller scans on its own thread.
     /// The threads stop once more than `max` pairs are kept, and then
     /// return more than `max`.
-    fn tag_candidates_par(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, limit: usize, keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync, max: usize) -> Result<Option<Vec<(Cell, Id)>>> {
+    fn tag_candidates_par(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        limit: usize,
+        keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
+        max: usize,
+    ) -> Result<Option<Vec<(Cell, Id)>>> {
         if self.time() != NOW {
             return Ok(None);
         }
@@ -1342,7 +1706,13 @@ impl<'s> Fetch<'s> {
         let values: Option<Vec<Vec<u8>>>;
         let (key, re, prefixes) = match f {
             TagFilter::HasKey(key) => (key, None, None),
-            TagFilter::Regex { key, re, neg: false, prefixes, .. } => (key, Some(re), prefixes.as_deref()),
+            TagFilter::Regex {
+                key,
+                re,
+                neg: false,
+                prefixes,
+                ..
+            } => (key, Some(re), prefixes.as_deref()),
             TagFilter::Eq(key, vs) if limit == 0 => {
                 values = Some(vs.iter().map(|v| index_part(v)).collect());
                 (key, None, values.as_deref())
@@ -1351,10 +1721,22 @@ impl<'s> Fetch<'s> {
         };
         let k = index_part(key);
         let mut n = 0usize;
-        let r = self.snap.scan_tags_matching(kind, Index::Current, &k, prefixes, ranges, |_| {
-            n += 1;
-            if n > limit { Scan::Stop } else { Scan::SkipValue }
-        }, |_, _, _| Ok(Scan::Next))?;
+        let r = self.snap.scan_tags_matching(
+            kind,
+            Index::Current,
+            &k,
+            prefixes,
+            ranges,
+            |_| {
+                n += 1;
+                if n > limit {
+                    Scan::Stop
+                } else {
+                    Scan::SkipValue
+                }
+            },
+            |_, _, _| Ok(Scan::Next),
+        )?;
         if r != Scan::Stop {
             return Ok(None);
         }
@@ -1368,7 +1750,17 @@ impl<'s> Fetch<'s> {
         };
         // The threads stop past the pairs the memory budget has room for;
         // more than that is then an error.
-        let out = self.snap.scan_tags_par(kind, &k, prefixes, ranges, SCAN_THREADS, max.min(limits.pairs_room()), || limits.expired(), accept, keep)?;
+        let out = self.snap.scan_tags_par(
+            kind,
+            &k,
+            prefixes,
+            ranges,
+            SCAN_THREADS,
+            max.min(limits.pairs_room()),
+            || limits.expired(),
+            accept,
+            keep,
+        )?;
         if let Some(out) = &out {
             limits.account_pairs(out.len())?;
         }
@@ -1382,7 +1774,13 @@ impl<'s> Fetch<'s> {
     /// takes more than `cap` steps (values of the key and cell groups, as
     /// `tag_candidates_bounded`) counts as `cap + 1`: a regex prefix shared
     /// by many values that fail the regex would otherwise walk them all.
-    pub fn tag_count_capped(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, cap: usize) -> Result<usize> {
+    pub fn tag_count_capped(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        cap: usize,
+    ) -> Result<usize> {
         let mut n = 0usize;
         let steps = std::cell::Cell::new(0usize);
         let step = || {
@@ -1391,7 +1789,11 @@ impl<'s> Fetch<'s> {
         };
         self.scan_candidates(kind, f, ranges, step, |_, ids| {
             n += ids.len();
-            Ok(if n > cap || !step() { Scan::Stop } else { Scan::Next })
+            Ok(if n > cap || !step() {
+                Scan::Stop
+            } else {
+                Scan::Next
+            })
         })?;
         Ok(if steps.get() > cap { n.max(cap + 1) } else { n })
     }
@@ -1399,17 +1801,30 @@ impl<'s> Fetch<'s> {
     /// Whether the tag index has any candidate for the filter.
     pub fn tag_exists(&self, kind: Kind, f: &TagFilter) -> Result<bool> {
         let mut found = false;
-        self.scan_candidates(kind, f, None, || true, |_, _| {
-            found = true;
-            Ok(Scan::Stop)
-        })?;
+        self.scan_candidates(
+            kind,
+            f,
+            None,
+            || true,
+            |_, _| {
+                found = true;
+                Ok(Scan::Stop)
+            },
+        )?;
         Ok(found)
     }
 
     /// Index entries (cell, encoded ids) that may match a positive filter.
     /// `visit` is called for every value of the key the scan comes to
     /// (not for a single `key=value`); false ends the scan.
-    fn scan_candidates(&self, kind: Kind, f: &TagFilter, ranges: Option<&[CodeRange]>, mut visit: impl FnMut() -> bool, mut push: impl FnMut(Cell, &[Id]) -> Result<Scan>) -> Result<()> {
+    fn scan_candidates(
+        &self,
+        kind: Kind,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        mut visit: impl FnMut() -> bool,
+        mut push: impl FnMut(Cell, &[Id]) -> Result<Scan>,
+    ) -> Result<()> {
         if self.time() == NOW || kind == Kind::Area {
             return self.scan_index(kind, Index::Current, f, ranges, &mut visit, &mut push);
         }
@@ -1429,14 +1844,23 @@ impl<'s> Fetch<'s> {
         Ok(())
     }
 
-    fn scan_index(&self, kind: Kind, index: Index, f: &TagFilter, ranges: Option<&[CodeRange]>, visit: &mut impl FnMut() -> bool, push: &mut impl FnMut(Cell, &[Id]) -> Result<Scan>) -> Result<()> {
+    fn scan_index(
+        &self,
+        kind: Kind,
+        index: Index,
+        f: &TagFilter,
+        ranges: Option<&[CodeRange]>,
+        visit: &mut impl FnMut() -> bool,
+        push: &mut impl FnMut(Cell, &[Id]) -> Result<Scan>,
+    ) -> Result<()> {
         // Value test for regexes: values failing it are skipped as a whole.
         let pairs = match f {
             TagFilter::Regex { re, neg: false, .. } => FirstPairs::of(re),
             TagFilter::KeyRegex { value, .. } => FirstPairs::of(value),
             _ => None,
         };
-        let value_test = |re: &super::filter::Ere, val: &[u8]| value_passes(re, pairs.as_ref(), val);
+        let value_test =
+            |re: &super::filter::Ere, val: &[u8]| value_passes(re, pairs.as_ref(), val);
         let mut accept = |ok: bool| match (visit(), ok) {
             (false, _) => Scan::Stop,
             (true, true) => Scan::Next,
@@ -1453,11 +1877,12 @@ impl<'s> Fetch<'s> {
                             break;
                         }
                     }
-                    self.snap.scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| {
-                        let r = push(cell, ids)?;
-                        stopped = r == Scan::Stop;
-                        Ok(r)
-                    })?;
+                    self.snap
+                        .scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| {
+                            let r = push(cell, ids)?;
+                            stopped = r == Scan::Stop;
+                            Ok(r)
+                        })?;
                     if stopped {
                         break;
                     }
@@ -1467,16 +1892,42 @@ impl<'s> Fetch<'s> {
             TagFilter::HasKey(key) => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(kind, index, &k, None, ranges, |_| accept(true), |_, cell, ids| push(cell, ids))?;
+                self.snap.scan_tags_matching(
+                    kind,
+                    index,
+                    &k,
+                    None,
+                    ranges,
+                    |_| accept(true),
+                    |_, cell, ids| push(cell, ids),
+                )?;
                 Ok(())
             }
-            TagFilter::Regex { key, re, neg: false, prefixes, .. } => {
+            TagFilter::Regex {
+                key,
+                re,
+                neg: false,
+                prefixes,
+                ..
+            } => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(kind, index, &k, prefixes.as_deref(), ranges, |val| accept(value_test(re, val)), |_, cell, ids| push(cell, ids))?;
+                self.snap.scan_tags_matching(
+                    kind,
+                    index,
+                    &k,
+                    prefixes.as_deref(),
+                    ranges,
+                    |val| accept(value_test(re, val)),
+                    |_, cell, ids| push(cell, ids),
+                )?;
                 Ok(())
             }
-            TagFilter::KeyRegex { key, value, value_prefixes } => {
+            TagFilter::KeyRegex {
+                key,
+                value,
+                value_prefixes,
+            } => {
                 for k in self.snap.tag_keys(kind, index)? {
                     // Truncated or hashed keys cannot be tested here: take all
                     // their entries and verify on the elements.
@@ -1484,8 +1935,20 @@ impl<'s> Fetch<'s> {
                     if !truncated && !std::str::from_utf8(&k).is_ok_and(|ks| key.is_match(ks)) {
                         continue;
                     }
-                    let prefixes = if truncated { None } else { value_prefixes.as_deref() };
-                    let r = self.snap.scan_tags_matching(kind, index, &k, prefixes, ranges, |val| accept(truncated || value_test(value, val)), |_, cell, ids| push(cell, ids))?;
+                    let prefixes = if truncated {
+                        None
+                    } else {
+                        value_prefixes.as_deref()
+                    };
+                    let r = self.snap.scan_tags_matching(
+                        kind,
+                        index,
+                        &k,
+                        prefixes,
+                        ranges,
+                        |val| accept(truncated || value_test(value, val)),
+                        |_, cell, ids| push(cell, ids),
+                    )?;
                     if r == Scan::Stop {
                         break;
                     }
@@ -1495,7 +1958,6 @@ impl<'s> Fetch<'s> {
             _ => Ok(()),
         }
     }
-
 
     /// Positions of nodes (missing nodes are absent from the map).
     pub fn node_positions(&self, ids: &[Id]) -> Result<FxHashMap<Id, Pt>> {
@@ -1519,10 +1981,26 @@ impl<'s> Fetch<'s> {
         missing.sort_unstable();
         missing.dedup();
         let found = if self.in_attic::<Node>()? {
-            self.nodes_untagged_at(&missing)?.into_iter().map(|n| NodePos { id: n.id, pos: n.pos }).collect()
+            self.nodes_untagged_at(&missing)?
+                .into_iter()
+                .map(|n| NodePos {
+                    id: n.id,
+                    pos: n.pos,
+                })
+                .collect()
         } else {
             let chunks = self.snap.chunks_with_ids(Kind::Node, &missing)?;
-            decode_chunks(&self.limits, &chunks, |(v, _)| *v, |(v, want)| Ok(codec::decode_node_positions(v, want)?.into_iter().map(|(id, pos)| NodePos { id, pos }).collect()))?
+            decode_chunks(
+                &self.limits,
+                &chunks,
+                |(v, _)| *v,
+                |(v, want)| {
+                    Ok(codec::decode_node_positions(v, want)?
+                        .into_iter()
+                        .map(|(id, pos)| NodePos { id, pos })
+                        .collect())
+                },
+            )?
         };
         let mut cache = self.pos_cache.borrow_mut();
         if cache.len() > POS_CACHE_LIMIT {
@@ -1557,7 +2035,12 @@ impl<'s> Fetch<'s> {
         let tiles: FxHashSet<u32> = nodes.iter().map(|(_, p)| crate::geo::tile_of(*p)).collect();
         for t in tiles {
             let (ty, tx) = crate::geo::unmorton(t);
-            let r = Rect { y0: ty << 16, x0: tx << 16, y1: (ty << 16) | 0xffff, x1: (tx << 16) | 0xffff };
+            let r = Rect {
+                y0: ty << 16,
+                x0: tx << 16,
+                y1: (ty << 16) | 0xffff,
+                x1: (tx << 16) | 0xffff,
+            };
             for level in 0..=MAX_LEVEL {
                 ranges.extend(level_ranges(level, &r, true));
             }
@@ -1573,9 +2056,19 @@ impl<'s> Fetch<'s> {
         for (_, p) in nodes {
             span.extend(*p);
         }
-        let boxed = |b: &Rect| b.y0 <= span.y1 && span.y0 <= b.y1 && b.x0 <= span.x1 && span.x0 <= b.x1;
+        let boxed =
+            |b: &Rect| b.y0 <= span.y1 && span.y0 <= b.y1 && b.x0 <= span.x1 && span.x0 <= b.x1;
         let chunks = self.snap.chunks_in_ranges(Kind::Way, &ranges)?;
-        let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| codec::decode_ways_using(v, Pick::Cells(&ranges), boxed, |nds| nds.iter().any(|n| ids.contains(n))))?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |v| *v,
+            |v| {
+                codec::decode_ways_using(v, Pick::Cells(&ranges), boxed, |nds| {
+                    nds.iter().any(|n| ids.contains(n))
+                })
+            },
+        )?;
         sort_by_id(&mut out);
         out.dedup_by_key(|w| w.id);
         Ok(out)
@@ -1583,7 +2076,9 @@ impl<'s> Fetch<'s> {
 
     /// Relations having any of the given elements as members.
     pub fn rels_with_members(&self, mtype: ElemType, ids: &[Id]) -> Result<Vec<Relation>> {
-        let mut rel_ids = self.snap.relations_with_members(Index::Current, mtype, ids)?;
+        let mut rel_ids = self
+            .snap
+            .relations_with_members(Index::Current, mtype, ids)?;
         if !self.in_attic::<Relation>()? {
             return self.by_ids::<Relation>(&rel_ids);
         }
@@ -1593,15 +2088,27 @@ impl<'s> Fetch<'s> {
         rel_ids.dedup();
         let wanted: FxHashSet<Id> = ids.iter().copied().collect();
         let mut rels = self.by_ids::<Relation>(&rel_ids)?;
-        rels.retain(|r| r.members.iter().any(|m| m.mtype == mtype && wanted.contains(&m.id)));
+        rels.retain(|r| {
+            r.members
+                .iter()
+                .any(|m| m.mtype == mtype && wanted.contains(&m.id))
+        });
         Ok(rels)
     }
 
     /// Meta data of elements of a set, by id and `expires`. Attic states
     /// bring their own; current rows have theirs in the meta table.
     pub fn metas_of<T: Stored>(&self, elems: &[&T]) -> Result<FxHashMap<(Id, Stamp), Meta>> {
-        let ids: Vec<Id> = elems.iter().filter(|e| e.expires() == NOW).map(|e| e.id()).collect();
-        let mut out: FxHashMap<(Id, Stamp), Meta> = self.meta(T::KIND, &ids)?.into_iter().map(|(id, m)| ((id, NOW), m)).collect();
+        let ids: Vec<Id> = elems
+            .iter()
+            .filter(|e| e.expires() == NOW)
+            .map(|e| e.id())
+            .collect();
+        let mut out: FxHashMap<(Id, Stamp), Meta> = self
+            .meta(T::KIND, &ids)?
+            .into_iter()
+            .map(|(id, m)| ((id, NOW), m))
+            .collect();
         let attic = self.attic_meta.borrow();
         for e in elems.iter().filter(|e| e.expires() != NOW) {
             if let Some(m) = attic.get(&(T::KIND, e.id(), e.expires())) {
@@ -1623,7 +2130,12 @@ impl<'s> Fetch<'s> {
         for (id, m) in self.meta(T::KIND, &sorted)? {
             out.entry(id).or_default().push(m);
         }
-        let pairs: Vec<(Cell, Id)> = self.snap.attic_cells(T::KIND, &sorted)?.into_iter().map(|e| (e.1, e.0)).collect();
+        let pairs: Vec<(Cell, Id)> = self
+            .snap
+            .attic_cells(T::KIND, &sorted)?
+            .into_iter()
+            .map(|e| (e.1, e.0))
+            .collect();
         for (v, want) in self.snap.attic_chunks_at(T::KIND, pairs)? {
             for (id, m) in T::attic_metas(v, Pick::Ids(&want))? {
                 out.entry(id).or_default().push(m);
@@ -1682,7 +2194,12 @@ impl<'s> Fetch<'s> {
         let chunks = self.snap.meta_chunks_at(kind, &pairs)?;
         // the run of `pairs` of each chunk; pairs before the first chunk of
         // the table are in none
-        let mut start = pairs.len() - chunks.iter().map(|c| c.1.len()).sum::<usize>().min(pairs.len());
+        let mut start = pairs.len()
+            - chunks
+                .iter()
+                .map(|c| c.1.len())
+                .sum::<usize>()
+                .min(pairs.len());
         let work: Vec<(&[u8], &[Id], std::ops::Range<usize>)> = chunks
             .iter()
             .map(|(v, ids)| {
@@ -1693,31 +2210,41 @@ impl<'s> Fetch<'s> {
             .collect();
         let limits = &self.limits;
         let mut found = 0;
-        super::par_run(&work, PAR_THRESHOLD, |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
-            limits.check()?;
-            Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
-        }, |(recs, r)| {
-            // records and pairs of a chunk come in the same order
-            let mut j = r.start;
-            for m in recs {
-                let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
-                    Some(k) => k,
-                    None => match r.clone().find(|&k| pairs[k].1 == m.id) {
+        super::par_run(
+            &work,
+            PAR_THRESHOLD,
+            |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
+                limits.check()?;
+                Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
+            },
+            |(recs, r)| {
+                // records and pairs of a chunk come in the same order
+                let mut j = r.start;
+                for m in recs {
+                    let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
                         Some(k) => k,
-                        None => continue,
-                    },
-                };
-                // a slot counts once: a second record of an id (a stale copy
-                // in the chunk) must not stand in for a missing element
-                let slot = &mut out[order[at] as usize];
-                found += slot.is_none() as usize;
-                *slot = Some(m.meta);
-                j = at + 1;
-            }
-            Ok(())
-        })?;
+                        None => match r.clone().find(|&k| pairs[k].1 == m.id) {
+                            Some(k) => k,
+                            None => continue,
+                        },
+                    };
+                    // a slot counts once: a second record of an id (a stale copy
+                    // in the chunk) must not stand in for a missing element
+                    let slot = &mut out[order[at] as usize];
+                    found += slot.is_none() as usize;
+                    *slot = Some(m.meta);
+                    j = at + 1;
+                }
+                Ok(())
+            },
+        )?;
         if found < elems.len() {
-            let rest: Vec<Id> = elems.iter().zip(&out).filter(|(_, m)| m.is_none()).map(|(e, _)| e.1).collect();
+            let rest: Vec<Id> = elems
+                .iter()
+                .zip(&out)
+                .filter(|(_, m)| m.is_none())
+                .map(|(e, _)| e.1)
+                .collect();
             let m = self.meta(kind, &rest)?;
             if !m.is_empty() {
                 for (e, o) in elems.iter().zip(out.iter_mut()) {
@@ -1732,17 +2259,25 @@ impl<'s> Fetch<'s> {
 
     fn meta_of(&self, chunks: Vec<(&[u8], Vec<Id>)>, n: usize) -> Result<FxHashMap<Id, Meta>> {
         let decode = |(v, want): &(&[u8], Vec<Id>)| -> Result<Vec<(Id, Meta)>> {
-            Ok(codec::decode_meta(v, Pick::Ids(want))?.into_iter().map(|m| (m.id, m.meta)).collect())
+            Ok(codec::decode_meta(v, Pick::Ids(want))?
+                .into_iter()
+                .map(|m| (m.id, m.meta))
+                .collect())
         };
         let mut out = FxHashMap::with_capacity_and_hasher(n, Default::default());
         let limits = &self.limits;
-        super::par_run(&chunks, PAR_THRESHOLD, |c| {
-            limits.check()?;
-            decode(c)
-        }, |part| {
-            out.extend(part);
-            Ok(())
-        })?;
+        super::par_run(
+            &chunks,
+            PAR_THRESHOLD,
+            |c| {
+                limits.check()?;
+                decode(c)
+            },
+            |part| {
+                out.extend(part);
+                Ok(())
+            },
+        )?;
         Ok(out)
     }
 
@@ -1774,7 +2309,10 @@ mod tests {
             write.commit().unwrap();
             let snap = db.snapshot().unwrap();
             let mut f = Fetch::new(&snap);
-            assert_eq!(f.changed_ids(Kind::Node, 4096, 8194).unwrap(), vec![1, 2, 3, 4]);
+            assert_eq!(
+                f.changed_ids(Kind::Node, 4096, 8194).unwrap(),
+                vec![1, 2, 3, 4]
+            );
 
             f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(16)));
             let err = f.changed_ids(Kind::Node, 4096, 8194).unwrap_err();
@@ -1786,7 +2324,6 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
-
 
     /// rv-scan: `FirstPairs` passes every value its regex matches, for
     /// generated patterns: classes, POSIX classes, alternatives, groups,
@@ -1805,12 +2342,26 @@ mod tests {
             x ^= x << 17;
             (x >> 11) % n.max(1)
         };
-        let alpha: Vec<char> = "abABsSkKiIıİüÜßẞſ\u{212a}ǅǆǄуУ日🙂. xé\u{301}01-\u{200d}‿\u{e48}_".chars().collect();
+        let alpha: Vec<char> = "abABsSkKiIıİüÜßẞſ\u{212a}ǅǆǄуУ日🙂. xé\u{301}01-\u{200d}‿\u{e48}_"
+            .chars()
+            .collect();
         let words = ["\\b", "\\<", "\\>", "\\w", "\\W", "\\B"];
-        let posix = ["[[:alpha:]]", "[[:upper:]]", "[[:lower:]]", "[[:digit:]]", "[[:alnum:]]", "[[:space:]]", "[[:punct:]]"];
+        let posix = [
+            "[[:alpha:]]",
+            "[[:upper:]]",
+            "[[:lower:]]",
+            "[[:digit:]]",
+            "[[:alnum:]]",
+            "[[:space:]]",
+            "[[:punct:]]",
+        ];
         let quant = ["", "", "", "?", "*", "+", "{2}", "{1,2}", "{0,1}"];
         fn esc(c: char) -> String {
-            if ".[]()*+?{}|^$\\".contains(c) { format!("\\{c}") } else { c.to_string() }
+            if ".[]()*+?{}|^$\\".contains(c) {
+                format!("\\{c}")
+            } else {
+                c.to_string()
+            }
         }
         let (mut with, mut checked, mut matched, mut wsub) = (0, 0u64, 0u64, 0u64);
         for round in 0..6000 {
@@ -1826,13 +2377,24 @@ mod tests {
                     10 | 11 => words[next(words.len() as u64) as usize].to_string(),
                     1 => {
                         let neg = if next(4) == 0 { "^" } else { "" };
-                        let cs: String = (0..1 + next(3)).map(|_| alpha[next(alpha.len() as u64) as usize]).filter(|c| !"[]^-\\".contains(*c)).collect();
-                        if cs.is_empty() { "a".to_string() } else { format!("[{neg}{cs}]") }
+                        let cs: String = (0..1 + next(3))
+                            .map(|_| alpha[next(alpha.len() as u64) as usize])
+                            .filter(|c| !"[]^-\\".contains(*c))
+                            .collect();
+                        if cs.is_empty() {
+                            "a".to_string()
+                        } else {
+                            format!("[{neg}{cs}]")
+                        }
                     }
                     2 => posix[next(posix.len() as u64) as usize].to_string(),
                     3 => {
-                        let a: String = (0..1 + next(3)).map(|_| esc(alpha[next(alpha.len() as u64) as usize])).collect();
-                        let b: String = (0..1 + next(3)).map(|_| esc(alpha[next(alpha.len() as u64) as usize])).collect();
+                        let a: String = (0..1 + next(3))
+                            .map(|_| esc(alpha[next(alpha.len() as u64) as usize]))
+                            .collect();
+                        let b: String = (0..1 + next(3))
+                            .map(|_| esc(alpha[next(alpha.len() as u64) as usize]))
+                            .collect();
                         format!("({a}|{b})")
                     }
                     _ => {
@@ -1847,16 +2409,38 @@ mod tests {
             if next(4) == 0 {
                 pat.push('$');
             }
-            for flags in [Flags::default(), Flags { ci: true, accents: false }, Flags { ci: false, accents: true }, Flags { ci: true, accents: true }] {
-                let Ok(re) = compile_regex(&pat, flags) else { continue };
+            for flags in [
+                Flags::default(),
+                Flags {
+                    ci: true,
+                    accents: false,
+                },
+                Flags {
+                    ci: false,
+                    accents: true,
+                },
+                Flags {
+                    ci: true,
+                    accents: true,
+                },
+            ] {
+                let Ok(re) = compile_regex(&pat, flags) else {
+                    continue;
+                };
                 let prefixes = anchored_prefixes(&re);
-                let Some(pairs) = FirstPairs::of(&re) else { continue };
+                let Some(pairs) = FirstPairs::of(&re) else {
+                    continue;
+                };
                 with += 1;
                 for k in 0..300 {
                     let len = next(7) as usize;
                     let mut v = String::new();
                     for _ in 0..len {
-                        let c = if !lits.is_empty() && next(2) == 0 { lits[next(lits.len() as u64) as usize] } else { alpha[next(alpha.len() as u64) as usize] };
+                        let c = if !lits.is_empty() && next(2) == 0 {
+                            lits[next(lits.len() as u64) as usize]
+                        } else {
+                            alpha[next(alpha.len() as u64) as usize]
+                        };
                         // case variants
                         match next(4) {
                             0 => v.extend(c.to_uppercase()),
@@ -1866,23 +2450,41 @@ mod tests {
                     }
                     if k % 3 == 0 {
                         // the pattern text as a value, as far as it is literal
-                        v = pat.chars().filter(|c| !".[]()*+?{}|^$\\:".contains(*c)).collect();
+                        v = pat
+                            .chars()
+                            .filter(|c| !".[]()*+?{}|^$\\:".contains(*c))
+                            .collect();
                     }
                     checked += 1;
                     if re.is_match(&v) {
                         matched += 1;
-                        if words.iter().any(|w| pat.contains(*w)) && v.chars().any(|c| "\u{301}\u{200d}‿\u{e48}".contains(c)) {
+                        if words.iter().any(|w| pat.contains(*w))
+                            && v.chars().any(|c| "\u{301}\u{200d}‿\u{e48}".contains(c))
+                        {
                             wsub += 1;
                         }
-                        assert!(pairs.may_match(v.as_bytes()), "round {round}: {pat:?} {flags:?} matches {v:?}");
-                        assert!(prefixes.as_ref().is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))), "round {round}: {pat:?} {flags:?} {v:?}");
+                        assert!(
+                            pairs.may_match(v.as_bytes()),
+                            "round {round}: {pat:?} {flags:?} matches {v:?}"
+                        );
+                        assert!(
+                            prefixes
+                                .as_ref()
+                                .is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))),
+                            "round {round}: {pat:?} {flags:?} {v:?}"
+                        );
                         assert!(value_passes(&re, Some(&pairs), v.as_bytes()));
                     }
                 }
             }
         }
-        eprintln!("{with} patterns with pairs, {matched} of {checked} values matched, {wsub} with word boundaries and word-difference characters");
-        assert!(with > 1000 && matched > 20_000 && wsub > 50, "{with} patterns with pairs, {matched} of {checked} values matched, {wsub} word");
+        eprintln!(
+            "{with} patterns with pairs, {matched} of {checked} values matched, {wsub} with word boundaries and word-difference characters"
+        );
+        assert!(
+            with > 1000 && matched > 20_000 && wsub > 50,
+            "{with} patterns with pairs, {matched} of {checked} values matched, {wsub} word"
+        );
     }
 
     /// rv-scan: after diffs that move nodes (to other tiles, across the
@@ -1897,7 +2499,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rv-meta-diffs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let m = |v: u64| format!("version=\"{v}\" timestamp=\"2020-0{}-01T00:00:00Z\" changeset=\"{}\" uid=\"{}\" user=\"u{}\"", 1 + v % 9, 100 + v, 1 + v % 7, 1 + v % 7);
+        let m = |v: u64| {
+            format!(
+                "version=\"{v}\" timestamp=\"2020-0{}-01T00:00:00Z\" changeset=\"{}\" uid=\"{}\" user=\"u{}\"",
+                1 + v % 9,
+                100 + v,
+                1 + v % 7,
+                1 + v % 7
+            )
+        };
         let mut osm = String::from("<osm version=\"0.6\">\n");
         // 40 x 40 nodes on tile borders and inside tiles near (47, 8); a few near the antimeridian
         let tile_lat = 180.0 / 65536.0;
@@ -1906,12 +2516,26 @@ mod tests {
         for i in 0..40 {
             for j in 0..40 {
                 id += 1;
-                let (lat, lon) = (47.0 + (i / 2) as f64 * tile_lat + if i % 2 == 0 { 1e-7 } else { tile_lat - 1e-7 }, 8.0 + (j / 2) as f64 * tile_lon + if j % 2 == 0 { 1e-7 } else { tile_lon - 1e-7 });
-                osm += &format!("<node id=\"{id}\" {} lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n", m(id));
+                let (lat, lon) = (
+                    47.0 + (i / 2) as f64 * tile_lat
+                        + if i % 2 == 0 { 1e-7 } else { tile_lat - 1e-7 },
+                    8.0 + (j / 2) as f64 * tile_lon
+                        + if j % 2 == 0 { 1e-7 } else { tile_lon - 1e-7 },
+                );
+                osm += &format!(
+                    "<node id=\"{id}\" {} lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n",
+                    m(id)
+                );
             }
         }
         for k in 0..20u64 {
-            osm += &format!("<node id=\"{}\" {} lat=\"{:.7}\" lon=\"{:.7}\"/>\n", 2000 + k, m(k), -16.5 + k as f64 * 0.01, if k % 2 == 0 { 179.9999 } else { -179.9999 });
+            osm += &format!(
+                "<node id=\"{}\" {} lat=\"{:.7}\" lon=\"{:.7}\"/>\n",
+                2000 + k,
+                m(k),
+                -16.5 + k as f64 * 0.01,
+                if k % 2 == 0 { 179.9999 } else { -179.9999 }
+            );
         }
         // ways: rows, columns, with missing nodes (ids 5000+), one of missing nodes only
         let mut wid = 0u64;
@@ -1928,16 +2552,30 @@ mod tests {
         for nds in &ways {
             wid += 1;
             let nd: String = nds.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
-            osm += &format!("<way id=\"{wid}\" {}>{nd}<tag k=\"highway\" v=\"path\"/></way>\n", m(wid));
+            osm += &format!(
+                "<way id=\"{wid}\" {}>{nd}<tag k=\"highway\" v=\"path\"/></way>\n",
+                m(wid)
+            );
         }
         for r in 1..=60u64 {
             let mem = match r % 4 {
-                0 => format!("<member type=\"way\" ref=\"{}\" role=\"\"/><member type=\"node\" ref=\"{}\" role=\"x\"/>", r, r * 13),
-                1 => format!("<member type=\"node\" ref=\"{}\" role=\"\"/><member type=\"node\" ref=\"{}\" role=\"\"/>", 5000 + r, r * 7),
+                0 => format!(
+                    "<member type=\"way\" ref=\"{}\" role=\"\"/><member type=\"node\" ref=\"{}\" role=\"x\"/>",
+                    r,
+                    r * 13
+                ),
+                1 => format!(
+                    "<member type=\"node\" ref=\"{}\" role=\"\"/><member type=\"node\" ref=\"{}\" role=\"\"/>",
+                    5000 + r,
+                    r * 7
+                ),
                 2 => format!("<member type=\"relation\" ref=\"{}\" role=\"\"/>", r + 1),
                 _ => String::new(),
             };
-            osm += &format!("<relation id=\"{r}\" {}>{mem}<tag k=\"type\" v=\"route\"/></relation>\n", m(r));
+            osm += &format!(
+                "<relation id=\"{r}\" {}>{mem}<tag k=\"type\" v=\"route\"/></relation>\n",
+                m(r)
+            );
         }
         let file = dir.join("in.osm");
         std::fs::write(&file, osm + "</osm>\n").unwrap();
@@ -1988,17 +2626,34 @@ mod tests {
                 let map = f.meta(T::KIND, &ids).unwrap();
                 let want: Vec<Option<Meta>> = ids.iter().map(|id| map.get(id).copied()).collect();
                 assert!(want.iter().all(|m| m.is_some()), "round {round}");
-                assert_eq!(f.meta_in_order(T::KIND, &elems).unwrap(), want, "round {round}");
+                assert_eq!(
+                    f.meta_in_order(T::KIND, &elems).unwrap(),
+                    want,
+                    "round {round}"
+                );
             }
             same(&f, &nodes, round);
             same(&f, &ways, round);
             same(&f, &rels, round);
             for k in 0..30 {
                 let step = 1 + next(if k % 2 == 0 { 5 } else { 300 });
-                let sub: Vec<(Id, Pt)> = nodes.iter().filter(|_| next(step) == 0).map(|n| (n.id, n.pos)).collect();
+                let sub: Vec<(Id, Pt)> = nodes
+                    .iter()
+                    .filter(|_| next(step) == 0)
+                    .map(|n| (n.id, n.pos))
+                    .collect();
                 let set: FxHashSet<Id> = sub.iter().map(|s| s.0).collect();
-                let want: Vec<Id> = ways.iter().filter(|w| w.nodes.iter().any(|n| set.contains(n))).map(|w| w.id).collect();
-                let got: Vec<Id> = f.ways_with_nodes(&sub).unwrap().iter().map(|w| w.id).collect();
+                let want: Vec<Id> = ways
+                    .iter()
+                    .filter(|w| w.nodes.iter().any(|n| set.contains(n)))
+                    .map(|w| w.id)
+                    .collect();
+                let got: Vec<Id> = f
+                    .ways_with_nodes(&sub)
+                    .unwrap()
+                    .iter()
+                    .map(|w| w.id)
+                    .collect();
                 assert_eq!(got, want, "round {round} subset {k}");
             }
             drop(f);
@@ -2015,23 +2670,44 @@ mod tests {
                 let n = 1 + next(1600);
                 v += 1;
                 let (lat, lon) = match next(4) {
-                    0 => (47.0 + next(40) as f64 * tile_lat * 0.5 + 1e-7, 8.0 + next(40) as f64 * tile_lon * 0.5 + 1e-7),
-                    1 => (47.0 + next(1000) as f64 * 0.001, 8.0 + next(1000) as f64 * 0.001),
-                    2 => (-33.0 + next(100) as f64 * 0.01, 151.0 + next(100) as f64 * 0.01),
+                    0 => (
+                        47.0 + next(40) as f64 * tile_lat * 0.5 + 1e-7,
+                        8.0 + next(40) as f64 * tile_lon * 0.5 + 1e-7,
+                    ),
+                    1 => (
+                        47.0 + next(1000) as f64 * 0.001,
+                        8.0 + next(1000) as f64 * 0.001,
+                    ),
+                    2 => (
+                        -33.0 + next(100) as f64 * 0.01,
+                        151.0 + next(100) as f64 * 0.01,
+                    ),
                     _ => (-16.4, if next(2) == 0 { 179.99999 } else { -179.99999 }),
                 };
-                body += &format!("<node id=\"{n}\" {} lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n", m(v));
+                body += &format!(
+                    "<node id=\"{n}\" {} lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n",
+                    m(v)
+                );
             }
             for k in 0..20u64 {
                 if next(2) == 0 {
                     let n = 2000 + k;
-                    body += &format!("<node id=\"{n}\" {} lat=\"-16.5\" lon=\"{:.7}\"/>\n", m(v + k), if next(2) == 0 { 179.99 } else { -179.99 });
+                    body += &format!(
+                        "<node id=\"{n}\" {} lat=\"-16.5\" lon=\"{:.7}\"/>\n",
+                        m(v + k),
+                        if next(2) == 0 { 179.99 } else { -179.99 }
+                    );
                 }
             }
             // nodes that ways and relations waited for
             for _ in 0..5 {
                 let n = 5000 + next(70);
-                body += &format!("<node id=\"{n}\" {} lat=\"{:.7}\" lon=\"{:.7}\"/>\n", m(v), 46.0 + next(100) as f64 * 0.02, 7.0 + next(100) as f64 * 0.02);
+                body += &format!(
+                    "<node id=\"{n}\" {} lat=\"{:.7}\" lon=\"{:.7}\"/>\n",
+                    m(v),
+                    46.0 + next(100) as f64 * 0.02,
+                    7.0 + next(100) as f64 * 0.02
+                );
             }
             if round == 3 {
                 body += &format!("<node id=\"6001\" {} lat=\"10.0\" lon=\"10.0\"/>\n", m(v));
@@ -2039,13 +2715,31 @@ mod tests {
             // ways with other nodes
             for _ in 0..10 {
                 let w = 1 + next(wid);
-                let nd: String = (0..2 + next(5)).map(|_| format!("<nd ref=\"{}\"/>", if next(5) == 0 { 5000 + next(70) } else { 1 + next(1600) })).collect();
-                body += &format!("<way id=\"{w}\" {}>{nd}<tag k=\"highway\" v=\"track\"/></way>\n", m(v));
+                let nd: String = (0..2 + next(5))
+                    .map(|_| {
+                        format!(
+                            "<nd ref=\"{}\"/>",
+                            if next(5) == 0 {
+                                5000 + next(70)
+                            } else {
+                                1 + next(1600)
+                            }
+                        )
+                    })
+                    .collect();
+                body += &format!(
+                    "<way id=\"{w}\" {}>{nd}<tag k=\"highway\" v=\"track\"/></way>\n",
+                    m(v)
+                );
             }
             // relations with other members
             for _ in 0..5 {
                 let r = 1 + next(60);
-                body += &format!("<relation id=\"{r}\" {}><member type=\"way\" ref=\"{}\" role=\"\"/><tag k=\"type\" v=\"route\"/></relation>\n", m(v), 1 + next(wid));
+                body += &format!(
+                    "<relation id=\"{r}\" {}><member type=\"way\" ref=\"{}\" role=\"\"/><tag k=\"type\" v=\"route\"/></relation>\n",
+                    m(v),
+                    1 + next(wid)
+                );
             }
             body += "</modify>\n<delete>\n";
             for _ in 0..5 {
@@ -2066,7 +2760,40 @@ mod tests {
     fn first_pairs_pass_every_match() {
         use super::super::filter::{anchored_prefixes, compile_regex};
         use crate::ql::ast::Flags;
-        let words = ["Dead Sea", "dead sea", "DEAD SEA", "Red Sea", "Zürich", "ZÜRICH", "zürich", "Bahnhofstrasse", "bahnhof", "Rue de la Paix", "RUE", "rue", "Mini", "MINI", "mını", "İstanbul", "istanbul", "ISTANBUL", "Kelvin", "\u{212a}elvin", "ſea", "улица Ленина", "УЛИЦА", "a", "ab", "", "x", "Straße", "STRASSE", "ǅ", "ǆ", "Ǆ"];
+        let words = [
+            "Dead Sea",
+            "dead sea",
+            "DEAD SEA",
+            "Red Sea",
+            "Zürich",
+            "ZÜRICH",
+            "zürich",
+            "Bahnhofstrasse",
+            "bahnhof",
+            "Rue de la Paix",
+            "RUE",
+            "rue",
+            "Mini",
+            "MINI",
+            "mını",
+            "İstanbul",
+            "istanbul",
+            "ISTANBUL",
+            "Kelvin",
+            "\u{212a}elvin",
+            "ſea",
+            "улица Ленина",
+            "УЛИЦА",
+            "a",
+            "ab",
+            "",
+            "x",
+            "Straße",
+            "STRASSE",
+            "ǅ",
+            "ǆ",
+            "Ǆ",
+        ];
         let mut values: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         for a in words {
             for b in words {
@@ -2074,29 +2801,89 @@ mod tests {
                 values.push(format!("{a}{b}"));
             }
         }
-        let patterns = ["Dead Sea", "dead", "Sea$", "^Red", "(Bahnhof|Station)", "Zürich", "rue", "Mini", "istanbul", "kelvin", "sea", "улица", "str(a|ä)(ss|ß)e", "[Dd]ead", "D.ad", "ea", "x?Sea", "a*b", ".*Sea", "^$", "S", "ǆ", "Straße", "[[:alpha:]]+ Sea", "(Dead|Red) Sea", "^zurich", "^stra(ss|ß)e", "se", "^улица"];
+        let patterns = [
+            "Dead Sea",
+            "dead",
+            "Sea$",
+            "^Red",
+            "(Bahnhof|Station)",
+            "Zürich",
+            "rue",
+            "Mini",
+            "istanbul",
+            "kelvin",
+            "sea",
+            "улица",
+            "str(a|ä)(ss|ß)e",
+            "[Dd]ead",
+            "D.ad",
+            "ea",
+            "x?Sea",
+            "a*b",
+            ".*Sea",
+            "^$",
+            "S",
+            "ǆ",
+            "Straße",
+            "[[:alpha:]]+ Sea",
+            "(Dead|Red) Sea",
+            "^zurich",
+            "^stra(ss|ß)e",
+            "se",
+            "^улица",
+        ];
         let mut with = 0;
         let mut dropped = 0;
         for p in patterns {
-            for flags in [Flags::default(), Flags { ci: true, accents: false }, Flags { ci: false, accents: true }, Flags { ci: true, accents: true }] {
+            for flags in [
+                Flags::default(),
+                Flags {
+                    ci: true,
+                    accents: false,
+                },
+                Flags {
+                    ci: false,
+                    accents: true,
+                },
+                Flags {
+                    ci: true,
+                    accents: true,
+                },
+            ] {
                 let re = compile_regex(p, flags).unwrap();
                 let prefixes = anchored_prefixes(&re);
-                let Some(pairs) = FirstPairs::of(&re) else { continue };
+                let Some(pairs) = FirstPairs::of(&re) else {
+                    continue;
+                };
                 with += 1;
                 for v in &values {
                     if re.is_match(v) {
                         assert!(pairs.may_match(v.as_bytes()), "{p} {flags:?} matches {v:?}");
-                        assert!(prefixes.as_ref().is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))), "{p} {flags:?} {v:?}");
+                        assert!(
+                            prefixes
+                                .as_ref()
+                                .is_none_or(|p| p.iter().any(|p| v.as_bytes().starts_with(p))),
+                            "{p} {flags:?} {v:?}"
+                        );
                     } else if !pairs.may_match(v.as_bytes()) {
                         dropped += 1;
                     }
-                    assert_eq!(value_passes(&re, Some(&pairs), v.as_bytes()), re.is_match(v));
+                    assert_eq!(
+                        value_passes(&re, Some(&pairs), v.as_bytes()),
+                        re.is_match(v)
+                    );
                 }
             }
         }
-        assert!(with >= 20 && dropped > 10_000, "{with} patterns with pairs, {dropped} values dropped");
+        assert!(
+            with >= 20 && dropped > 10_000,
+            "{with} patterns with pairs, {dropped} values dropped"
+        );
         for p in [".*Sea", "a*b", "S", "^$", "[[:alpha:]]+ Sea"] {
-            assert!(FirstPairs::of(&compile_regex(p, Flags::default()).unwrap()).is_none(), "{p}");
+            assert!(
+                FirstPairs::of(&compile_regex(p, Flags::default()).unwrap()).is_none(),
+                "{p}"
+            );
         }
     }
 
@@ -2119,7 +2906,14 @@ mod tests {
             for _ in 0..n {
                 id += 1 + next(50);
                 let c = next(cells) as u32;
-                let cell = if c % 7 == 0 { Cell { level: (c % 16) as u8, code: c << 8 } } else { Cell::tile(c) };
+                let cell = if c % 7 == 0 {
+                    Cell {
+                        level: (c % 16) as u8,
+                        code: c << 8,
+                    }
+                } else {
+                    Cell::tile(c)
+                };
                 elems.push((cell, id));
             }
             if round % 4 == 1 {
@@ -2128,7 +2922,10 @@ mod tests {
                     elems.swap(i, next(i as u64 + 1) as usize);
                 }
             }
-            let got: Vec<(Cell, Id)> = by_cell(&elems).into_iter().map(|i| elems[i as usize]).collect();
+            let got: Vec<(Cell, Id)> = by_cell(&elems)
+                .into_iter()
+                .map(|i| elems[i as usize])
+                .collect();
             let mut want = elems.clone();
             want.sort_unstable();
             assert_eq!(got, want, "round {round}");
@@ -2161,16 +2958,28 @@ mod tests {
         }
         for w in 0..2000u64 {
             let len = 2 + w % 9 + if w % 100 == 0 { 250 } else { 0 };
-            osm += &format!("<way id=\"{}\" version=\"{}\" timestamp=\"2021-02-03T04:05:06Z\" changeset=\"{}\" uid=\"7\" user=\"u7\">", w + 1, 1 + w % 3, 5000 + w);
+            osm += &format!(
+                "<way id=\"{}\" version=\"{}\" timestamp=\"2021-02-03T04:05:06Z\" changeset=\"{}\" uid=\"7\" user=\"u7\">",
+                w + 1,
+                1 + w % 3,
+                5000 + w
+            );
             for k in 0..len {
                 osm += &format!("<nd ref=\"{}\"/>", 1 + (w * 13 + k * (1 + w % 3)) % n);
             }
             osm += "<tag k=\"highway\" v=\"path\"/></way>\n";
         }
         for r in 0..300u64 {
-            osm += &format!("<relation id=\"{}\" version=\"2\" timestamp=\"2022-03-04T05:06:07Z\" changeset=\"{}\" uid=\"9\" user=\"u9\">", r + 1, 9000 + r);
+            osm += &format!(
+                "<relation id=\"{}\" version=\"2\" timestamp=\"2022-03-04T05:06:07Z\" changeset=\"{}\" uid=\"9\" user=\"u9\">",
+                r + 1,
+                9000 + r
+            );
             for k in 0..1 + r % 5 {
-                osm += &format!("<member type=\"way\" ref=\"{}\" role=\"\"/>", 1 + (r * 7 + k) % 2000);
+                osm += &format!(
+                    "<member type=\"way\" ref=\"{}\" role=\"\"/>",
+                    1 + (r * 7 + k) % 2000
+                );
             }
             osm += "<tag k=\"type\" v=\"route\"/></relation>\n";
         }
@@ -2191,7 +3000,11 @@ mod tests {
             assert!(all.len() > 100);
             for round in 0..40 {
                 let step = 1 + next(if round % 2 == 0 { 3 } else { 200 });
-                let mut elems: Vec<(Cell, Id)> = all.iter().filter(|_| next(step) == 0).map(|e| (e.cell(), e.id())).collect();
+                let mut elems: Vec<(Cell, Id)> = all
+                    .iter()
+                    .filter(|_| next(step) == 0)
+                    .map(|e| (e.cell(), e.id()))
+                    .collect();
                 if round % 5 == 1 {
                     // ids that do not exist, and elements under another cell
                     for _ in 0..10 {
@@ -2215,7 +3028,11 @@ mod tests {
                 let ids: Vec<Id> = elems.iter().map(|e| e.1).collect();
                 let map = f.meta(T::KIND, &ids).unwrap();
                 let want: Vec<Option<Meta>> = ids.iter().map(|id| map.get(id).copied()).collect();
-                assert_eq!(f.meta_in_order(T::KIND, &elems).unwrap(), want, "round {round}");
+                assert_eq!(
+                    f.meta_in_order(T::KIND, &elems).unwrap(),
+                    want,
+                    "round {round}"
+                );
                 if round % 5 == 0 {
                     assert!(want.iter().all(|m| m.is_some()));
                 }
@@ -2234,16 +3051,26 @@ mod tests {
     /// alone on the pool and beside the long section of another query.
     #[test]
     fn decode_stops_at_the_limits_on_the_pool() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::{Relaxed, SeqCst}};
         use std::sync::Arc;
+        use std::sync::atomic::{
+            AtomicBool, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        };
         let dir = std::env::temp_dir().join(format!("fetch-limits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut osm = String::from("<osm version=\"0.6\">\n");
         for i in 0..20_000u64 {
             // a long tag value that does not compress: about 50 nodes a chunk
-            let v: String = (0..20u64).map(|k| format!("{:016x}", (i * 31 + k).wrapping_mul(0x9E37_79B9_7F4A_7C15))).collect();
-            osm += &format!("<node id=\"{}\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"k\" v=\"{v}\"/></node>\n", i + 1, -80.0 + (i % 400) as f64 * 0.4, -170.0 + (i / 400) as f64 * 0.4);
+            let v: String = (0..20u64)
+                .map(|k| format!("{:016x}", (i * 31 + k).wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+                .collect();
+            osm += &format!(
+                "<node id=\"{}\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"k\" v=\"{v}\"/></node>\n",
+                i + 1,
+                -80.0 + (i % 400) as f64 * 0.4,
+                -170.0 + (i / 400) as f64 * 0.4
+            );
         }
         let file = dir.join("in.osm");
         std::fs::write(&file, osm + "</osm>\n").unwrap();
@@ -2275,22 +3102,34 @@ mod tests {
                     seen.fetch_add(1, Relaxed);
                     true
                 };
-                f.limits.deadline = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+                f.limits.deadline =
+                    Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
                 let e = f.all::<Node>(count).unwrap_err();
                 assert!(e.downcast_ref::<Interrupted>().is_some(), "{e}");
-                assert_eq!(seen.swap(0, Relaxed), 0, "decoded after the deadline (beside: {beside})");
+                assert_eq!(
+                    seen.swap(0, Relaxed),
+                    0,
+                    "decoded after the deadline (beside: {beside})"
+                );
                 f.limits.deadline = None;
                 f.limits.cancel = Some(Arc::new(AtomicBool::new(true)));
                 let e = f.all::<Node>(count).unwrap_err();
                 assert!(e.downcast_ref::<Interrupted>().is_some(), "{e}");
-                assert_eq!(seen.swap(0, Relaxed), 0, "decoded after the cancel (beside: {beside})");
+                assert_eq!(
+                    seen.swap(0, Relaxed),
+                    0,
+                    "decoded after the cancel (beside: {beside})"
+                );
                 f.limits.cancel = None;
                 // room for about 100 nodes
                 f.limits.mem = Some(Arc::new(MemBudget::new(100 * per)));
                 let e = f.all::<Node>(count).unwrap_err();
                 assert!(e.downcast_ref::<OutOfMemory>().is_some(), "{e}");
                 let n = seen.swap(0, Relaxed);
-                assert!(n < 1000, "{n} nodes decoded with room for 100 (beside: {beside})");
+                assert!(
+                    n < 1000,
+                    "{n} nodes decoded with room for 100 (beside: {beside})"
+                );
             }
             stop.store(true, SeqCst);
         });
@@ -2318,7 +3157,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut osm = String::from("<osm version=\"0.6\">\n");
         for i in 1..=5000u64 {
-            osm += &format!("<node id=\"{i}\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"k\" v=\"v{}\"/></node>\n", 10.0 + (i % 70) as f64 * 0.01, 20.0 + (i / 70) as f64 * 0.01, i % 50);
+            osm += &format!(
+                "<node id=\"{i}\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"k\" v=\"v{}\"/></node>\n",
+                10.0 + (i % 70) as f64 * 0.01,
+                20.0 + (i / 70) as f64 * 0.01,
+                i % 50
+            );
         }
         let file = dir.join("in.osm");
         std::fs::write(&file, osm + "</osm>\n").unwrap();
@@ -2333,15 +3177,28 @@ mod tests {
             PAR_SCANS.set(0);
             f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(1 << 30)));
             assert_eq!(f.tag_candidates(Kind::Node, &t, None).unwrap().len(), 5000);
-            assert_eq!(f.tag_candidates_in(Kind::Node, &t, None, usize::MAX).unwrap().unwrap().len(), 5000);
+            assert_eq!(
+                f.tag_candidates_in(Kind::Node, &t, None, usize::MAX)
+                    .unwrap()
+                    .unwrap()
+                    .len(),
+                5000
+            );
             assert_eq!(PAR_SCANS.get() > 0, par);
             // room for 1000 pairs
             for run in 0..2 {
                 f.limits.mem = Some(std::sync::Arc::new(MemBudget::new(1000 * PAIR_BYTES)));
-                let r = if run == 0 { f.tag_candidates(Kind::Node, &t, None).map(|p| p.len()) } else { f.tag_candidates_in(Kind::Node, &t, None, usize::MAX).map(|p| p.map_or(0, |p| p.len())) };
+                let r = if run == 0 {
+                    f.tag_candidates(Kind::Node, &t, None).map(|p| p.len())
+                } else {
+                    f.tag_candidates_in(Kind::Node, &t, None, usize::MAX)
+                        .map(|p| p.map_or(0, |p| p.len()))
+                };
                 match r {
                     Err(e) => assert!(e.downcast_ref::<OutOfMemory>().is_some(), "{e}"),
-                    Ok(n) => panic!("{n} candidates read with room for 1000 (several threads: {par})"),
+                    Ok(n) => {
+                        panic!("{n} candidates read with room for 1000 (several threads: {par})")
+                    }
                 }
             }
         }
@@ -2354,7 +3211,12 @@ mod tests {
     fn cell_meets(kind: Kind, c: Cell, rects: &[Rect]) -> bool {
         let ext = if kind == Kind::Node {
             let (ty, tx) = crate::geo::unmorton(c.code);
-            Rect { y0: ty << 16, x0: tx << 16, y1: (ty << 16) | 0xffff, x1: (tx << 16) | 0xffff }
+            Rect {
+                y0: ty << 16,
+                x0: tx << 16,
+                y1: (ty << 16) | 0xffff,
+                x1: (tx << 16) | 0xffff,
+            }
         } else {
             c.loose_rect()
         };
@@ -2365,9 +3227,16 @@ mod tests {
     fn sample_cells(ranges: &[CodeRange]) -> Vec<Cell> {
         let mut out = Vec::new();
         for r in ranges {
-            let mask = if r.level == 0 { u32::MAX } else { (1u32 << (2 * (16 - r.level as u32))) - 1 };
+            let mask = if r.level == 0 {
+                u32::MAX
+            } else {
+                (1u32 << (2 * (16 - r.level as u32))) - 1
+            };
             for code in [r.lo, r.lo + (r.hi - r.lo) / 2, r.hi] {
-                out.push(Cell { level: r.level, code: code & !mask });
+                out.push(Cell {
+                    level: r.level,
+                    code: code & !mask,
+                });
             }
         }
         out
@@ -2391,33 +3260,72 @@ mod tests {
         let (mut hits, mut smaller) = (0, 0);
         for case in 0..30u64 {
             // around the antimeridian (x near 0 and u32::MAX) or not
-            let (cy, cx) = if case % 3 == 1 { (0x6000_0000u64, 0u64) } else { (0x6000_0000, 0x7000_0000) };
-            let at = |dy: u64, dx: u64| ((cy + dy) as u32, (cx as u32).wrapping_add(dx as u32).wrapping_sub((spread / 2) as u32));
+            let (cy, cx) = if case % 3 == 1 {
+                (0x6000_0000u64, 0u64)
+            } else {
+                (0x6000_0000, 0x7000_0000)
+            };
+            let at = |dy: u64, dx: u64| {
+                (
+                    (cy + dy) as u32,
+                    (cx as u32)
+                        .wrapping_add(dx as u32)
+                        .wrapping_sub((spread / 2) as u32),
+                )
+            };
             let mut rect = |size: u64| {
                 let (y0, x0) = at(rnd(spread), rnd(spread));
                 let (h, w) = (rnd(size + 1), rnd(size + 1));
-                Rect { y0, x0, y1: (y0 as u64 + h).min(u32::MAX as u64) as u32, x1: (x0 as u64 + w).min(u32::MAX as u64) as u32 }
+                Rect {
+                    y0,
+                    x0,
+                    y1: (y0 as u64 + h).min(u32::MAX as u64) as u32,
+                    x1: (x0 as u64 + w).min(u32::MAX as u64) as u32,
+                }
             };
-            let area: Vec<Rect> = (0..(40 + case * 10)).map(|k| rect([1 << 16, 10 << 16, 60 << 16][(k % 3) as usize])).collect();
+            let area: Vec<Rect> = (0..(40 + case * 10))
+                .map(|k| rect([1 << 16, 10 << 16, 60 << 16][(k % 3) as usize]))
+                .collect();
             let near: Vec<Rect> = match case % 3 {
                 0 => vec![rect(20 << 16)],
-                1 => vec![Rect { y0: 0x6000_0000, x0: u32::MAX - (30 << 16), y1: 0x6000_0000 + (100 << 16), x1: u32::MAX }, Rect { y0: 0x6000_0000, x0: 0, y1: 0x6000_0000 + (100 << 16), x1: 30 << 16 }],
+                1 => vec![
+                    Rect {
+                        y0: 0x6000_0000,
+                        x0: u32::MAX - (30 << 16),
+                        y1: 0x6000_0000 + (100 << 16),
+                        x1: u32::MAX,
+                    },
+                    Rect {
+                        y0: 0x6000_0000,
+                        x0: 0,
+                        y1: 0x6000_0000 + (100 << 16),
+                        x1: 30 << 16,
+                    },
+                ],
                 _ => (0..10).map(|_| rect(30 << 16)).collect(),
             };
-            let (ways, nodes) = (ranges_near(Kind::Way, &area, &near), ranges_near(Kind::Node, &area, &near));
+            let (ways, nodes) = (
+                ranges_near(Kind::Way, &area, &near),
+                ranges_near(Kind::Node, &area, &near),
+            );
             if ways.len() < ranges_for(Kind::Way, &area).len() {
                 smaller += 1;
             }
             let meets = |set: &[Rect], b: &Rect| set.iter().any(|r| r.intersects(b));
             for k in 0..4000u64 {
-                let b = rect([0, 1 << 12, 1 << 16, 5 << 16, 1 << 20, 1 << 24, 1 << 27][(k % 7) as usize]);
+                let b = rect(
+                    [0, 1 << 12, 1 << 16, 5 << 16, 1 << 20, 1 << 24, 1 << 27][(k % 7) as usize],
+                );
                 if meets(&near, &b) && meets(&area, &b) {
                     hits += 1;
                     assert!(cell_in_ranges(anchor_cell(&b), &ways), "case {case}: {b:?}");
                 }
                 let p = Rect::point(Pt { y: b.y0, x: b.x0 });
                 if meets(&near, &p) && meets(&area, &p) {
-                    assert!(cell_in_ranges(cell_at(MAX_LEVEL, Pt { y: p.y0, x: p.x0 }), &nodes), "case {case}: {p:?}");
+                    assert!(
+                        cell_in_ranges(cell_at(MAX_LEVEL, Pt { y: p.y0, x: p.x0 }), &nodes),
+                        "case {case}: {p:?}"
+                    );
                 }
             }
         }
@@ -2442,7 +3350,11 @@ mod tests {
         let one_by_one = |kind: Kind, rects: &[Rect]| {
             let mut r = Vec::new();
             for rect in rects {
-                r.extend(if kind == Kind::Node { tile_ranges(rect) } else { loose_ranges(rect) });
+                r.extend(if kind == Kind::Node {
+                    tile_ranges(rect)
+                } else {
+                    loose_ranges(rect)
+                });
             }
             merge_ranges(r)
         };
@@ -2461,13 +3373,25 @@ mod tests {
                 let (y0, x0) = (y as u64 + rnd(spread), x as u64 + rnd(spread));
                 let y1 = (y0 + rnd(size + 1)).min(u32::MAX as u64);
                 let x1 = (x0 + rnd(size + 1)).min(u32::MAX as u64);
-                rects.push(Rect { y0: y0 as u32, x0: x0 as u32, y1: y1 as u32, x1: x1 as u32 });
+                rects.push(Rect {
+                    y0: y0 as u32,
+                    x0: x0 as u32,
+                    y1: y1 as u32,
+                    x1: x1 as u32,
+                });
             }
             rects.push(Rect::EMPTY);
             cases.push(rects);
         }
         // 2000 points in 40 x 40 tiles: at most 20 runs a row
-        let points: Vec<Rect> = (0..2000).map(|_| Rect::point(Pt { y: 0x6000_0000 + rnd(40 << 16) as u32, x: 0x7000_0000 + rnd(40 << 16) as u32 })).collect();
+        let points: Vec<Rect> = (0..2000)
+            .map(|_| {
+                Rect::point(Pt {
+                    y: 0x6000_0000 + rnd(40 << 16) as u32,
+                    x: 0x7000_0000 + rnd(40 << 16) as u32,
+                })
+            })
+            .collect();
         assert!(tile_runs(&points).len() <= 800);
         cases.push(points);
         // the tiles of an area (2^20 wide, offset from the cells) with holes
@@ -2476,7 +3400,12 @@ mod tests {
             for tx in 0..30u32 {
                 if rnd(5) > 0 {
                     let (y0, x0) = (0x6008_9680 + (ty << 20), 0x7003_0000 + (tx << 20));
-                    area.push(Rect { y0, x0, y1: y0 + 0xfffff, x1: x0 + 0xfffff });
+                    area.push(Rect {
+                        y0,
+                        x0,
+                        y1: y0 + 0xfffff,
+                        x1: x0 + 0xfffff,
+                    });
                 }
             }
         }
@@ -2492,13 +3421,26 @@ mod tests {
                     if r.is_empty() {
                         continue;
                     }
-                    let level = if kind == Kind::Node { MAX_LEVEL } else { rnd(17) as u8 };
-                    let mut near = |a: u32, b: u32| (a as u64).saturating_sub(1 << 21) + rnd((b - a) as u64 + (2 << 21));
-                    let p = Pt { y: near(r.y0, r.y1).min(u32::MAX as u64) as u32, x: near(r.x0, r.x1).min(u32::MAX as u64) as u32 };
+                    let level = if kind == Kind::Node {
+                        MAX_LEVEL
+                    } else {
+                        rnd(17) as u8
+                    };
+                    let mut near = |a: u32, b: u32| {
+                        (a as u64).saturating_sub(1 << 21) + rnd((b - a) as u64 + (2 << 21))
+                    };
+                    let p = Pt {
+                        y: near(r.y0, r.y1).min(u32::MAX as u64) as u32,
+                        x: near(r.x0, r.x1).min(u32::MAX as u64) as u32,
+                    };
                     cells.push(crate::geo::cell_at(level, p));
                 }
                 for c in cells {
-                    assert_eq!(cell_in_ranges(c, &many), cell_meets(kind, c, rects), "case {case} {kind:?} {c:?}");
+                    assert_eq!(
+                        cell_in_ranges(c, &many),
+                        cell_meets(kind, c, rects),
+                        "case {case} {kind:?} {c:?}"
+                    );
                 }
             }
         }
@@ -2506,7 +3448,10 @@ mod tests {
 
     /// Whether every range of `small` lies within a range of `big`.
     fn covers(big: &[CodeRange], small: &[CodeRange]) -> bool {
-        small.iter().all(|s| big.iter().any(|b| b.level == s.level && b.lo <= s.lo && s.hi <= b.hi))
+        small.iter().all(|s| {
+            big.iter()
+                .any(|b| b.level == s.level && b.lo <= s.lo && s.hi <= b.hi)
+        })
     }
 
     /// The cell of a way is in the `arc_ranges` of a rectangle that its
@@ -2537,7 +3482,12 @@ mod tests {
             let cell = crate::geo::anchor_cell(&bx);
             let (s, n) = crate::geo::Segment::new(a.lat(), a.lon(), b.lat(), b.lon()).lat_extent();
             let y = ((if la >= 0.0 { n } else { s } + 91.0) * 1e7) as u32;
-            let band = Rect { y0: y - 1, x0: bx.x0, y1: y + 1, x1: bx.x1 };
+            let band = Rect {
+                y0: y - 1,
+                x0: bx.x0,
+                y1: y + 1,
+                x1: bx.x1,
+            };
             let arc = arc_ranges(Kind::Way, &[band]);
             let plain = ranges_for(Kind::Way, &[band]);
             assert!(cell_in_ranges(cell, &arc), "{la} {lb} {lo} {d}");
@@ -2548,10 +3498,23 @@ mod tests {
         }
         assert!(missed > 0);
         // many small rectangles go through `tile_runs`
-        let small: Vec<Rect> = bands.iter().take(200).map(|b| Rect { x1: b.x0.saturating_add(50_000), ..*b }).collect();
-        let each: Vec<CodeRange> = small.iter().flat_map(|r| arc_ranges(Kind::Way, std::slice::from_ref(r))).collect();
+        let small: Vec<Rect> = bands
+            .iter()
+            .take(200)
+            .map(|b| Rect {
+                x1: b.x0.saturating_add(50_000),
+                ..*b
+            })
+            .collect();
+        let each: Vec<CodeRange> = small
+            .iter()
+            .flat_map(|r| arc_ranges(Kind::Way, std::slice::from_ref(r)))
+            .collect();
         assert!(covers(&arc_ranges(Kind::Way, &small), &each));
-        assert_eq!(arc_ranges(Kind::Node, &small), ranges_for(Kind::Node, &small));
+        assert_eq!(
+            arc_ranges(Kind::Node, &small),
+            ranges_for(Kind::Node, &small)
+        );
     }
 
     /// The ranges hold every cell that may hold an element meeting one of
@@ -2578,13 +3541,17 @@ mod tests {
                 return Cell { level: 0, code: 0 };
             }
             let s = 16 - level as u32;
-            Cell { level, code: crate::geo::morton(cy << s, cx << s) }
+            Cell {
+                level,
+                code: crate::geo::morton(cy << s, cx << s),
+            }
         };
         for case in 0..48u64 {
             let n = [1, 3, 20, 33, 60, 300][(case % 6) as usize];
             let mut rects: Vec<Rect> = Vec::new();
             while rects.len() < n {
-                let size = |rnd: &mut dyn FnMut(u64) -> u64| -> u64 { (1u64 << rnd(33)) - 1 + rnd(2) };
+                let size =
+                    |rnd: &mut dyn FnMut(u64) -> u64| -> u64 { (1u64 << rnd(33)) - 1 + rnd(2) };
                 let (h, w) = (size(&mut rnd), size(&mut rnd));
                 let y0 = rnd(u32::MAX as u64 + 1);
                 let y1 = (y0 + h).min(u32::MAX as u64);
@@ -2599,11 +3566,28 @@ mod tests {
                         (x0, (x0 + w).min(u32::MAX as u64))
                     }
                 };
-                let r = Rect { y0: y0 as u32, x0: x0 as u32, y1: y1 as u32, x1: x1 as u32 };
+                let r = Rect {
+                    y0: y0 as u32,
+                    x0: x0 as u32,
+                    y1: y1 as u32,
+                    x1: x1 as u32,
+                };
                 if rnd(4) == 0 {
                     // a box across the antimeridian
-                    let (s, wl, d) = (rnd(170) as f64 - 85.0, 180.0 - rnd(30_000) as f64 / 1000.0, rnd(5_000) as f64 / 1000.0);
-                    rects.extend(crate::geo::BBox { south: s, west: wl, north: s + d, east: -180.0 + d }.rects());
+                    let (s, wl, d) = (
+                        rnd(170) as f64 - 85.0,
+                        180.0 - rnd(30_000) as f64 / 1000.0,
+                        rnd(5_000) as f64 / 1000.0,
+                    );
+                    rects.extend(
+                        crate::geo::BBox {
+                            south: s,
+                            west: wl,
+                            north: s + d,
+                            east: -180.0 + d,
+                        }
+                        .rects(),
+                    );
                 } else {
                     rects.push(r);
                 }
@@ -2613,17 +3597,29 @@ mod tests {
             }
             for kind in [Kind::Node, Kind::Way] {
                 let ranges = ranges_for(kind, &rects);
-                let levels: Vec<u8> = if kind == Kind::Node { vec![MAX_LEVEL] } else { (0..=MAX_LEVEL).collect() };
+                let levels: Vec<u8> = if kind == Kind::Node {
+                    vec![MAX_LEVEL]
+                } else {
+                    (0..=MAX_LEVEL).collect()
+                };
                 for &level in &levels {
                     let loose = kind != Kind::Node;
                     let many = level_ranges_many(level, &rects, loose);
-                    let each: Vec<Vec<CodeRange>> = rects.iter().map(|r| level_ranges(level, r, loose)).collect();
+                    let each: Vec<Vec<CodeRange>> = rects
+                        .iter()
+                        .map(|r| level_ranges(level, r, loose))
+                        .collect();
                     let check = |c: Cell| {
                         if !cell_meets(kind, c, &rects) {
                             return;
                         }
                         let ok = cell_in_ranges(c, &ranges) && cell_in_ranges(c, &many);
-                        assert!(ok, "case {case} {kind:?} {c:?} ranges_for {} many {}", cell_in_ranges(c, &ranges), cell_in_ranges(c, &many));
+                        assert!(
+                            ok,
+                            "case {case} {kind:?} {c:?} ranges_for {} many {}",
+                            cell_in_ranges(c, &ranges),
+                            cell_in_ranges(c, &many)
+                        );
                         for (r, e) in rects.iter().zip(&each) {
                             if cell_meets(kind, c, std::slice::from_ref(r)) {
                                 assert!(cell_in_ranges(c, e), "case {case} {kind:?} {c:?} {r:?}");
@@ -2652,8 +3648,10 @@ mod tests {
                             }
                         }
                         for _ in 0..8 {
-                            let cy = (r.y0 >> shift) as u64 + rnd(((r.y1 >> shift) - (r.y0 >> shift)) as u64 + 1);
-                            let cx = (r.x0 >> shift) as u64 + rnd(((r.x1 >> shift) - (r.x0 >> shift)) as u64 + 1);
+                            let cy = (r.y0 >> shift) as u64
+                                + rnd(((r.y1 >> shift) - (r.y0 >> shift)) as u64 + 1);
+                            let cx = (r.x0 >> shift) as u64
+                                + rnd(((r.x1 >> shift) - (r.x0 >> shift)) as u64 + 1);
                             cells.push((cy as u32, cx as u32));
                         }
                     }

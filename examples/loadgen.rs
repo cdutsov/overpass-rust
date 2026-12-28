@@ -9,7 +9,9 @@ use std::net::TcpStream;
 use std::time::Instant;
 
 fn query(addr: &str, q: &str) -> std::io::Result<usize> {
-    let body: String = form_urlencoded::Serializer::new(String::new()).append_pair("data", q).finish();
+    let body: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("data", q)
+        .finish();
     let mut s = TcpStream::connect(addr)?;
     write!(
         s,
@@ -25,7 +27,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let addr = args[1].clone();
     let clients: usize = args[2].parse().unwrap();
-    let queries: Vec<String> = std::io::BufReader::new(std::fs::File::open(&args[3]).unwrap()).lines().map(|l| l.unwrap()).filter(|l| !l.is_empty()).collect();
+    let queries: Vec<String> = std::io::BufReader::new(std::fs::File::open(&args[3]).unwrap())
+        .lines()
+        .map(|l| l.unwrap())
+        .filter(|l| !l.is_empty())
+        .collect();
     let start = Instant::now();
     let handles: Vec<_> = (0..clients)
         .map(|_| {
@@ -42,5 +48,11 @@ fn main() {
         .collect();
     let bytes: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
     let secs = start.elapsed().as_secs_f64();
-    println!("{:.1} queries/s ({} queries, {:.1} MB, {:.2} s)", (clients * queries.len()) as f64 / secs, clients * queries.len(), bytes as f64 / 1e6, secs);
+    println!(
+        "{:.1} queries/s ({} queries, {:.1} MB, {:.2} s)",
+        (clients * queries.len()) as f64 / secs,
+        clients * queries.len(),
+        bytes as f64 / 1e6,
+        secs
+    );
 }

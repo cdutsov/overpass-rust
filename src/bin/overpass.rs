@@ -4,8 +4,8 @@ use anyhow::Result;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use clap::{Args, Parser, Subcommand};
-use overpass::import::{ImportOptions, ImportReport, import_files};
 use overpass::exec::{RunError, RunOptions};
+use overpass::import::{ImportOptions, ImportReport, import_files};
 use overpass::replicate::ReplicateOptions;
 use overpass::say;
 use overpass::server::ServerConfig;
@@ -159,7 +159,10 @@ struct ServeArgs {
 }
 
 fn asks_for_pbf(query: &str) -> bool {
-    let text: String = query.chars().filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'').collect();
+    let text: String = query
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+        .collect();
     text.contains("[out:pbf") || text.contains("output=pbf")
 }
 
@@ -174,7 +177,9 @@ fn open_locked(path: &Path) -> Result<(std::fs::File, Db)> {
 
 fn set_threads(threads: Option<usize>) -> Result<()> {
     if let Some(n) = threads {
-        rayon::ThreadPoolBuilder::new().num_threads(n.max(1)).build_global()?;
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n.max(1))
+            .build_global()?;
         overpass::exec::set_threads(n);
     }
     Ok(())
@@ -182,7 +187,10 @@ fn set_threads(threads: Option<usize>) -> Result<()> {
 
 fn parse_since(since: Option<&str>) -> Result<Option<i64>> {
     match since.filter(|s| !s.is_empty()) {
-        Some(s) => Ok(Some(overpass::model::parse_timestamp(s).ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?)),
+        Some(s) => Ok(Some(
+            overpass::model::parse_timestamp(s)
+                .ok_or_else(|| anyhow::anyhow!("--since: not a date: {s}"))?,
+        )),
         None => Ok(None),
     }
 }
@@ -190,10 +198,23 @@ fn parse_since(since: Option<&str>) -> Result<Option<i64>> {
 fn import(path: &Path, args: ImportArgs) -> Result<()> {
     let since = parse_since(args.since.as_deref())?;
     let history = args.history || since.is_some();
-    let opts = ImportOptions { tmp: args.tmp, memory: args.memory << 20, meta: args.meta == "yes", attic: args.attic || history, history, since };
+    let opts = ImportOptions {
+        tmp: args.tmp,
+        memory: args.memory << 20,
+        meta: args.meta == "yes",
+        attic: args.attic || history,
+        history,
+        since,
+    };
     let (_lock, db) = open_locked(path)?;
     let mut report = ImportReport::default();
-    import_files(&db, &args.files, args.timestamp.as_deref(), &opts, &mut report)?;
+    import_files(
+        &db,
+        &args.files,
+        args.timestamp.as_deref(),
+        &opts,
+        &mut report,
+    )?;
     compact_if_sparse(db, path)
 }
 
@@ -218,21 +239,48 @@ fn update(path: &Path, files: &[PathBuf], timestamp: Option<&str>) -> Result<()>
     let start = Instant::now();
     let mut report = ImportReport::default();
     overpass::import::update_files(&db, files, timestamp, &mut report)?;
-    say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
+    say!(
+        "applied {} elements in {:.2?}",
+        report.elements,
+        start.elapsed()
+    );
     Ok(())
 }
 
 fn replicate(path: &Path, args: ReplicateArgs) -> Result<()> {
-    let ReplicateArgs { url, sequence, once, interval, batch, timeout } = args;
+    let ReplicateArgs {
+        url,
+        sequence,
+        once,
+        interval,
+        batch,
+        timeout,
+    } = args;
     let (_lock, db) = open_locked(path)?;
-    let opts = ReplicateOptions { url, sequence, once, interval: Duration::from_secs(interval), batch, timeout: Duration::from_secs(timeout) };
+    let opts = ReplicateOptions {
+        url,
+        sequence,
+        once,
+        interval: Duration::from_secs(interval),
+        batch,
+        timeout: Duration::from_secs(timeout),
+    };
     overpass::replicate::run(&db, &opts)
 }
 
 fn info(path: &Path) -> Result<()> {
     let db = Db::open_read(path, 8)?;
     let snap = db.snapshot()?;
-    for k in ["format", "osm_base", "area_base", "meta", "attic", "replication_url", "replication_sequence", "replication_timestamp"] {
+    for k in [
+        "format",
+        "osm_base",
+        "area_base",
+        "meta",
+        "attic",
+        "replication_url",
+        "replication_sequence",
+        "replication_timestamp",
+    ] {
         if let Some(v) = snap.info(k)? {
             println!("{k}: {v}");
         }
@@ -281,7 +329,10 @@ fn serve(path: &Path, args: ServeArgs) -> Result<()> {
     }
     let db = std::sync::Arc::new(Db::open_read(path, cfg.max_concurrent as u32 + 16)?);
     // Large stacks: query evaluation recurses over the statement tree.
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().thread_stack_size(64 << 20).build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(64 << 20)
+        .build()?;
     rt.block_on(overpass::server::serve(db, &args.listen, cfg))
 }
 
@@ -297,7 +348,10 @@ fn query(path: &Path, request: Option<String>, file: Option<PathBuf>) -> Result<
     let src = query_text(request, file)?;
     let db = Db::open_read(path, 8)?;
     let out = std::io::BufWriter::new(std::io::stdout().lock());
-    let opts = RunOptions { cli: true, ..Default::default() };
+    let opts = RunOptions {
+        cli: true,
+        ..Default::default()
+    };
     match overpass::exec::run(&db, &src, out, &opts) {
         Ok(_) => {}
         Err((_, RunError::Rejected(m))) => {
@@ -324,7 +378,11 @@ fn main() -> Result<()> {
         Cmd::Update { files, timestamp } => update(&cli.db, &files, timestamp.as_deref()),
         Cmd::Replicate(args) => replicate(&cli.db, args),
         Cmd::Info => info(&cli.db),
-        Cmd::CheckWays { sample, seed, repair } => check_ways(&cli.db, sample, seed, repair),
+        Cmd::CheckWays {
+            sample,
+            seed,
+            repair,
+        } => check_ways(&cli.db, sample, seed, repair),
         Cmd::Compact => compact(Db::open(&cli.db)?, &cli.db),
         Cmd::Serve(args) => serve(&cli.db, args),
         Cmd::Query { file, request } => query(&cli.db, request, file),

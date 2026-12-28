@@ -12,8 +12,14 @@ use std::io::Write;
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
-    let grep = args.iter().position(|a| a == "--grep").and_then(|i| args.get(i + 1)).cloned();
-    let path = args.last().ok_or_else(|| anyhow::anyhow!("usage: dbdump [--digest|--sizes|--grep TEXT] <db dir>"))?;
+    let grep = args
+        .iter()
+        .position(|a| a == "--grep")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+    let path = args
+        .last()
+        .ok_or_else(|| anyhow::anyhow!("usage: dbdump [--digest|--sizes|--grep TEXT] <db dir>"))?;
     let db = overpass::store::Db::open_read(std::path::Path::new(path), 8)?;
     let out = std::io::stdout();
     let mut w = std::io::BufWriter::new(out.lock());
@@ -21,7 +27,12 @@ fn main() -> anyhow::Result<()> {
         let t = db.table_sizes()?;
         let total: u64 = t.iter().map(|x| x.1).sum();
         for (name, bytes, entries) in t {
-            writeln!(w, "{name:14} {:10.1} MB {:5.1}% {entries:12} entries", bytes as f64 / 1e6, bytes as f64 * 100.0 / total.max(1) as f64)?;
+            writeln!(
+                w,
+                "{name:14} {:10.1} MB {:5.1}% {entries:12} entries",
+                bytes as f64 / 1e6,
+                bytes as f64 * 100.0 / total.max(1) as f64
+            )?;
         }
         writeln!(w, "{:14} {:10.1} MB", "total", total as f64 / 1e6)?;
     } else if flag("--digest") {

@@ -175,7 +175,10 @@ fn one_attic_state_per_cell<T: HasId + Clone>(v: &mut Vec<T>, later: &[T]) {
     let attic = |e: &T| e.key().1 != NOW;
     let mut i = 0;
     while i + 1 < v.len() {
-        let same = v[i].id() == v[i + 1].id() && attic(&v[i]) && attic(&v[i + 1]) && v[i].cell() == v[i + 1].cell();
+        let same = v[i].id() == v[i + 1].id()
+            && attic(&v[i])
+            && attic(&v[i + 1])
+            && v[i].cell() == v[i + 1].cell();
         if same {
             let keep_first = later.binary_search_by_key(&v[i].key(), |e| e.key()).is_ok();
             v.remove(if keep_first { i + 1 } else { i });
@@ -349,7 +352,11 @@ pub fn contains_id<T: HasId>(v: &[T], id: Id) -> bool {
 
 impl Set {
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.ways.is_empty() && self.rels.is_empty() && self.areas.is_empty() && self.derived.is_empty()
+        self.nodes.is_empty()
+            && self.ways.is_empty()
+            && self.rels.is_empty()
+            && self.areas.is_empty()
+            && self.derived.is_empty()
     }
 
     pub fn len(&self) -> usize {
@@ -371,7 +378,12 @@ impl Set {
     /// of a stored set are copied: `(._; >;)` and `(node(...); way(...);)`
     /// copy nothing.
     pub fn union_all(parts: Vec<std::rc::Rc<Set>>, historical: bool) -> Set {
-        fn cat<'a, T: HasId + Clone + 'static>(historical: bool, parts: &'a mut [Result<Set, std::rc::Rc<Set>>], own: impl Fn(&mut Set) -> &mut Vec<T>, shared: impl Fn(&'a Set) -> &'a Vec<T>) -> Vec<T> {
+        fn cat<'a, T: HasId + Clone + 'static>(
+            historical: bool,
+            parts: &'a mut [Result<Set, std::rc::Rc<Set>>],
+            own: impl Fn(&mut Set) -> &mut Vec<T>,
+            shared: impl Fn(&'a Set) -> &'a Vec<T>,
+        ) -> Vec<T> {
             let mut srcs: Vec<Part<'a, T>> = Vec::new();
             for p in parts.iter_mut() {
                 let src = match p {
@@ -382,9 +394,17 @@ impl Set {
                     srcs.push(src);
                 }
             }
-            if historical && srcs.len() > 1 && srcs.iter().any(|part| part.as_slice().iter().any(|e| e.key().1 != NOW)) {
+            if historical
+                && srcs.len() > 1
+                && srcs
+                    .iter()
+                    .any(|part| part.as_slice().iter().any(|e| e.key().1 != NOW))
+            {
                 let later = srcs.last().unwrap().as_slice();
-                let mut out: Vec<_> = srcs.iter().flat_map(|part| part.as_slice().iter().cloned()).collect();
+                let mut out: Vec<_> = srcs
+                    .iter()
+                    .flat_map(|part| part.as_slice().iter().cloned())
+                    .collect();
                 out.sort_by_key(|e| e.key());
                 out.dedup_by_key(|e| e.key());
                 one_attic_state_per_cell(&mut out, later);
@@ -411,7 +431,8 @@ impl Set {
                 }
             }
         }
-        let mut parts: Vec<Result<Set, std::rc::Rc<Set>>> = parts.into_iter().map(std::rc::Rc::try_unwrap).collect();
+        let mut parts: Vec<Result<Set, std::rc::Rc<Set>>> =
+            parts.into_iter().map(std::rc::Rc::try_unwrap).collect();
         #[cfg(test)]
         MOVED.set(MOVED.get() + parts.iter().filter(|p| p.is_ok()).count());
         let mut derived: Vec<Derived> = Vec::new();
@@ -444,7 +465,11 @@ impl Set {
             areas: minus(&self.areas, &o.areas),
             derived: {
                 let ids: rustc_hash::FxHashSet<Id> = o.derived.iter().map(|d| d.id).collect();
-                self.derived.iter().filter(|d| !ids.contains(&d.id)).cloned().collect()
+                self.derived
+                    .iter()
+                    .filter(|d| !ids.contains(&d.id))
+                    .cloned()
+                    .collect()
             },
         }
     }
@@ -454,7 +479,11 @@ impl Set {
         fn sum<T: MemSize>(v: &[T]) -> u64 {
             v.iter().map(MemSize::mem_size).sum()
         }
-        sum(&self.nodes) + sum(&self.ways) + sum(&self.rels) + sum(&self.areas) + self.derived.iter().map(Derived::approx_bytes).sum::<u64>()
+        sum(&self.nodes)
+            + sum(&self.ways)
+            + sum(&self.rels)
+            + sum(&self.areas)
+            + self.derived.iter().map(Derived::approx_bytes).sum::<u64>()
     }
 }
 
@@ -464,11 +493,19 @@ mod tests {
     use std::rc::Rc;
 
     fn node(id: Id, v: &str) -> Node {
-        Node { expires: crate::model::NOW, id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("from", v)]) }
+        Node {
+            expires: crate::model::NOW,
+            id,
+            pos: crate::geo::Pt::from_ll(1.0, 2.0),
+            tags: Tags::from_pairs([("from", v)]),
+        }
     }
 
     fn set(name: &str, ids: &[Id]) -> Set {
-        Set { nodes: ids.iter().map(|i| node(*i, name)).collect(), ..Default::default() }
+        Set {
+            nodes: ids.iter().map(|i| node(*i, name)).collect(),
+            ..Default::default()
+        }
     }
 
     /// What `union_all` gave when it copied every element: per kind the
@@ -492,14 +529,20 @@ mod tests {
             }
             fn cell(&self) -> Cell {
                 self.3.set(self.3.get() + 1);
-                Cell { level: 16, code: self.2 }
+                Cell {
+                    level: 16,
+                    code: self.2,
+                }
             }
         }
         // 1000 ids in 7 cells, some with a past state
-        let all: Vec<Counted> = (0..1000).flat_map(|id| {
-            let past = (id % 3 == 0).then(|| Counted(id, 5, id as u32 % 7, Default::default()));
-            past.into_iter().chain([Counted(id, NOW, id as u32 % 7, Default::default())])
-        }).collect();
+        let all: Vec<Counted> = (0..1000)
+            .flat_map(|id| {
+                let past = (id % 3 == 0).then(|| Counted(id, 5, id as u32 % 7, Default::default()));
+                past.into_iter()
+                    .chain([Counted(id, NOW, id as u32 % 7, Default::default())])
+            })
+            .collect();
         let mut by_place: Vec<&Counted> = all.iter().collect();
         sort_by_place(&mut by_place);
         assert!(by_place.is_sorted_by_key(|e| (e.1 != NOW, e.2, e.0)));
@@ -507,7 +550,12 @@ mod tests {
     }
 
     fn derived(id: Id, v: &str) -> Derived {
-        Derived { tname: "d".into(), id, tags: std::sync::Arc::new(vec![("from".to_string(), v.to_string())]), geom: None }
+        Derived {
+            tname: "d".into(),
+            id,
+            tags: std::sync::Arc::new(vec![("from".to_string(), v.to_string())]),
+            geom: None,
+        }
     }
 
     /// Derived elements of owned and shared parts: what `union_derived`
@@ -519,13 +567,21 @@ mod tests {
         let lists: [&[Id]; 7] = [&[], &[1, 2, 3], &big, &[5], &[4], &[2, 2, 7], &[199]];
         let mut x = 99u64;
         for round in 0..3000 {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let n = 1 + (x >> 60) as usize % 5;
             let mut parts: Vec<Rc<Set>> = Vec::new();
             let mut held: Vec<Rc<Set>> = Vec::new();
             for k in 0..n {
                 let pick = (x >> (8 * k)) as usize;
-                let s = Rc::new(Set { derived: lists[pick % lists.len()].iter().map(|i| derived(*i, &format!("p{k}"))).collect(), ..Default::default() });
+                let s = Rc::new(Set {
+                    derived: lists[pick % lists.len()]
+                        .iter()
+                        .map(|i| derived(*i, &format!("p{k}")))
+                        .collect(),
+                    ..Default::default()
+                });
                 if pick / 8 % 2 == 0 {
                     held.push(s.clone());
                 }
@@ -548,7 +604,9 @@ mod tests {
         let lists: [&[Id]; 6] = [&[], &[1, 2, 3], &[2, 3, 4, 9], &[5], &[1, 9, 10, 11], &[3]];
         let mut x = 12345u64;
         for round in 0..3000 {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let n = 1 + (x >> 60) as usize % 5;
             let mut parts: Vec<Rc<Set>> = Vec::new();
             let mut held: Vec<Rc<Set>> = Vec::new();
@@ -567,7 +625,10 @@ mod tests {
             let got = Set::union_all(parts, false);
             assert_eq!(got.nodes, want, "{round}");
             assert_eq!(MOVED.get(), owned);
-            assert_eq!(held.iter().map(|s| s.nodes.clone()).collect::<Vec<_>>(), before);
+            assert_eq!(
+                held.iter().map(|s| s.nodes.clone()).collect::<Vec<_>>(),
+                before
+            );
         }
     }
 }

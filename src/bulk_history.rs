@@ -11,7 +11,10 @@
 //! own; every table is written once, in key order, and the sort runs give
 //! their space back as they are read.
 
-use crate::bulk::{Appender, BulkOptions, Loader, get_tags, node_record, put_tags, rel_record, split_key, tag_record, way_record, write_chunks, write_members, write_tags};
+use crate::bulk::{
+    Appender, BulkOptions, Loader, get_tags, node_record, put_tags, rel_record, split_key,
+    tag_record, way_record, write_chunks, write_members, write_tags,
+};
 use crate::geo::{Cell, Pt};
 use crate::model::*;
 use crate::sorter::Sorter;
@@ -82,7 +85,10 @@ fn delta(w: &mut Writer, from: Pt, to: Pt) {
 fn undelta(r: &mut Reader, from: Pt) -> Result<Pt> {
     let y = from.y as i64 + r.zigzag()?;
     let x = from.x as i64 + r.zigzag()?;
-    Ok(Pt { y: u32::try_from(y)?, x: u32::try_from(x)? })
+    Ok(Pt {
+        y: u32::try_from(y)?,
+        x: u32::try_from(x)?,
+    })
 }
 
 const ORIGIN: Pt = Pt { y: 0, x: 0 };
@@ -92,7 +98,8 @@ impl NodeHistory {
         let path = tmp.join(format!("{name}.bin"));
         let side_path = tmp.join(format!("{name}-spans.bin"));
         let out = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        let side = File::create(&side_path).with_context(|| format!("creating {}", side_path.display()))?;
+        let side = File::create(&side_path)
+            .with_context(|| format!("creating {}", side_path.display()))?;
         Ok(NodeHistory {
             path,
             out: Some(BufWriter::with_capacity(1 << 20, out)),
@@ -116,7 +123,10 @@ impl NodeHistory {
             return Ok(());
         }
         if self.last.is_some_and(|l| id <= l.0) {
-            bail!("node {id} follows node {} in the node history", self.last.unwrap().0);
+            bail!(
+                "node {id} follows node {} in the node history",
+                self.last.unwrap().0
+            );
         }
         if self.in_block == HISTORY_BLOCK {
             self.end_block()?;
@@ -139,7 +149,8 @@ impl NodeHistory {
             (side, from) = (self.side_len, spans[0].0);
             let mut w = Writer::new();
             w.varint(spans.len() as u64);
-            let span_len = |from: Stamp, expires: Stamp| if expires == NOW { 0 } else { expires - from };
+            let span_len =
+                |from: Stamp, expires: Stamp| if expires == NOW { 0 } else { expires - from };
             w.varint(span_len(spans[0].0, spans[0].1));
             for pair in spans.windows(2) {
                 let ((_, end, p), (from, expires, value)) = (pair[0], pair[1]);
@@ -147,7 +158,10 @@ impl NodeHistory {
                 w.varint(span_len(from, expires));
                 delta(&mut w, p, value);
             }
-            self.side.as_mut().context("node history is frozen")?.write_all(&w.buf)?;
+            self.side
+                .as_mut()
+                .context("node history is frozen")?
+                .write_all(&w.buf)?;
             self.side_len += w.buf.len() as u64;
         }
         delta(&mut self.block, prev_pt, pt);
@@ -157,7 +171,10 @@ impl NodeHistory {
     }
 
     fn end_block(&mut self) -> Result<()> {
-        self.out.as_mut().context("node history is frozen")?.write_all(&self.block.buf)?;
+        self.out
+            .as_mut()
+            .context("node history is frozen")?
+            .write_all(&self.block.buf)?;
         self.len += self.block.buf.len() as u64;
         self.block.buf.clear();
         self.in_block = 0;
@@ -170,8 +187,19 @@ impl NodeHistory {
             return Ok(());
         }
         self.end_block()?;
-        for (out, len, path, map) in [(self.out.take(), self.len, &self.path, &mut self.map), (self.side.take(), self.side_len, &self.side_path, &mut self.side_map)] {
-            let f = out.context("node history is frozen")?.into_inner().map_err(|e| e.into_error())?;
+        for (out, len, path, map) in [
+            (self.out.take(), self.len, &self.path, &mut self.map),
+            (
+                self.side.take(),
+                self.side_len,
+                &self.side_path,
+                &mut self.side_map,
+            ),
+        ] {
+            let f = out
+                .context("node history is frozen")?
+                .into_inner()
+                .map_err(|e| e.into_error())?;
             drop(f);
             if len > 0 {
                 // SAFETY: a work file of this import, complete and not written again.
@@ -210,7 +238,12 @@ impl NodeHistory {
         // The lookups mostly wait for the disk: more threads than the
         // default pool keep more reads in flight.
         static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-        let pool = POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(crate::bulk::LOOKUP_THREADS).build().ok());
+        let pool = POOL.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(crate::bulk::LOOKUP_THREADS)
+                .build()
+                .ok()
+        });
         let run = || -> Result<Vec<Vec<(Id, Spans<Pt>)>>> {
             ids.par_chunks(1 << 16)
                 .map(|part| {
@@ -225,7 +258,9 @@ impl NodeHistory {
                             cur = Some((b - 1, self.block(b - 1)?));
                         }
                         let entries = &cur.as_ref().unwrap().1;
-                        let Ok(i) = entries.binary_search_by_key(&id, |e| e.0) else { continue };
+                        let Ok(i) = entries.binary_search_by_key(&id, |e| e.0) else {
+                            continue;
+                        };
                         let spans = match entries[i].1 {
                             Entry::Always(p) => vec![(0, NOW, p)],
                             Entry::At(off, from, pt) => self.read(off, from, pt)?,
@@ -244,7 +279,10 @@ impl NodeHistory {
     }
 
     fn read(&self, off: u64, from: Stamp, pt: Pt) -> Result<Vec<(Stamp, Stamp, Pt)>> {
-        let map = self.side_map.as_ref().context("node history without spans")?;
+        let map = self
+            .side_map
+            .as_ref()
+            .context("node history without spans")?;
         let mut r = Reader::new(&map[off as usize..]);
         let n = r.count()?;
         let expires = |from: Stamp, len: u64| if len == 0 { NOW } else { from + len };
@@ -304,7 +342,8 @@ fn attic_record<T: AtticBody>(r: &AtticRec<T>) -> Vec<u8> {
         w.zigzag(s.meta.changeset.wrapping_sub(meta.changeset) as i64);
         w.varint(s.meta.uid as u64);
         (end, meta) = (s.expires, s.meta);
-        let same_tags = matches!((&s.elem, prev), (Some(e), Some(p)) if e.body_tags() == p.body_tags());
+        let same_tags =
+            matches!((&s.elem, prev), (Some(e), Some(p)) if e.body_tags() == p.body_tags());
         w.varint(s.elem.is_some() as u64 | (s.shape_ended as u64) << 1 | (same_tags as u64) << 2);
         if let Some(e) = &s.elem {
             e.write_body(&mut w, prev);
@@ -339,18 +378,32 @@ fn attic_from<T: AtticBody>(k: &[u8], v: &[u8]) -> Result<AtticRec<T>> {
             let tags = cur.as_ref().map(|e| e.body_tags().clone());
             T::step_body(&mut r, id, &mut cur)?;
             let e = cur.as_mut().context("attic record without element")?;
-            e.set_body_tags(if flags & 4 != 0 { tags.context("attic record without tags before")? } else { get_tags(&mut r)? });
+            e.set_body_tags(if flags & 4 != 0 {
+                tags.context("attic record without tags before")?
+            } else {
+                get_tags(&mut r)?
+            });
             Some(e.clone())
         } else {
             None
         };
-        states.push(AtticState { from, expires, meta, elem, shape_ended: flags & 2 != 0 });
+        states.push(AtticState {
+            from,
+            expires,
+            meta,
+            elem,
+            shape_ended: flags & 2 != 0,
+        });
     }
     Ok(AtticRec { cell, id, states })
 }
 
 /// Attic id index from records `id(8) cell(5)` -> latest `expires(8)`.
-fn write_attic_ids(app: &mut Appender, kind: Kind, merged: &mut crate::sorter::Merged) -> Result<()> {
+fn write_attic_ids(
+    app: &mut Appender,
+    kind: Kind,
+    merged: &mut crate::sorter::Merged,
+) -> Result<()> {
     let mask = (1u64 << codec::ID_BUCKET_BITS) - 1;
     let mut bucket = u64::MAX;
     let mut entries: Vec<(u16, Cell, Stamp)> = Vec::new();
@@ -361,7 +414,11 @@ fn write_attic_ids(app: &mut Appender, kind: Kind, merged: &mut crate::sorter::M
         let b = id >> codec::ID_BUCKET_BITS;
         if b != bucket {
             if !entries.is_empty() {
-                app.append(Raw::AtticIds(kind), &bucket.to_be_bytes(), &codec::encode_attic_ids(&entries))?;
+                app.append(
+                    Raw::AtticIds(kind),
+                    &bucket.to_be_bytes(),
+                    &codec::encode_attic_ids(&entries),
+                )?;
                 entries.clear();
             }
             bucket = b;
@@ -369,7 +426,11 @@ fn write_attic_ids(app: &mut Appender, kind: Kind, merged: &mut crate::sorter::M
         entries.push(((id & mask) as u16, cell, expires));
     }
     if !entries.is_empty() {
-        app.append(Raw::AtticIds(kind), &bucket.to_be_bytes(), &codec::encode_attic_ids(&entries))?;
+        app.append(
+            Raw::AtticIds(kind),
+            &bucket.to_be_bytes(),
+            &codec::encode_attic_ids(&entries),
+        )?;
     }
     Ok(())
 }
@@ -385,7 +446,12 @@ struct AtticPhase {
 impl AtticPhase {
     fn new(tmp: &Path, memory: usize, kind: Kind) -> AtticPhase {
         let p = kind.elem_type().name();
-        AtticPhase { kind, data: Sorter::new(tmp, &format!("{p}-attic"), memory * 35 / 100), ids: Sorter::new(tmp, &format!("{p}-aids"), memory / 20), tags: Sorter::new(tmp, &format!("{p}-atags"), memory / 10) }
+        AtticPhase {
+            kind,
+            data: Sorter::new(tmp, &format!("{p}-attic"), memory * 35 / 100),
+            ids: Sorter::new(tmp, &format!("{p}-aids"), memory / 20),
+            tags: Sorter::new(tmp, &format!("{p}-atags"), memory / 10),
+        }
     }
 
     fn write(self, app: &mut Appender) -> Result<()> {
@@ -450,7 +516,14 @@ impl<'d> HistoryLoader<'d> {
         }
         let (tmp, memory) = (opts.tmp.clone(), opts.memory);
         // Current tables get 40% of the memory budget, the attic ones the rest.
-        let base = Loader::new(db, BulkOptions { attic: true, memory: memory * 4 / 10, ..opts })?;
+        let base = Loader::new(
+            db,
+            BulkOptions {
+                attic: true,
+                memory: memory * 4 / 10,
+                ..opts
+            },
+        )?;
         Ok(HistoryLoader {
             base,
             attic: AtticPhase::new(&tmp, memory, Kind::Node),
@@ -471,13 +544,21 @@ impl<'d> HistoryLoader<'d> {
 
     pub fn add(&mut self, c: Change) -> Result<()> {
         let Some(m) = c.meta.filter(|m| m.timestamp != 0) else {
-            bail!("element {} does not have a timestamp, which attic data needs", c.elem.id());
+            bail!(
+                "element {} does not have a timestamp, which attic data needs",
+                c.elem.id()
+            );
         };
         let stage = stage_of(&c.elem);
         if let Some(l) = self.elem.last() {
             let (ls, lid) = (stage_of(&l.elem), l.elem.id());
             if (stage, c.elem.id()) < (ls, lid) {
-                bail!("{} {} follows {} {lid}: a history file needs nodes, then ways, then relations, each by id (sort it with `osmium sort`)", name(&c.elem), c.elem.id(), name(&l.elem));
+                bail!(
+                    "{} {} follows {} {lid}: a history file needs nodes, then ways, then relations, each by id (sort it with `osmium sort`)",
+                    name(&c.elem),
+                    c.elem.id(),
+                    name(&l.elem)
+                );
             }
             if (stage, c.elem.id()) != (ls, lid) {
                 self.end_element()?;
@@ -489,7 +570,11 @@ impl<'d> HistoryLoader<'d> {
         self.elements += 1;
         self.base.elements += 1;
         if self.elements % 100_000_000 == 0 {
-            crate::say!("import: {} versions read ({:.0?})", self.elements, self.start.elapsed());
+            crate::say!(
+                "import: {} versions read ({:.0?})",
+                self.elements,
+                self.start.elapsed()
+            );
         }
         self.max_timestamp = self.max_timestamp.max(m.timestamp);
         self.base.note_user(m.uid, c.user.as_deref().unwrap_or(""));
@@ -543,7 +628,11 @@ impl<'d> HistoryLoader<'d> {
             self.base.next_stage()?;
             let next = AtticPhase::new(&self.tmp, self.memory, STAGES[self.stage + 1]);
             let phase = std::mem::replace(&mut self.attic, next);
-            crate::say!("import: writing {} attic tables ({:.0?})", phase.kind.elem_type().name(), self.start.elapsed());
+            crate::say!(
+                "import: writing {} attic tables ({:.0?})",
+                phase.kind.elem_type().name(),
+                self.start.elapsed()
+            );
             phase.write(&mut self.base.app)?;
             if let (0, Some(nodes)) = (self.stage, &mut self.nodes) {
                 nodes.freeze()?;
@@ -556,7 +645,14 @@ impl<'d> HistoryLoader<'d> {
     /// Write the change log of a finished element kind (one table per kind):
     /// it is not kept on disk until the end.
     fn write_changes(&mut self, kind: Kind) -> Result<()> {
-        let changes = std::mem::replace(&mut self.base.changes, Sorter::new(&self.tmp, &format!("changes-{}", kind as u8 + 1), self.memory / 50));
+        let changes = std::mem::replace(
+            &mut self.base.changes,
+            Sorter::new(
+                &self.tmp,
+                &format!("changes-{}", kind as u8 + 1),
+                self.memory / 50,
+            ),
+        );
         crate::bulk::write_changes(&mut self.base.app, &mut changes.finish()?)?;
         self.base.app.checkpoint()
     }
@@ -572,7 +668,11 @@ impl<'d> HistoryLoader<'d> {
     /// Records of the placed states of one element, one per cell, as the
     /// batched path builds them (a state with the times of one already in
     /// the record is dropped), with their index entries.
-    fn store<T: Stored + AtticBody>(&mut self, id: Id, placed: Placed<T>) -> Result<Vec<AtticRec<T>>> {
+    fn store<T: Stored + AtticBody>(
+        &mut self,
+        id: Id,
+        placed: Placed<T>,
+    ) -> Result<Vec<AtticRec<T>>> {
         let mut recs: Vec<(AtticRec<T>, Stamp)> = Vec::new();
         // The index takes each (tag, cell) of the element once.
         let mut tags: Vec<(Cell, &str, &str)> = Vec::new();
@@ -590,20 +690,32 @@ impl<'d> HistoryLoader<'d> {
             let i = match recs.iter().position(|r| r.0.cell == cell) {
                 Some(i) => i,
                 None => {
-                    recs.push((AtticRec { cell, id, states: Vec::new() }, 0));
+                    recs.push((
+                        AtticRec {
+                            cell,
+                            id,
+                            states: Vec::new(),
+                        },
+                        0,
+                    ));
                     recs.len() - 1
                 }
             };
             let (rec, latest) = &mut recs[i];
             *latest = (*latest).max(s.expires);
-            if let Err(i) = rec.states.binary_search_by_key(&(s.from, s.expires), |o| (o.from, o.expires)) {
+            if let Err(i) = rec
+                .states
+                .binary_search_by_key(&(s.from, s.expires), |o| (o.from, o.expires))
+            {
                 rec.states.insert(i, s);
             }
         }
         recs.sort_by_key(|r| r.0.cell);
         let mut out = Vec::with_capacity(recs.len());
         for (rec, latest) in recs {
-            self.attic.data.push(&chunk_key(rec.cell, id), &attic_record(&rec))?;
+            self.attic
+                .data
+                .push(&chunk_key(rec.cell, id), &attic_record(&rec))?;
             let mut k = id.to_be_bytes().to_vec();
             k.extend_from_slice(&rec.cell.to_bytes());
             self.attic.ids.push(&k, &latest.to_be_bytes())?;
@@ -621,13 +733,24 @@ impl<'d> HistoryLoader<'d> {
             self.change(Kind::Node, t, id)?;
         }
         let recs = self.store::<Node>(id, placed)?;
-        let mut spans: Vec<(Stamp, Stamp, Pt)> = recs.iter().flat_map(|r| r.states.iter().filter_map(|s| s.elem.as_ref().map(|n| (s.from, s.expires, n.pos)))).collect();
+        let mut spans: Vec<(Stamp, Stamp, Pt)> = recs
+            .iter()
+            .flat_map(|r| {
+                r.states
+                    .iter()
+                    .filter_map(|s| s.elem.as_ref().map(|n| (s.from, s.expires, n.pos)))
+            })
+            .collect();
         if let Some((n, _, at)) = &open {
             spans.push((*at, NOW, n.pos));
         }
-        self.nodes.as_mut().context("node history is gone")?.set(id, &merge(spans))?;
+        self.nodes
+            .as_mut()
+            .context("node history is gone")?
+            .set(id, &merge(spans))?;
         if let Some((n, meta, _)) = open {
-            self.base.add_common(n.cell(), id, &n.tags, Some(meta), user, node_record(&n))?;
+            self.base
+                .add_common(n.cell(), id, &n.tags, Some(meta), user, node_record(&n))?;
         }
         Ok(())
     }
@@ -635,19 +758,44 @@ impl<'d> HistoryLoader<'d> {
     fn flush_ways(&mut self) -> Result<()> {
         let batch = std::mem::take(&mut self.batch);
         self.batch_refs = 0;
-        let mut ids: Vec<Id> = batch.iter().flatten().flat_map(|c| if let Elem::Way(w) = &c.elem { w.nodes.as_slice() } else { &[] }).copied().collect();
+        let mut ids: Vec<Id> = batch
+            .iter()
+            .flatten()
+            .flat_map(|c| {
+                if let Elem::Way(w) = &c.elem {
+                    w.nodes.as_slice()
+                } else {
+                    &[]
+                }
+            })
+            .copied()
+            .collect();
         ids.sort_unstable();
         ids.dedup();
-        let spans = self.nodes.as_ref().context("node history is gone")?.get_many(&ids)?;
+        let spans = self
+            .nodes
+            .as_ref()
+            .context("node history is gone")?
+            .get_many(&ids)?;
         drop(ids);
         // The states of the ways, computed in parallel, stored in id order.
         for part in batch.chunks(PAR_ELEMENTS) {
-            let done: Vec<Done<Way>> = part.par_iter().map(|versions| {
-                let (st, dels) = attic::stretches(None, versions, |e| if let Elem::Way(w) = e { Some(w.clone()) } else { None });
-                let mut d = Done::new(versions);
-                d.open = attic::way_states(&st, &dels, None, &spans, &mut d.placed, &mut d.logged);
-                d
-            }).collect();
+            let done: Vec<Done<Way>> = part
+                .par_iter()
+                .map(|versions| {
+                    let (st, dels) = attic::stretches(None, versions, |e| {
+                        if let Elem::Way(w) = e {
+                            Some(w.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    let mut d = Done::new(versions);
+                    d.open =
+                        attic::way_states(&st, &dels, None, &spans, &mut d.placed, &mut d.logged);
+                    d
+                })
+                .collect();
             for (versions, d) in part.iter().zip(done) {
                 let id = d.id;
                 for t in d.changes.iter().chain(&d.logged) {
@@ -665,7 +813,14 @@ impl<'d> HistoryLoader<'d> {
                         }
                     }
                     let last = versions.last().expect("versions");
-                    self.base.add_common(w.cell(), id, &w.tags, last.meta, last.user.clone(), way_record(&w))?;
+                    self.base.add_common(
+                        w.cell(),
+                        id,
+                        &w.tags,
+                        last.meta,
+                        last.user.clone(),
+                        way_record(&w),
+                    )?;
                 }
             }
         }
@@ -694,19 +849,44 @@ impl<'d> HistoryLoader<'d> {
         let (nspans, wspans) = attic::stored_member_spans(self.base.app.txn(), &nids, &wids)?;
         drop((nids, wids));
         for part in batch.chunks(PAR_ELEMENTS) {
-            let done: Vec<Done<Relation>> = part.par_iter().map(|versions| {
-                let (st, dels) = attic::stretches(None, versions, |e| if let Elem::Relation(r) = e { Some(r.clone()) } else { None });
-                let mut d = Done::new(versions);
-                d.open = attic::rel_states(&st, &dels, None, &nspans, &wspans, &mut d.placed, &mut d.logged);
-                d
-            }).collect();
+            let done: Vec<Done<Relation>> = part
+                .par_iter()
+                .map(|versions| {
+                    let (st, dels) = attic::stretches(None, versions, |e| {
+                        if let Elem::Relation(r) = e {
+                            Some(r.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    let mut d = Done::new(versions);
+                    d.open = attic::rel_states(
+                        &st,
+                        &dels,
+                        None,
+                        &nspans,
+                        &wspans,
+                        &mut d.placed,
+                        &mut d.logged,
+                    );
+                    d
+                })
+                .collect();
             for (versions, d) in part.iter().zip(done) {
                 let id = d.id;
                 for t in d.changes.iter().chain(&d.logged) {
                     self.change(Kind::Relation, *t, id)?;
                 }
                 // The index takes each member of the relation once.
-                let mut members: Vec<(u8, Id)> = d.placed.iter().flat_map(|(_, s)| s.elem.iter().flat_map(|r| r.members.iter().map(|m| (m.mtype.code(), m.id)))).collect();
+                let mut members: Vec<(u8, Id)> = d
+                    .placed
+                    .iter()
+                    .flat_map(|(_, s)| {
+                        s.elem
+                            .iter()
+                            .flat_map(|r| r.members.iter().map(|m| (m.mtype.code(), m.id)))
+                    })
+                    .collect();
                 members.sort_unstable();
                 members.dedup();
                 for (t, mid) in members {
@@ -718,7 +898,14 @@ impl<'d> HistoryLoader<'d> {
                         self.base.members.push(&member_record(m, id), &[])?;
                     }
                     let last = versions.last().expect("versions");
-                    self.base.add_common(r.cell(), id, &r.tags, last.meta, last.user.clone(), rel_record(&r))?;
+                    self.base.add_common(
+                        r.cell(),
+                        id,
+                        &r.tags,
+                        last.meta,
+                        last.user.clone(),
+                        rel_record(&r),
+                    )?;
                 }
             }
         }
@@ -730,7 +917,12 @@ impl<'d> HistoryLoader<'d> {
         self.next_stage(2)?;
         self.end_element()?;
         self.flush()?;
-        let HistoryLoader { base, attic, amembers, .. } = self;
+        let HistoryLoader {
+            base,
+            attic,
+            amembers,
+            ..
+        } = self;
         base.finish_with(|app| {
             attic.write(app)?;
             write_members(app, Raw::AtticRelMembers, &mut amembers.finish()?)
@@ -754,7 +946,13 @@ struct Done<T> {
 
 impl<T> Done<T> {
     fn new(versions: &[Change]) -> Done<T> {
-        Done { id: versions[0].elem.id(), changes: versions.iter().map(attic::time_of).collect(), logged: Vec::new(), placed: Vec::new(), open: None }
+        Done {
+            id: versions[0].elem.id(),
+            changes: versions.iter().map(attic::time_of).collect(),
+            logged: Vec::new(),
+            placed: Vec::new(),
+            open: None,
+        }
     }
 }
 
@@ -789,10 +987,27 @@ mod tests {
     #[test]
     fn merged_spans_answer_as_before() {
         let p = |y| Pt { y, x: 1 };
-        let raw = vec![(30, 40, p(2)), (10, 20, p(1)), (20, 30, p(1)), (50, NOW, p(2))];
+        let raw = vec![
+            (30, 40, p(2)),
+            (10, 20, p(1)),
+            (20, 30, p(1)),
+            (50, NOW, p(2)),
+        ];
         let merged = merge(raw.clone());
-        assert_eq!(merged, vec![(10, 30, p(1)), (30, 40, p(2)), (50, NOW, p(2))]);
-        let (a, b) = (Spans { spans: { let mut r = raw; r.sort_by_key(|s| (s.0, s.1)); r } }, Spans { spans: merged });
+        assert_eq!(
+            merged,
+            vec![(10, 30, p(1)), (30, 40, p(2)), (50, NOW, p(2))]
+        );
+        let (a, b) = (
+            Spans {
+                spans: {
+                    let mut r = raw;
+                    r.sort_by_key(|s| (s.0, s.1));
+                    r
+                },
+            },
+            Spans { spans: merged },
+        );
         for t in [0, 10, 15, 20, 25, 30, 45, 50, 60] {
             assert_eq!(a.at(t), b.at(t), "at {t}");
         }
@@ -827,18 +1042,71 @@ mod tests {
     fn attic_records_round_trip() {
         let cell = Cell::from_bytes(&[1, 2, 3, 4, 5]);
         let tags = |v: &str| Tags::from_pairs([("highway", v), ("name", "A")]);
-        let way = |nodes: Vec<Id>, t: Tags, y: u32| Way { id: 77, nodes, tags: t, bbox: Rect { y0: y, x0: 5, y1: y + 9, x1: 50 }, missing: y > 20, expires: NOW };
-        let meta = |version, timestamp, changeset, uid| Meta { version, timestamp, changeset, uid };
-        let state = |from, expires, m, elem, shape_ended| AtticState { from, expires, meta: m, elem, shape_ended };
+        let way = |nodes: Vec<Id>, t: Tags, y: u32| Way {
+            id: 77,
+            nodes,
+            tags: t,
+            bbox: Rect {
+                y0: y,
+                x0: 5,
+                y1: y + 9,
+                x1: 50,
+            },
+            missing: y > 20,
+            expires: NOW,
+        };
+        let meta = |version, timestamp, changeset, uid| Meta {
+            version,
+            timestamp,
+            changeset,
+            uid,
+        };
+        let state = |from, expires, m, elem, shape_ended| AtticState {
+            from,
+            expires,
+            meta: m,
+            elem,
+            shape_ended,
+        };
         let rec = AtticRec {
             cell,
             id: 77,
             states: vec![
-                state(1_400_000_000, 1_400_000_500, meta(1, 1_400_000_000, 900, 5), Some(way(vec![1, 2, 3], tags("path"), 10)), false),
-                state(1_400_000_500, 1_400_000_900, meta(2, 1_400_000_500, 800, 6), Some(way(vec![1, 3], tags("path"), 30)), true),
-                state(1_400_000_900, 1_400_000_900, meta(3, 1_400_000_900, 1200, 6), None, false),
-                state(1_400_001_000, 1_400_002_000, meta(4, 1_400_001_000, 1300, 0), Some(way(vec![3, 1], tags("track"), 10)), false),
-                state(1_400_002_000, 1_400_003_000, meta(5, 1_399_000_000, 1300, 0), Some(way(vec![3, 1], tags("track"), 11)), false),
+                state(
+                    1_400_000_000,
+                    1_400_000_500,
+                    meta(1, 1_400_000_000, 900, 5),
+                    Some(way(vec![1, 2, 3], tags("path"), 10)),
+                    false,
+                ),
+                state(
+                    1_400_000_500,
+                    1_400_000_900,
+                    meta(2, 1_400_000_500, 800, 6),
+                    Some(way(vec![1, 3], tags("path"), 30)),
+                    true,
+                ),
+                state(
+                    1_400_000_900,
+                    1_400_000_900,
+                    meta(3, 1_400_000_900, 1200, 6),
+                    None,
+                    false,
+                ),
+                state(
+                    1_400_001_000,
+                    1_400_002_000,
+                    meta(4, 1_400_001_000, 1300, 0),
+                    Some(way(vec![3, 1], tags("track"), 10)),
+                    false,
+                ),
+                state(
+                    1_400_002_000,
+                    1_400_003_000,
+                    meta(5, 1_399_000_000, 1300, 0),
+                    Some(way(vec![3, 1], tags("track"), 11)),
+                    false,
+                ),
             ],
         };
         let back: AtticRec<Way> = attic_from(&chunk_key(cell, 77), &attic_record(&rec)).unwrap();
@@ -854,13 +1122,18 @@ mod tests {
         let mut want = Vec::new();
         let mut x = 12345u64;
         let mut next = || {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             x >> 33
         };
         let mut id = 1;
         for i in 0..5000u64 {
             id += 1 + next() % if i % 97 == 0 { 1 << 30 } else { 3 };
-            let pt = |n: u64| Pt { y: (n % (1 << 31)) as u32, x: (n.wrapping_mul(7) % u32::MAX as u64) as u32 };
+            let pt = |n: u64| Pt {
+                y: (n % (1 << 31)) as u32,
+                x: (n.wrapping_mul(7) % u32::MAX as u64) as u32,
+            };
             let spans = if next() % 4 == 0 {
                 let t = 1_300_000_000 + next() % 1000;
                 let mut s = vec![(t, t + 10, pt(next())), (t + 10, t + 50, pt(next()))];
@@ -875,7 +1148,11 @@ mod tests {
             want.push((id, spans));
         }
         l.freeze().unwrap();
-        let mut ids: Vec<Id> = want.iter().map(|w| w.0).chain(want.iter().map(|w| w.0 + 1)).collect();
+        let mut ids: Vec<Id> = want
+            .iter()
+            .map(|w| w.0)
+            .chain(want.iter().map(|w| w.0 + 1))
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         let got = l.get_many(&ids).unwrap();

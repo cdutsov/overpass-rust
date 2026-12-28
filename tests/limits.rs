@@ -14,7 +14,11 @@ fn fresh(name: &str) -> (Db, PathBuf) {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = String::from("<osm version=\"0.6\">\n");
     for i in 1..=300u64 {
-        s += &format!("<node id=\"{i}\" version=\"1\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"n\" v=\"{i}\"/></node>\n", 46.0 + (i % 20) as f64 * 0.001, 7.0 + (i / 20) as f64 * 0.001);
+        s += &format!(
+            "<node id=\"{i}\" version=\"1\" lat=\"{:.4}\" lon=\"{:.4}\"><tag k=\"n\" v=\"{i}\"/></node>\n",
+            46.0 + (i % 20) as f64 * 0.001,
+            7.0 + (i / 20) as f64 * 0.001
+        );
     }
     s += "<way id=\"100\" version=\"1\">";
     for i in 1..=300u64 {
@@ -45,24 +49,48 @@ fn query(db: &Db, q: &str) -> (String, Option<String>) {
 
 /// On a thread with the stack of a query thread of the server.
 fn on_query_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(f).unwrap().join().unwrap()
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 /// The tallest expression the parser takes evaluates, is cloned (`(if:)`)
 /// and dropped on a thread with an eighth of the stack of a query thread.
 #[test]
 fn tallest_expression_runs() {
-    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
-        let (db, dir) = fresh("tall");
-        let chain = format!("1{}", "+1".repeat(1022));
-        let (out, err) = query(&db, &format!("[out:csv(v)];make x v={chain};out;node(1)(if:{chain}==1023);out count;"));
-        assert_eq!(err, None);
-        assert!(out.contains("\n1023\n"), "{out}");
-        let (out, err) = query(&db, &format!("[out:csv(::id)];node(1)(if:{chain}==1023);out;"));
-        assert_eq!((out.as_str(), err), ("@id\n1\n", None));
-        assert!(matches!(run(&db, &format!("make x v={chain}+1+1;out;"), Vec::new(), &RunOptions::default()), Err((None, RunError::Rejected(_)))));
-        let _ = std::fs::remove_dir_all(dir);
-    }).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let (db, dir) = fresh("tall");
+            let chain = format!("1{}", "+1".repeat(1022));
+            let (out, err) = query(
+                &db,
+                &format!("[out:csv(v)];make x v={chain};out;node(1)(if:{chain}==1023);out count;"),
+            );
+            assert_eq!(err, None);
+            assert!(out.contains("\n1023\n"), "{out}");
+            let (out, err) = query(
+                &db,
+                &format!("[out:csv(::id)];node(1)(if:{chain}==1023);out;"),
+            );
+            assert_eq!((out.as_str(), err), ("@id\n1\n", None));
+            assert!(matches!(
+                run(
+                    &db,
+                    &format!("make x v={chain}+1+1;out;"),
+                    Vec::new(),
+                    &RunOptions::default()
+                ),
+                Err((None, RunError::Rejected(_)))
+            ));
+            let _ = std::fs::remove_dir_all(dir);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// `per_member` in `per_member` multiplies: four levels on 300 nodes are
@@ -73,7 +101,10 @@ fn nested_member_loops_stop_at_the_timeout() {
     on_query_thread(|| {
         let (db, dir) = fresh("members");
         // two levels: 90,000 values, as before
-        let (out, err) = query(&db, "[out:csv(n)];way(100);convert x n=count_members(),v=per_member(per_member(ref()));out;");
+        let (out, err) = query(
+            &db,
+            "[out:csv(n)];way(100);convert x n=count_members(),v=per_member(per_member(ref()));out;",
+        );
         assert_eq!((out.as_str(), err), ("n\n300\n", None));
         for q in [
             "[timeout:1];way(100);convert x v=per_member(per_member(per_member(per_member(ref()))));out;",
@@ -88,7 +119,11 @@ fn nested_member_loops_stop_at_the_timeout() {
             let (_, err) = query(&db, q);
             let err = err.unwrap_or_else(|| panic!("{q}: no error"));
             assert!(err.contains("Query timed out in"), "{q}: {err}");
-            assert!(start.elapsed() < Duration::from_secs(20), "{q}: {:?}", start.elapsed());
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{q}: {:?}",
+                start.elapsed()
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     });
@@ -119,23 +154,62 @@ fn union_of_many_parts() {
         let (db, dir) = fresh("union");
         let count = |out: &str| out.lines().nth(1).unwrap_or("").to_string();
         // the result is the same with early merges
-        let parts = |n: usize| (0..n).map(|i| format!("node({});way(100);.a;.b;.a;", i % 300 + 1)).collect::<String>();
+        let parts = |n: usize| {
+            (0..n)
+                .map(|i| format!("node({});way(100);.a;.b;.a;", i % 300 + 1))
+                .collect::<String>()
+        };
         for n in [1, 3, 20, 70, 500] {
-            let (out, err) = query(&db, &format!("[out:csv(::count)];node(id:1,2,3)->.a;node(id:3,4)->.b;({});out count;", parts(n)));
-            assert_eq!((count(&out), err), ((n.clamp(4, 300) + 1).to_string(), None), "{n}");
+            let (out, err) = query(
+                &db,
+                &format!(
+                    "[out:csv(::count)];node(id:1,2,3)->.a;node(id:3,4)->.b;({});out count;",
+                    parts(n)
+                ),
+            );
+            assert_eq!(
+                (count(&out), err),
+                ((n.clamp(4, 300) + 1).to_string(), None),
+                "{n}"
+            );
         }
         // derived elements with one id: the last part wins, as before
-        let (out, err) = query(&db, &format!("[out:csv(v)];make x ::id=1,v=1->.a;make x ::id=1,v=2->.b;({}.a;.b;.b;);out;", ".a;.b;".repeat(200)));
+        let (out, err) = query(
+            &db,
+            &format!(
+                "[out:csv(v)];make x ::id=1,v=1->.a;make x ::id=1,v=2->.b;({}.a;.b;.b;);out;",
+                ".a;.b;".repeat(200)
+            ),
+        );
         assert_eq!((out.as_str(), err), ("v\n2\n", None));
         // 200,000 parts: one copy of the set, not 200,000
         let start = Instant::now();
-        let (out, err) = query(&db, &format!("[out:csv(::count)];node(46,7,47,8)->.a;({});out count;", ".a;".repeat(200_000)));
+        let (out, err) = query(
+            &db,
+            &format!(
+                "[out:csv(::count)];node(46,7,47,8)->.a;({});out count;",
+                ".a;".repeat(200_000)
+            ),
+        );
         assert_eq!((count(&out), err), ("300".to_string(), None));
-        let (out, err) = query(&db, &format!("[out:csv(::count)];node(46,7,47,8)->.a;node(id:1,2)->.b;({});out count;", ".a;.b;".repeat(100_000)));
+        let (out, err) = query(
+            &db,
+            &format!(
+                "[out:csv(::count)];node(46,7,47,8)->.a;node(id:1,2)->.b;({});out count;",
+                ".a;.b;".repeat(100_000)
+            ),
+        );
         assert_eq!((count(&out), err), ("300".to_string(), None));
-        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            start.elapsed()
+        );
         // early merges keep the order of the parts for derived elements
-        let q = format!("[out:csv(v)];node(46,7,47,8)->.a;(.a; - node(1);)->.c;make x ::id=1,v=1->.d;make x ::id=1,v=2->.e;({});derived._;out;", ".a;.d;.c;.e;".repeat(1000));
+        let q = format!(
+            "[out:csv(v)];node(46,7,47,8)->.a;(.a; - node(1);)->.c;make x ::id=1,v=1->.d;make x ::id=1,v=2->.e;({});derived._;out;",
+            ".a;.d;.c;.e;".repeat(1000)
+        );
         let (out, err) = query(&db, &q);
         assert_eq!((out.as_str(), err), ("v\n2\n", None));
         let (out, err) = query(&db, &q.replace(".c;.e;", ".c;.e;.d;"));
@@ -150,7 +224,11 @@ fn union_of_many_parts() {
 fn memory_scope_gives_back() {
     use overpass::exec::fetch::{Limits, MemBudget};
     let mem = std::sync::Arc::new(MemBudget::new(5000));
-    let limits = Limits { deadline: None, cancel: None, mem: Some(mem.clone()) };
+    let limits = Limits {
+        deadline: None,
+        cancel: None,
+        mem: Some(mem.clone()),
+    };
     mem.add(1000).unwrap();
     for _ in 0..10 {
         let _scope = limits.mem_scope();
@@ -175,16 +253,40 @@ fn memory_scope_gives_back() {
 fn polygon_edges_through_a_pole_count_as_memory() {
     on_query_thread(|| {
         let (db, dir) = fresh("pole");
-        let ring = |n: usize| (1..=n).map(|i| format!("pt(90,0),pt(0,{})", i as f64 / 50.0)).collect::<Vec<_>>().join(",");
-        for q in ["make x ::geom=poly(lstr({}));out geom;", "make x ::geom=hull(poly(lstr({})));out geom;", "node(1);convert x ::geom=poly(lstr({}));out geom;"] {
-            let q = format!("[timeout:20][maxsize:1000];{}", q.replace("{}", &ring(6000)));
+        let ring = |n: usize| {
+            (1..=n)
+                .map(|i| format!("pt(90,0),pt(0,{})", i as f64 / 50.0))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        for q in [
+            "make x ::geom=poly(lstr({}));out geom;",
+            "make x ::geom=hull(poly(lstr({})));out geom;",
+            "node(1);convert x ::geom=poly(lstr({}));out geom;",
+        ] {
+            let q = format!(
+                "[timeout:20][maxsize:1000];{}",
+                q.replace("{}", &ring(6000))
+            );
             let start = Instant::now();
             let (_, err) = query(&db, &q);
-            assert!(err.as_deref().is_some_and(|e| e.starts_with("runtime error: Query run out of memory")), "{}: {err:?}", &q[..60]);
-            assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+            assert!(
+                err.as_deref()
+                    .is_some_and(|e| e.starts_with("runtime error: Query run out of memory")),
+                "{}: {err:?}",
+                &q[..60]
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "{:?}",
+                start.elapsed()
+            );
         }
         // an edge near a pole
-        let (out, err) = query(&db, "[out:csv(n)];make x ::geom=poly(lstr(pt(89,0),pt(89,120),pt(89,-120))),n=1;out geom;");
+        let (out, err) = query(
+            &db,
+            "[out:csv(n)];make x ::geom=poly(lstr(pt(89,0),pt(89,120),pt(89,-120))),n=1;out geom;",
+        );
         assert_eq!((out.as_str(), err), ("n\n1\n", None));
         let _ = std::fs::remove_dir_all(dir);
     });

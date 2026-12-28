@@ -47,15 +47,25 @@ struct Model {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn deg(v: i64) -> String {
-    format!("{}{}.{:07}", if v < 0 { "-" } else { "" }, v.abs() / 10_000_000, v.abs() % 10_000_000)
+    format!(
+        "{}{}.{:07}",
+        if v < 0 { "-" } else { "" },
+        v.abs() / 10_000_000,
+        v.abs() % 10_000_000
+    )
 }
 
 fn tags_xml(t: &TagList) -> String {
-    t.iter().map(|(k, v)| format!("<tag k=\"{}\" v=\"{}\"/>", esc(k), esc(v))).collect()
+    t.iter()
+        .map(|(k, v)| format!("<tag k=\"{}\" v=\"{}\"/>", esc(k), esc(v)))
+        .collect()
 }
 
 impl Model {
@@ -66,12 +76,24 @@ impl Model {
     }
     fn head(&mut self, t: u8, id: u64) -> String {
         let v = self.version(t, id);
-        format!("id=\"{id}\" version=\"{v}\" timestamp=\"2026-11-0{}T00:00:{:02}Z\" changeset=\"{}\" uid=\"{}\" user=\"u{}\"", 1 + v % 9, id % 60, 1000 + v, 1 + id % 5, 1 + id % 5)
+        format!(
+            "id=\"{id}\" version=\"{v}\" timestamp=\"2026-11-0{}T00:00:{:02}Z\" changeset=\"{}\" uid=\"{}\" user=\"u{}\"",
+            1 + v % 9,
+            id % 60,
+            1000 + v,
+            1 + id % 5,
+            1 + id % 5
+        )
     }
     fn node_xml(&mut self, id: u64) -> String {
         let h = self.head(0, id);
         let ((lat, lon), tags) = &self.nodes[&id];
-        format!("<node {h} lat=\"{}\" lon=\"{}\">{}</node>\n", deg(*lat), deg(*lon), tags_xml(tags))
+        format!(
+            "<node {h} lat=\"{}\" lon=\"{}\">{}</node>\n",
+            deg(*lat),
+            deg(*lon),
+            tags_xml(tags)
+        )
     }
     fn way_xml(&mut self, id: u64) -> String {
         let h = self.head(1, id);
@@ -82,7 +104,16 @@ impl Model {
     fn rel_xml(&mut self, id: u64) -> String {
         let h = self.head(2, id);
         let (members, tags) = &self.rels[&id];
-        let ms: String = members.iter().map(|(t, r, role)| format!("<member type=\"{}\" ref=\"{r}\" role=\"{}\"/>", ["node", "way", "relation"][*t as usize], esc(role))).collect();
+        let ms: String = members
+            .iter()
+            .map(|(t, r, role)| {
+                format!(
+                    "<member type=\"{}\" ref=\"{r}\" role=\"{}\"/>",
+                    ["node", "way", "relation"][*t as usize],
+                    esc(role)
+                )
+            })
+            .collect();
         format!("<relation {h}>{ms}{}</relation>\n", tags_xml(tags))
     }
     /// The whole state as an OSM file (current versions, not counted again).
@@ -106,8 +137,19 @@ impl Model {
 }
 
 fn random_tags(r: &mut Rng) -> TagList {
-    const KEYS: [&str; 8] = ["highway", "name", "building", "amenity", "note", "", "ref:é", "source"];
-    const VALS: [&str; 8] = ["yes", "residential", "a", "", "Zürich & <Bern>", "x\"y", "1", "café"];
+    const KEYS: [&str; 8] = [
+        "highway", "name", "building", "amenity", "note", "", "ref:é", "source",
+    ];
+    const VALS: [&str; 8] = [
+        "yes",
+        "residential",
+        "a",
+        "",
+        "Zürich & <Bern>",
+        "x\"y",
+        "1",
+        "café",
+    ];
     let mut t: BTreeMap<String, String> = BTreeMap::new();
     let n = match r.below(10) {
         0..=3 => 0,
@@ -132,16 +174,28 @@ fn random_tags(r: &mut Rng) -> TagList {
 
 fn random_pos(r: &mut Rng, near: bool) -> (i64, i64) {
     if near {
-        return (470_000_000 + r.below(2_000_000) as i64, 80_000_000 + r.below(3_000_000) as i64);
+        return (
+            470_000_000 + r.below(2_000_000) as i64,
+            80_000_000 + r.below(3_000_000) as i64,
+        );
     }
     match r.below(12) {
         0 => (900_000_000, 1_800_000_000),
         1 => (-900_000_000, -1_800_000_000),
         2 => (0, 0),
         3 => (-1, -1),
-        4 => (r.below(1000) as i64 - 500, 1_799_999_000 + r.below(1000) as i64),
-        5 => (r.below(1000) as i64 - 500, -1_799_999_000 - r.below(1000) as i64),
-        _ => (r.below(1_800_000_000) as i64 - 900_000_000, r.below(3_600_000_000) as i64 - 1_800_000_000),
+        4 => (
+            r.below(1000) as i64 - 500,
+            1_799_999_000 + r.below(1000) as i64,
+        ),
+        5 => (
+            r.below(1000) as i64 - 500,
+            -1_799_999_000 - r.below(1000) as i64,
+        ),
+        _ => (
+            r.below(1_800_000_000) as i64 - 900_000_000,
+            r.below(3_600_000_000) as i64 - 1_800_000_000,
+        ),
     }
 }
 
@@ -171,7 +225,9 @@ fn random_way_nodes(r: &mut Rng, m: &Model) -> Vec<u64> {
             // a node far away, a node that never existed, a deleted node
             0 => pick_key(r, &m.nodes).unwrap_or(1),
             1 => 900_000_000 + r.below(50),
-            2 if !m.dead_nodes.is_empty() => m.dead_nodes[r.below(m.dead_nodes.len() as u64) as usize],
+            2 if !m.dead_nodes.is_empty() => {
+                m.dead_nodes[r.below(m.dead_nodes.len() as u64) as usize]
+            }
             _ => start + i,
         });
     }
@@ -222,7 +278,14 @@ fn random_relation(r: &mut Rng, m: &Model) -> (Vec<(u8, u64, String)>, TagList) 
             }
         }
     }
-    (rings.into_iter().take(3).map(|id| (1, id, "outer".into())).collect(), vec![("postal_code".into(), format!("{}", r.below(9)))])
+    (
+        rings
+            .into_iter()
+            .take(3)
+            .map(|id| (1, id, "outer".into()))
+            .collect(),
+        vec![("postal_code".into(), format!("{}", r.below(9)))],
+    )
 }
 
 fn initial(r: &mut Rng, nodes: u64) -> Model {
@@ -230,7 +293,14 @@ fn initial(r: &mut Rng, nodes: u64) -> Model {
     for id in 1..=nodes {
         let near = id % 20 != 0;
         // ids in spatial order, so that ways of neighbouring ids are small
-        let pos = if near { (470_000_000 + (id / 150) as i64 * 13_000 + r.below(9000) as i64, 80_000_000 + (id % 150) as i64 * 19_000 + r.below(9000) as i64) } else { random_pos(r, false) };
+        let pos = if near {
+            (
+                470_000_000 + (id / 150) as i64 * 13_000 + r.below(9000) as i64,
+                80_000_000 + (id % 150) as i64 * 19_000 + r.below(9000) as i64,
+            )
+        } else {
+            random_pos(r, false)
+        };
         m.nodes.insert(id, (pos, random_tags(r)));
         m.version(0, id);
     }
@@ -260,14 +330,26 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
         match op {
             0..=29 => {
                 // move a node a little, or far
-                let Some(id) = pick_key(r, &m.nodes) else { continue };
+                let Some(id) = pick_key(r, &m.nodes) else {
+                    continue;
+                };
                 let n = m.nodes.get_mut(&id).unwrap();
                 let (far, near) = (r.chance(10), r.chance(50));
-                n.0 = if far { random_pos(r, near) } else { ((n.0.0 + r.below(40_000) as i64 - 20_000).clamp(-900_000_000, 900_000_000), (n.0.1 + r.below(40_000) as i64 - 20_000).clamp(-1_800_000_000, 1_800_000_000)) };
+                n.0 = if far {
+                    random_pos(r, near)
+                } else {
+                    (
+                        (n.0.0 + r.below(40_000) as i64 - 20_000).clamp(-900_000_000, 900_000_000),
+                        (n.0.1 + r.below(40_000) as i64 - 20_000)
+                            .clamp(-1_800_000_000, 1_800_000_000),
+                    )
+                };
                 s += &format!("<modify>{}</modify>\n", m.node_xml(id));
             }
             30..=39 => {
-                let Some(id) = pick_key(r, &m.nodes) else { continue };
+                let Some(id) = pick_key(r, &m.nodes) else {
+                    continue;
+                };
                 m.nodes.get_mut(&id).unwrap().1 = random_tags(r);
                 s += &format!("<modify>{}</modify>\n", m.node_xml(id));
             }
@@ -279,19 +361,27 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
                 s += &format!("<create>{}</create>\n", m.node_xml(id));
             }
             50..=57 => {
-                let Some(id) = pick_key(r, &m.nodes) else { continue };
+                let Some(id) = pick_key(r, &m.nodes) else {
+                    continue;
+                };
                 m.nodes.remove(&id);
                 m.dead_nodes.push(id);
                 let h = m.head(0, id);
                 // deleted nodes come with or without a position
-                s += &if r.chance(50) { format!("<delete><node {h}/></delete>\n") } else { format!("<delete><node {h} lat=\"0\" lon=\"0\"/></delete>\n") };
+                s += &if r.chance(50) {
+                    format!("<delete><node {h}/></delete>\n")
+                } else {
+                    format!("<delete><node {h} lat=\"0\" lon=\"0\"/></delete>\n")
+                };
             }
             58..=62 => {
                 // a deleted node comes back
                 if m.dead_nodes.is_empty() {
                     continue;
                 }
-                let id = m.dead_nodes.swap_remove(r.below(m.dead_nodes.len() as u64) as usize);
+                let id = m
+                    .dead_nodes
+                    .swap_remove(r.below(m.dead_nodes.len() as u64) as usize);
                 if m.nodes.contains_key(&id) {
                     continue;
                 }
@@ -307,18 +397,24 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
                 s += &format!("<create>{}</create>\n", m.way_xml(id));
             }
             68..=75 => {
-                let Some(id) = pick_key(r, &m.ways) else { continue };
+                let Some(id) = pick_key(r, &m.ways) else {
+                    continue;
+                };
                 let nodes = random_way_nodes(r, m);
                 m.ways.get_mut(&id).unwrap().0 = nodes;
                 s += &format!("<modify>{}</modify>\n", m.way_xml(id));
             }
             76..=79 => {
-                let Some(id) = pick_key(r, &m.ways) else { continue };
+                let Some(id) = pick_key(r, &m.ways) else {
+                    continue;
+                };
                 m.ways.get_mut(&id).unwrap().1 = random_tags(r);
                 s += &format!("<modify>{}</modify>\n", m.way_xml(id));
             }
             80..=83 => {
-                let Some(id) = pick_key(r, &m.ways) else { continue };
+                let Some(id) = pick_key(r, &m.ways) else {
+                    continue;
+                };
                 m.ways.remove(&id);
                 let h = m.head(1, id);
                 s += &format!("<delete><way {h}/></delete>\n");
@@ -331,13 +427,17 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
                 s += &format!("<create>{}</create>\n", m.rel_xml(id));
             }
             87..=91 => {
-                let Some(id) = pick_key(r, &m.rels) else { continue };
+                let Some(id) = pick_key(r, &m.rels) else {
+                    continue;
+                };
                 let rel = random_relation(r, m);
                 m.rels.insert(id, rel);
                 s += &format!("<modify>{}</modify>\n", m.rel_xml(id));
             }
             92..=93 => {
-                let Some(id) = pick_key(r, &m.rels) else { continue };
+                let Some(id) = pick_key(r, &m.rels) else {
+                    continue;
+                };
                 m.rels.remove(&id);
                 let h = m.head(2, id);
                 s += &format!("<delete><relation {h}/></delete>\n");
@@ -354,7 +454,9 @@ fn random_diff(r: &mut Rng, m: &mut Model, ops: usize) -> String {
             }
             _ => {
                 // the same content again with a new version
-                let Some(id) = pick_key(r, &m.ways) else { continue };
+                let Some(id) = pick_key(r, &m.ways) else {
+                    continue;
+                };
                 s += &format!("<modify>{}</modify>\n", m.way_xml(id));
             }
         }
@@ -378,18 +480,30 @@ struct Dump {
 fn raw(env: &heed::Env, name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     let txn = env.read_txn().unwrap();
     let db: heed::Database<Bytes, Bytes> = env.open_database(&txn, Some(name)).unwrap().unwrap();
-    db.iter(&txn).unwrap().map(|e| e.map(|(k, v)| (k.to_vec(), v.to_vec())).unwrap()).collect()
+    db.iter(&txn)
+        .unwrap()
+        .map(|e| e.map(|(k, v)| (k.to_vec(), v.to_vec())).unwrap())
+        .collect()
 }
 
 fn key_of(k: &[u8]) -> (Cell, u64) {
     assert_eq!(k.len(), 13, "chunk key");
-    (Cell::from_bytes(&k[..5]), u64::from_be_bytes(k[5..].try_into().unwrap()))
+    (
+        Cell::from_bytes(&k[..5]),
+        u64::from_be_bytes(k[5..].try_into().unwrap()),
+    )
 }
 
 /// Read every table of the database at `path` (not open elsewhere in this
 /// process) and check that the tables agree with each other.
 fn dump(path: &Path, label: &str) -> Dump {
-    let env = unsafe { heed::EnvOpenOptions::new().map_size(1 << 36).max_dbs(32).open(path).unwrap() };
+    let env = unsafe {
+        heed::EnvOpenOptions::new()
+            .map_size(1 << 36)
+            .max_dbs(32)
+            .open(path)
+            .unwrap()
+    };
     let mut d = Dump::default();
     let mut errors: Vec<String> = Vec::new();
     let mut err = |s: String| {
@@ -411,19 +525,31 @@ fn dump(path: &Path, label: &str) -> Dump {
             let hi = chunks.get(i + 1).map(|c| key_of(&c.0));
             // (cell, id, tags, text)
             let elems: Vec<(Cell, u64, Tags, String)> = match t {
-                0 => codec::decode_nodes(v, Pick::All, true).unwrap().into_iter().map(|n| {
-                    node_pos.insert(n.id, n.pos);
-                    (n.cell(), n.id, n.tags.clone(), format!("{n:?}"))
-                }).collect(),
-                1 => codec::decode_ways(v, Pick::All, true).unwrap().into_iter().map(|w| {
-                    way_box.insert(w.id, (w.bbox, !w.missing));
-                    ways.push(w.clone());
-                    (w.cell(), w.id, w.tags.clone(), format!("{w:?}"))
-                }).collect(),
-                _ => codec::decode_relations(v, Pick::All, true).unwrap().into_iter().map(|r| {
-                    rels.push(r.clone());
-                    (r.cell(), r.id, r.tags.clone(), format!("{r:?}"))
-                }).collect(),
+                0 => codec::decode_nodes(v, Pick::All, true)
+                    .unwrap()
+                    .into_iter()
+                    .map(|n| {
+                        node_pos.insert(n.id, n.pos);
+                        (n.cell(), n.id, n.tags.clone(), format!("{n:?}"))
+                    })
+                    .collect(),
+                1 => codec::decode_ways(v, Pick::All, true)
+                    .unwrap()
+                    .into_iter()
+                    .map(|w| {
+                        way_box.insert(w.id, (w.bbox, !w.missing));
+                        ways.push(w.clone());
+                        (w.cell(), w.id, w.tags.clone(), format!("{w:?}"))
+                    })
+                    .collect(),
+                _ => codec::decode_relations(v, Pick::All, true)
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| {
+                        rels.push(r.clone());
+                        (r.cell(), r.id, r.tags.clone(), format!("{r:?}"))
+                    })
+                    .collect(),
             };
             if elems.is_empty() {
                 err(format!("{label}: empty {p} chunk {lo:?}"));
@@ -432,7 +558,9 @@ fn dump(path: &Path, label: &str) -> Dump {
             for (cell, id, tags, text) in elems {
                 let key = (cell, id);
                 if key < lo || hi.is_some_and(|h| key >= h) || prev.is_some_and(|p| p >= key) {
-                    err(format!("{label}: {p} {id} at {cell:?} out of place in chunk {lo:?}..{hi:?}"));
+                    err(format!(
+                        "{label}: {p} {id} at {cell:?} out of place in chunk {lo:?}..{hi:?}"
+                    ));
                 }
                 prev = Some(key);
                 let m = match t {
@@ -461,11 +589,17 @@ fn dump(path: &Path, label: &str) -> Dump {
             for m in recs {
                 let key = (m.cell, m.id);
                 if key < lo || hi.is_some_and(|h| key >= h) || prev.is_some_and(|p| p >= key) {
-                    err(format!("{label}: {p} meta {} out of place in chunk {lo:?}..{hi:?}", m.id));
+                    err(format!(
+                        "{label}: {p} meta {} out of place in chunk {lo:?}..{hi:?}",
+                        m.id
+                    ));
                 }
                 prev = Some(key);
                 if !from_data_ids.contains(&(t, m.id, m.cell)) {
-                    err(format!("{label}: {p} meta {} at {:?} without its element", m.id, m.cell));
+                    err(format!(
+                        "{label}: {p} meta {} at {:?} without its element",
+                        m.id, m.cell
+                    ));
                 }
                 if d.meta.insert((t, m.id), format!("{:?}", m.meta)).is_some() {
                     err(format!("{label}: {p} meta {} stored twice", m.id));
@@ -479,21 +613,36 @@ fn dump(path: &Path, label: &str) -> Dump {
                 err(format!("{label}: empty {p} id bucket {bucket}"));
             }
             for (lo, cell) in entries {
-                d.ids.insert((t, bucket << codec::ID_BUCKET_BITS | lo as u64, cell));
+                d.ids
+                    .insert((t, bucket << codec::ID_BUCKET_BITS | lo as u64, cell));
             }
         }
         let entries = raw(&env, &format!("{p}_tags"));
         for (i, (k, v)) in entries.iter().enumerate() {
             let (prefix, base) = (&k[..k.len() - 5], Cell::from_bytes(&k[k.len() - 5..]));
-            let next = entries.get(i + 1).filter(|n| n.0.len() == k.len() && n.0[..k.len() - 5] == *prefix).map(|n| Cell::from_bytes(&n.0[k.len() - 5..]));
+            let next = entries
+                .get(i + 1)
+                .filter(|n| n.0.len() == k.len() && n.0[..k.len() - 5] == *prefix)
+                .map(|n| Cell::from_bytes(&n.0[k.len() - 5..]));
             let groups = codec::decode_tag_entry(base, v).unwrap();
             if groups.is_empty() {
-                err(format!("{label}: empty {p} tag entry {:?}", String::from_utf8_lossy(k)));
+                err(format!(
+                    "{label}: empty {p} tag entry {:?}",
+                    String::from_utf8_lossy(k)
+                ));
             }
             let mut prev = None;
             for (cell, ids) in groups {
-                if cell < base || next.is_some_and(|n| cell >= n) || prev.is_some_and(|p| p >= cell) || ids.is_empty() || ids.windows(2).any(|w| w[0] >= w[1]) {
-                    err(format!("{label}: {p} tag entry {:?}: group {cell:?} {ids:?} out of place ({base:?}..{next:?})", String::from_utf8_lossy(prefix)));
+                if cell < base
+                    || next.is_some_and(|n| cell >= n)
+                    || prev.is_some_and(|p| p >= cell)
+                    || ids.is_empty()
+                    || ids.windows(2).any(|w| w[0] >= w[1])
+                {
+                    err(format!(
+                        "{label}: {p} tag entry {:?}: group {cell:?} {ids:?} out of place ({base:?}..{next:?})",
+                        String::from_utf8_lossy(prefix)
+                    ));
                 }
                 prev = Some(cell);
                 for id in ids {
@@ -506,14 +655,20 @@ fn dump(path: &Path, label: &str) -> Dump {
         let bucket = u64::from_be_bytes(k[1..].try_into().unwrap());
         let entries = codec::decode_member_bucket(&v).unwrap();
         if entries.is_empty() || entries.windows(2).any(|w| w[0] >= w[1]) {
-            err(format!("{label}: member bucket {}/{bucket} empty or not sorted", k[0]));
+            err(format!(
+                "{label}: member bucket {}/{bucket} empty or not sorted",
+                k[0]
+            ));
         }
         for (lo, rel) in entries {
             d.members.insert((k[0], bucket << 8 | lo as u64, rel));
         }
     }
     for (k, _) in raw(&env, "pending") {
-        d.pending.insert((u64::from_be_bytes(k[..8].try_into().unwrap()), u64::from_be_bytes(k[8..].try_into().unwrap())));
+        d.pending.insert((
+            u64::from_be_bytes(k[..8].try_into().unwrap()),
+            u64::from_be_bytes(k[8..].try_into().unwrap()),
+        ));
     }
     // the tables against the elements
     let report = |what: &str, a: Vec<String>, b: Vec<String>, err: &mut dyn FnMut(String)| {
@@ -524,15 +679,48 @@ fn dump(path: &Path, label: &str) -> Dump {
             err(format!("{label}: {what}: missing in the index: {x}"));
         }
     };
-    report("id index", d.ids.difference(&from_data_ids).map(|x| format!("{x:?}")).collect(), from_data_ids.difference(&d.ids).map(|x| format!("{x:?}")).collect(), &mut err);
-    report("tag index", d.tags.difference(&from_data_tags).map(|x| format!("{:?} {:?} {}", String::from_utf8_lossy(&x.1), x.2, x.3)).collect(), from_data_tags.difference(&d.tags).map(|x| format!("{:?} {:?} {}", String::from_utf8_lossy(&x.1), x.2, x.3)).collect(), &mut err);
+    report(
+        "id index",
+        d.ids
+            .difference(&from_data_ids)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        from_data_ids
+            .difference(&d.ids)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        &mut err,
+    );
+    report(
+        "tag index",
+        d.tags
+            .difference(&from_data_tags)
+            .map(|x| format!("{:?} {:?} {}", String::from_utf8_lossy(&x.1), x.2, x.3))
+            .collect(),
+        from_data_tags
+            .difference(&d.tags)
+            .map(|x| format!("{:?} {:?} {}", String::from_utf8_lossy(&x.1), x.2, x.3))
+            .collect(),
+        &mut err,
+    );
     let mut want_members = BTreeSet::new();
     for r in &rels {
         for m in &r.members {
             want_members.insert((m.mtype.code(), m.id, r.id));
         }
     }
-    report("relation members", d.members.difference(&want_members).map(|x| format!("{x:?}")).collect(), want_members.difference(&d.members).map(|x| format!("{x:?}")).collect(), &mut err);
+    report(
+        "relation members",
+        d.members
+            .difference(&want_members)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        want_members
+            .difference(&d.members)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        &mut err,
+    );
     let mut want_pending = BTreeSet::new();
     for w in &ways {
         let mut b = Rect::EMPTY;
@@ -547,10 +735,24 @@ fn dump(path: &Path, label: &str) -> Dump {
             }
         }
         if b != w.bbox || missing != w.missing {
-            err(format!("{label}: way {}: stored box {:?} missing={}, nodes give {b:?} missing={missing}", w.id, w.bbox, w.missing));
+            err(format!(
+                "{label}: way {}: stored box {:?} missing={}, nodes give {b:?} missing={missing}",
+                w.id, w.bbox, w.missing
+            ));
         }
     }
-    report("pending", d.pending.difference(&want_pending).map(|x| format!("{x:?}")).collect(), want_pending.difference(&d.pending).map(|x| format!("{x:?}")).collect(), &mut err);
+    report(
+        "pending",
+        d.pending
+            .difference(&want_pending)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        want_pending
+            .difference(&d.pending)
+            .map(|x| format!("{x:?}"))
+            .collect(),
+        &mut err,
+    );
     for r in &rels {
         let mut b = Rect::EMPTY;
         let mut spatial = false;
@@ -572,7 +774,10 @@ fn dump(path: &Path, label: &str) -> Dump {
             }
         }
         if b != r.bbox || spatial != r.spatial {
-            err(format!("{label}: relation {}: stored box {:?} spatial={}, members give {b:?} spatial={spatial}", r.id, r.bbox, r.spatial));
+            err(format!(
+                "{label}: relation {}: stored box {:?} spatial={}, members give {b:?} spatial={spatial}",
+                r.id, r.bbox, r.spatial
+            ));
         }
         if r.cell() != anchor_cell(&b) {
             err(format!("{label}: relation {}: cell", r.id));
@@ -582,12 +787,20 @@ fn dump(path: &Path, label: &str) -> Dump {
     d
 }
 
-fn compare<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(what: &str, a: &BTreeMap<K, V>, b: &BTreeMap<K, V>, out: &mut Vec<String>) {
+fn compare<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(
+    what: &str,
+    a: &BTreeMap<K, V>,
+    b: &BTreeMap<K, V>,
+    out: &mut Vec<String>,
+) {
     let mut n = 0;
     for (k, v) in a {
         if b.get(k) != Some(v) && n < 5 {
             n += 1;
-            out.push(format!("{what} {k:?}:\n  one: {v:?}\n  other: {:?}", b.get(k)));
+            out.push(format!(
+                "{what} {k:?}:\n  one: {v:?}\n  other: {:?}",
+                b.get(k)
+            ));
         }
     }
     for k in b.keys().filter(|k| !a.contains_key(k)).take(5) {
@@ -595,7 +808,12 @@ fn compare<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(what: &str,
     }
 }
 
-fn compare_sets<K: Ord + std::fmt::Debug>(what: &str, a: &BTreeSet<K>, b: &BTreeSet<K>, out: &mut Vec<String>) {
+fn compare_sets<K: Ord + std::fmt::Debug>(
+    what: &str,
+    a: &BTreeSet<K>,
+    b: &BTreeSet<K>,
+    out: &mut Vec<String>,
+) {
     for k in a.difference(b).take(5) {
         out.push(format!("{what} {k:?}: only in one"));
     }
@@ -668,9 +886,15 @@ fn run(seed: u64, nodes: u64, rounds: usize, ops: usize) {
         let with_diffs = stored_areas(&db);
         areas::make_areas(&db).unwrap();
         // hardly any way is complete in a database that starts empty
-        let n = with_diffs.iter().filter(|l| l.starts_with("a data ")).count();
+        let n = with_diffs
+            .iter()
+            .filter(|l| l.starts_with("a data "))
+            .count();
         assert!(nodes == 0 || n > 10, "{n} areas");
-        assert!(with_diffs == stored_areas(&db), "seed {seed}: areas after {rounds} diffs and after a full build");
+        assert!(
+            with_diffs == stored_areas(&db),
+            "seed {seed}: areas after {rounds} diffs and after a full build"
+        );
     }
     let inc = dump(&d.join("inc"), "incremental");
     // the final state: bulk import, and applied as changes to an empty database
@@ -680,15 +904,29 @@ fn run(seed: u64, nodes: u64, rounds: usize, ops: usize) {
         let db = Db::open(&d.join("bulk")).unwrap();
         import_file(&db, &f, &mut ImportReport::default()).unwrap();
         let db = Db::open(&d.join("applied")).unwrap();
-        update_files(&db, std::slice::from_ref(&f), None, &mut ImportReport::default()).unwrap();
+        update_files(
+            &db,
+            std::slice::from_ref(&f),
+            None,
+            &mut ImportReport::default(),
+        )
+        .unwrap();
     }
     let bulk = dump(&d.join("bulk"), "bulk");
     let applied = dump(&d.join("applied"), "applied");
     assert_eq!(bulk.nodes.len(), m.nodes.len());
     assert_eq!(bulk.ways.len(), m.ways.len());
     assert_eq!(bulk.rels.len(), m.rels.len());
-    same(&bulk, &applied, &format!("seed {seed}: bulk import and the same file applied as changes"));
-    same(&applied, &inc, &format!("seed {seed}: final state and the database after {rounds} diffs"));
+    same(
+        &bulk,
+        &applied,
+        &format!("seed {seed}: bulk import and the same file applied as changes"),
+    );
+    same(
+        &applied,
+        &inc,
+        &format!("seed {seed}: final state and the database after {rounds} diffs"),
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 

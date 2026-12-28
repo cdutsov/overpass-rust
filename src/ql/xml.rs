@@ -24,7 +24,10 @@ struct El {
 
 impl El {
     fn attr(&self, k: &str) -> Option<&str> {
-        self.attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(a, _)| a == k)
+            .map(|(_, v)| v.as_str())
     }
     /// A set attribute, `_` when empty or absent.
     fn set(&self, k: &str) -> &str {
@@ -101,7 +104,11 @@ fn fnum(v: &str) -> String {
 fn inum(v: &str) -> String {
     let t = v.trim_start();
     let neg = t.starts_with('-');
-    let digits: String = t.trim_start_matches(['+', '-']).chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = t
+        .trim_start_matches(['+', '-'])
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     match (digits.is_empty(), neg) {
         (true, _) => "0".into(),
         (false, true) => format!("-{digits}"),
@@ -114,7 +121,11 @@ fn inum(v: &str) -> String {
 fn line_offset(src: &str) -> usize {
     let t = src.trim_start();
     let decl = t.starts_with("<?xml");
-    let body = if decl { t.find("?>").map(|i| t[i + 2..].trim_start()).unwrap_or("") } else { t };
+    let body = if decl {
+        t.find("?>").map(|i| t[i + 2..].trim_start()).unwrap_or("")
+    } else {
+        t
+    };
     usize::from(!decl) + usize::from(!body.starts_with("<osm-script"))
 }
 
@@ -146,16 +157,33 @@ fn parse_tree(src: &str) -> Result<Vec<El>> {
     };
     let mut reader = Reader::from_str(src);
     reader.config_mut().trim_text(true);
-    let mut stack: Vec<El> = vec![El { name: String::new(), attrs: vec![], children: vec![], line: 1 }];
+    let mut stack: Vec<El> = vec![El {
+        name: String::new(),
+        attrs: vec![],
+        children: vec![],
+        line: 1,
+    }];
     let mut root_closed = false;
     let start = |b: &BytesStart, line: usize| -> Result<El> {
         let mut attrs = Vec::new();
         for a in b.attributes() {
-            let a = a.map_err(|_| anyhow::anyhow!("line {line}: parse error: not well-formed (invalid token)"))?;
-            let v = a.unescape_value().map_err(|_| anyhow::anyhow!("line {line}: parse error: undefined entity"))?;
-            attrs.push((String::from_utf8_lossy(a.key.as_ref()).into_owned(), v.into_owned()));
+            let a = a.map_err(|_| {
+                anyhow::anyhow!("line {line}: parse error: not well-formed (invalid token)")
+            })?;
+            let v = a
+                .unescape_value()
+                .map_err(|_| anyhow::anyhow!("line {line}: parse error: undefined entity"))?;
+            attrs.push((
+                String::from_utf8_lossy(a.key.as_ref()).into_owned(),
+                v.into_owned(),
+            ));
         }
-        Ok(El { name: String::from_utf8_lossy(b.name().as_ref()).into_owned(), attrs, children: vec![], line })
+        Ok(El {
+            name: String::from_utf8_lossy(b.name().as_ref()).into_owned(),
+            attrs,
+            children: vec![],
+            line,
+        })
     };
     loop {
         let pos = reader.buffer_position() as usize;
@@ -166,7 +194,9 @@ fn parse_tree(src: &str) -> Result<Vec<El>> {
         }
         match ev {
             // `stmt` and `check_sets` recurse over the elements
-            Ok(Event::Start(_)) if stack.len() > MAX_DEPTH => bail!("line {line}: parse error: Nesting of statements is limited to 1023 levels"),
+            Ok(Event::Start(_)) if stack.len() > MAX_DEPTH => {
+                bail!("line {line}: parse error: Nesting of statements is limited to 1023 levels")
+            }
             Ok(Event::Start(b)) => stack.push(start(&b, line)?),
             Ok(Event::Empty(b)) => {
                 let el = start(&b, line)?;
@@ -188,7 +218,9 @@ fn parse_tree(src: &str) -> Result<Vec<El>> {
                 }
             }
             Ok(_) => {}
-            Err(quick_xml::Error::IllFormed(_)) => bail!("line {line}: parse error: mismatched tag"),
+            Err(quick_xml::Error::IllFormed(_)) => {
+                bail!("line {line}: parse error: mismatched tag")
+            }
             Err(quick_xml::Error::Escape(_)) => bail!("line {line}: parse error: undefined entity"),
             Err(_) => bail!("line {line}: parse error: not well-formed (invalid token)"),
         }
@@ -205,7 +237,12 @@ fn check_sets(e: &El) -> Result<()> {
     if e.name != "osm-script" {
         for (k, v) in &e.attrs {
             let is_set = matches!(k.as_str(), "into" | "set" | "from");
-            let ok = v.is_empty() || (v.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            let ok = v.is_empty()
+                || (v
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
             if is_set && !ok {
                 return e.err(format!("For the attribute \"{k}\" of the element \"{}\" the only allowed values are set names.", e.name));
             }
@@ -222,11 +259,19 @@ pub fn to_ql(src: &str) -> Result<String> {
     let script = match top.as_slice() {
         [e] if e.name == "osm-script" => e,
         _ => {
-            wrapped = El { name: "osm-script".into(), attrs: vec![], children: top, line: 1 };
+            wrapped = El {
+                name: "osm-script".into(),
+                attrs: vec![],
+                children: top,
+                line: 1,
+            };
             &wrapped
         }
     };
-    let mut ql = Ql { text: settings(script)?, ..Default::default() };
+    let mut ql = Ql {
+        text: settings(script)?,
+        ..Default::default()
+    };
     stmts(&script.children, &mut ql)?;
     Ok(ql.text)
 }
@@ -237,7 +282,10 @@ fn settings(s: &El) -> Result<String> {
         match k.as_str() {
             "output" => match v.as_str() {
                 "xml" | "json" | "pbf" => out.push_str(&format!("[out:{v}]")),
-                "csv" => out.push_str(&format!("[out:csv({})]", s.attr("output-config").unwrap_or("::id"))),
+                "csv" => out.push_str(&format!(
+                    "[out:csv({})]",
+                    s.attr("output-config").unwrap_or("::id")
+                )),
                 other => return s.err(format!("Unknown output format: {other}")),
             },
             "output-config" | "name" => {}
@@ -260,13 +308,21 @@ fn settings(s: &El) -> Result<String> {
             "date" if s.attr("from").is_none() => out.push_str(&format!("[date:{}]", lit(v))),
             "date" => {}
             "from" => {
-                let kind = if s.attr("augmented").is_some() { "adiff" } else { "diff" };
+                let kind = if s.attr("augmented").is_some() {
+                    "adiff"
+                } else {
+                    "diff"
+                };
                 match s.attr("date") {
                     Some(d) => out.push_str(&format!("[{kind}:{},{}]", lit(v), lit(d))),
                     None => out.push_str(&format!("[{kind}:{}]", lit(v))),
                 }
             }
-            other => return s.err(format!("Unknown attribute \"{other}\" in element \"osm-script\".")),
+            other => {
+                return s.err(format!(
+                    "Unknown attribute \"{other}\" in element \"osm-script\"."
+                ));
+            }
         }
     }
     if !out.is_empty() {
@@ -295,7 +351,10 @@ impl Ql {
 
 /// Pad with newlines so that the next statement starts on `line`.
 fn to_line(ql: &mut Ql, line: usize) {
-    ql.breaks += ql.text.as_bytes()[ql.counted..].iter().filter(|b| **b == b'\n').count();
+    ql.breaks += ql.text.as_bytes()[ql.counted..]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count();
     for _ in ql.breaks + 1..line {
         ql.text.push('\n');
         ql.breaks += 1;
@@ -303,7 +362,8 @@ fn to_line(ql: &mut Ql, line: usize) {
     ql.counted = ql.text.len();
 }
 
-const QUERY_TYPES: &str = "\"node\", \"way\", \"relation\", \"nwr\", \"nw\", \"wr\", \"nr\", or \"area\"";
+const QUERY_TYPES: &str =
+    "\"node\", \"way\", \"relation\", \"nwr\", \"nw\", \"wr\", \"nr\", or \"area\"";
 const RECURSE_TYPES: &str = "\"relation-relation\", \"relation-backwards\",\"relation-way\", \"relation-node\", \"way-node\", \"way-relation\",\"node-relation\", \"node-way\", \"down\", \"down-rel\", \"up\", or \"up-rel\"";
 
 /// One statement.
@@ -326,7 +386,11 @@ fn stmt(e: &El, ql: &mut Ql) -> Result<()> {
             ql.push_str(&format!("){};", e.into()));
         }
         "foreach" => {
-            let into = e.attr("into").filter(|i| !i.is_empty()).map(|i| format!("->.{i}")).unwrap_or_default();
+            let into = e
+                .attr("into")
+                .filter(|i| !i.is_empty())
+                .map(|i| format!("->.{i}"))
+                .unwrap_or_default();
             ql.push_str(&format!("foreach.{}{into}{{", e.set("from")));
             stmts(&e.children, ql)?;
             ql.push('}');
@@ -351,7 +415,9 @@ fn single_stmt(e: &El) -> Result<String> {
         "recurse" => recurse(e),
         "id-query" => id_query(e),
         // Standalone criteria select nodes, as in C++.
-        "bbox-query" | "around" | "polygon-query" | "area-query" | "newer" | "user" | "pivot" => select(e, "node"),
+        "bbox-query" | "around" | "polygon-query" | "area-query" | "newer" | "user" | "pivot" => {
+            select(e, "node")
+        }
         _ => unsupported(e),
     }
 }
@@ -394,27 +460,47 @@ fn print(e: &El) -> Result<String> {
         "ids_only" => "ids",
         "skeleton" => "skel",
         m @ ("body" | "tags" | "meta" | "count") => m,
-        _ => return e.allowed("mode", "\"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\""),
+        _ => {
+            return e.allowed(
+                "mode",
+                "\"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\"",
+            );
+        }
     };
     let order = match e.attr("order").unwrap_or("id") {
         "id" => "",
         "quadtile" => " qt",
         _ => return e.allowed("order", "\"id\" or \"quadtile\""),
     };
-    let limit = e.attr("limit").filter(|l| !l.is_empty()).map(|l| format!(" {}", inum(l))).unwrap_or_default();
-    Ok(format!(".{} out {mode}{}{order}{limit};", e.set("from"), print_geometry(e)?))
+    let limit = e
+        .attr("limit")
+        .filter(|l| !l.is_empty())
+        .map(|l| format!(" {}", inum(l)))
+        .unwrap_or_default();
+    Ok(format!(
+        ".{} out {mode}{}{order}{limit};",
+        e.set("from"),
+        print_geometry(e)?
+    ))
 }
 
 fn print_geometry(e: &El) -> Result<String> {
     Ok(match e.attr("geometry").unwrap_or("skeleton") {
         "skeleton" => String::new(),
         "full" => match (e.attr("s"), e.attr("w"), e.attr("n"), e.attr("e")) {
-            (Some(s), Some(w), Some(n), Some(x)) => format!(" geom({},{},{},{})", fnum(s), fnum(w), fnum(n), fnum(x)),
+            (Some(s), Some(w), Some(n), Some(x)) => {
+                format!(" geom({},{},{},{})", fnum(s), fnum(w), fnum(n), fnum(x))
+            }
             _ => " geom".into(),
         },
         "bounds" => " bb".into(),
         "center" => " center".into(),
-        _ => return e.allowed("geometry", "\"skeleton\", \"full\", \"bounds\", or \"center\""),
+        _ => {
+            return e.allowed(
+                "geometry",
+                "\"skeleton\", \"full\", \"bounds\", or \"center\"",
+            );
+        }
     })
 }
 
@@ -454,9 +540,11 @@ fn select(e: &El, ty: &str) -> Result<String> {
 
 fn unsupported(e: &El) -> Result<String> {
     match e.name.as_str() {
-        "make" | "convert" | "if" | "for" | "complete" | "localize" | "timeline" | "retro" | "compare" | "changed" => {
-            e.err(format!("The XML element \"{}\" is not supported by this server; please use Overpass QL.", e.name))
-        }
+        "make" | "convert" | "if" | "for" | "complete" | "localize" | "timeline" | "retro"
+        | "compare" | "changed" => e.err(format!(
+            "The XML element \"{}\" is not supported by this server; please use Overpass QL.",
+            e.name
+        )),
         other => e.err(format!("Unknown tag \"{other}\" in line {}.", e.line)),
     }
 }
@@ -481,7 +569,11 @@ fn criterion(c: &El) -> Result<String> {
     Ok(match c.name.as_str() {
         "has-kv" => {
             let not = c.attr("modv") == Some("not");
-            let ci = if c.attr("case") == Some("ignore") { ",i" } else { "" };
+            let ci = if c.attr("case") == Some("ignore") {
+                ",i"
+            } else {
+                ""
+            };
             match (c.attr("regk").filter(|s| !s.is_empty()), c.attr("regv").filter(|s| !s.is_empty())) {
                 (Some(rk), Some(rv)) => format!("[~{}~{}{ci}]", lit(rk), lit(rv)),
                 (Some(_), None) => return c.err("In the element \"has-kv\" regular expressions on keys must be combined with a regular expression on the value."),
@@ -512,7 +604,12 @@ fn criterion(c: &El) -> Result<String> {
             }
         }
         "polygon-query" => {
-            let pts: Vec<String> = c.attr("bounds").unwrap_or("").split_whitespace().map(fnum).collect();
+            let pts: Vec<String> = c
+                .attr("bounds")
+                .unwrap_or("")
+                .split_whitespace()
+                .map(fnum)
+                .collect();
             format!("(poly:{})", lit(&pts.join(" ")))
         }
         "id-query" => {
@@ -527,7 +624,11 @@ fn criterion(c: &El) -> Result<String> {
         },
         "newer" => format!("(newer:{})", lit(c.attr("than").unwrap_or(""))),
         "user" => {
-            let touched = if c.attr("criterion") == Some("touched") { "_touched" } else { "" };
+            let touched = if c.attr("criterion") == Some("touched") {
+                "_touched"
+            } else {
+                ""
+            };
             match (c.attr("name"), c.attr("uid")) {
                 (Some(n), _) => format!("(user{touched}:{})", lit(n)),
                 (None, Some(u)) => format!("(uid{touched}:{})", inum(u)),
@@ -544,7 +645,12 @@ fn criterion(c: &El) -> Result<String> {
             format!("({word}.{}{role})", c.set("from"))
         }
         "item" => format!(".{}", c.set("set")),
-        "make" | "convert" | "eval" | "changed" => return c.err(format!("The XML element \"{}\" is not supported by this server; please use Overpass QL.", c.name)),
+        "make" | "convert" | "eval" | "changed" => {
+            return c.err(format!(
+                "The XML element \"{}\" is not supported by this server; please use Overpass QL.",
+                c.name
+            ));
+        }
         other => return c.err(format!("Unknown tag \"{other}\" in line {}.", c.line)),
     })
 }
@@ -558,19 +664,47 @@ mod tests {
     /// 1 MB of `<print/>` took 45 s.
     #[test]
     fn deep_and_long_documents() {
-        let e = crate::ql::parse(&"<union>".repeat(300_000)).unwrap_err().to_string();
-        assert!(e.contains("Nesting of statements is limited to 1023 levels"), "{e}");
-        let e = crate::ql::parse(&format!("{}{}", "<union>".repeat(1000), "</union>".repeat(1000))).unwrap_err().to_string();
-        assert!(e.contains("Nesting of statements is limited to 1023 levels"), "{e}");
-        assert!(crate::ql::parse(&format!("{}<id-query type=\"node\" ref=\"1\"/>{}", "<union>".repeat(100), "</union>".repeat(100))).is_ok());
+        let e = crate::ql::parse(&"<union>".repeat(300_000))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Nesting of statements is limited to 1023 levels"),
+            "{e}"
+        );
+        let e = crate::ql::parse(&format!(
+            "{}{}",
+            "<union>".repeat(1000),
+            "</union>".repeat(1000)
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("Nesting of statements is limited to 1023 levels"),
+            "{e}"
+        );
+        assert!(
+            crate::ql::parse(&format!(
+                "{}<id-query type=\"node\" ref=\"1\"/>{}",
+                "<union>".repeat(100),
+                "</union>".repeat(100)
+            ))
+            .is_ok()
+        );
         let start = std::time::Instant::now();
         let long = format!("<osm-script>{}</osm-script>", "<print/>\n".repeat(120_000));
         let script = crate::ql::parse(&long).unwrap();
         assert_eq!(script.stmts.len(), 120_000);
         assert_eq!(script.stmts[119_999].line, 120_001);
-        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
         // lines as before: one statement per line of the document
-        assert_eq!(to_ql("<osm-script>\n<print/>\n\n<print/><print/>\n</osm-script>").unwrap(), "\n\n._ out body;\n\n._ out body;._ out body;");
+        assert_eq!(
+            to_ql("<osm-script>\n<print/>\n\n<print/><print/>\n</osm-script>").unwrap(),
+            "\n\n._ out body;\n\n._ out body;._ out body;"
+        );
     }
 
     fn check(xml: &str, ql: &str) {
@@ -594,18 +728,41 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<osm-script>\n<query type=\"relation\" into=\"r\"><has-kv k=\"route\" v=\"bus\"/><around radius=\"100\" lat=\"1.5\" lon=\"2.5\"/></query>\n<difference into=\"d\"><recurse type=\"relation-way\" from=\"r\"/><query type=\"way\"><item set=\"r\"/><has-kv k=\"name\" modv=\"not\"/></query></difference>\n<print from=\"d\" mode=\"ids_only\"/></osm-script>",
             "\n\nrel[\"route\"=\"bus\"](around:100,1.5,2.5)->.r;\n(way(r.r); - way.r[\"name\"];)->.d;\n.d out ids;",
         );
-        check(r#"<item set="a"/><print from="a"/>"#, "\n\n.a->.a;.a out body;");
+        check(
+            r#"<item set="a"/><print from="a"/>"#,
+            "\n\n.a->.a;.a out body;",
+        );
     }
 
     #[test]
     fn rejects_injection_and_unsupported() {
         assert!(to_ql(r#"<osm-script><make type="x"/></osm-script>"#).is_err());
-        assert!(to_ql(r#"<query type="node" into="a;out"><bbox-query s="1" w="2" n="3" e="4"/></query>"#).is_err());
-        assert_eq!(to_ql(r#"<osm-script><bbox-query s="1;out;" w="2" n="3" e="4"/></osm-script>"#).unwrap(), "\nnode(1,2,3,4);");
-        assert!(to_ql(r#"<query type="node"><has-kv k="a&quot;]" v="b"/></query><print/>"#).is_ok());
-        let e = to_ql(r#"<osm-script><print mode="ids"/></osm-script>"#).unwrap_err().to_string();
-        assert!(e.starts_with("line 2: static error: For the attribute \"mode\" of the element \"print\""), "{e}");
-        let e = to_ql(r#"<osm-script></query></osm-script>"#).unwrap_err().to_string();
+        assert!(
+            to_ql(
+                r#"<query type="node" into="a;out"><bbox-query s="1" w="2" n="3" e="4"/></query>"#
+            )
+            .is_err()
+        );
+        assert_eq!(
+            to_ql(r#"<osm-script><bbox-query s="1;out;" w="2" n="3" e="4"/></osm-script>"#)
+                .unwrap(),
+            "\nnode(1,2,3,4);"
+        );
+        assert!(
+            to_ql(r#"<query type="node"><has-kv k="a&quot;]" v="b"/></query><print/>"#).is_ok()
+        );
+        let e = to_ql(r#"<osm-script><print mode="ids"/></osm-script>"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with(
+                "line 2: static error: For the attribute \"mode\" of the element \"print\""
+            ),
+            "{e}"
+        );
+        let e = to_ql(r#"<osm-script></query></osm-script>"#)
+            .unwrap_err()
+            .to_string();
         assert_eq!(e, "line 2: parse error: mismatched tag");
     }
 }

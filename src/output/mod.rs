@@ -7,9 +7,11 @@ use crate::model::*;
 use crate::ql::ast::{CsvField, CsvSpec, OutFormat};
 use std::io::{self, Write};
 
-pub const GENERATOR: &str = concat!("Overpass API via overpass-rust v.", env!("CARGO_PKG_VERSION"));
-pub const COPYRIGHT: &str =
-    "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.";
+pub const GENERATOR: &str = concat!(
+    "Overpass API via overpass-rust v.",
+    env!("CARGO_PKG_VERSION")
+);
+pub const COPYRIGHT: &str = "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.";
 
 /// Print flags (same bits as the C++ code).
 pub mod flags {
@@ -82,7 +84,11 @@ pub enum Item<'a> {
     Way(&'a Way),
     Relation(&'a Relation),
     /// Areas and derived elements: type name, id, tags.
-    Derived { tname: &'a str, id: Id, tags: TagList<'a> },
+    Derived {
+        tname: &'a str,
+        id: Id,
+        tags: TagList<'a>,
+    },
 }
 
 /// Tags of any element kind: sorted OSM tags or ordered derived tags.
@@ -132,7 +138,13 @@ pub fn fmt7(v: f64) -> String {
 fn write_e7(f: &mut std::fmt::Formatter<'_>, v: i64) -> std::fmt::Result {
     let neg = v < 0;
     let a = v.unsigned_abs();
-    write!(f, "{}{}.{:07}", if neg { "-" } else { "" }, a / 10_000_000, a % 10_000_000)
+    write!(
+        f,
+        "{}{}.{:07}",
+        if neg { "-" } else { "" },
+        a / 10_000_000,
+        a % 10_000_000
+    )
 }
 
 /// `%.7f`, with an integer fast path for values on the 1e-7 grid.
@@ -142,7 +154,11 @@ impl std::fmt::Display for F7 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let scaled = self.0 * 10_000_000.0;
         let r = scaled.round();
-        if self.0.is_finite() && (scaled - r).abs() < 1e-3 && r.abs() < 9e15 && !(r == 0.0 && self.0.is_sign_negative()) {
+        if self.0.is_finite()
+            && (scaled - r).abs() < 1e-3
+            && r.abs() < 9e15
+            && !(r == 0.0 && self.0.is_sign_negative())
+        {
             return write_e7(f, r as i64);
         }
         write!(f, "{:.7}", self.0)
@@ -218,7 +234,11 @@ fn put_e7(b: &mut Vec<u8>, v: i64) {
 fn put_f7(b: &mut Vec<u8>, v: f64) {
     let scaled = v * 10_000_000.0;
     let r = scaled.round();
-    if v.is_finite() && (scaled - r).abs() < 1e-3 && r.abs() < 9e15 && !(r == 0.0 && v.is_sign_negative()) {
+    if v.is_finite()
+        && (scaled - r).abs() < 1e-3
+        && r.abs() < 9e15
+        && !(r == 0.0 && v.is_sign_negative())
+    {
         put_e7(b, r as i64);
     } else {
         w!(b, "{:.7}", v);
@@ -377,7 +397,11 @@ pub fn combine_bounds(parts: &[Bounds]) -> Option<Bounds> {
             return Some((s, -180.0, n, 180.0));
         }
     }
-    if w - e > 180.0 { Some((s, w, n, e)) } else { Some((s, -180.0, n, 180.0)) }
+    if w - e > 180.0 {
+        Some((s, w, n, e))
+    } else {
+        Some((s, -180.0, n, 180.0))
+    }
 }
 
 pub fn bounds_center(b: &Bounds) -> LatLon {
@@ -396,7 +420,11 @@ pub fn bounds_center(b: &Bounds) -> LatLon {
 const INVALID_BOUNDS: Bounds = (100.0, 200.0, 100.0, 200.0);
 
 fn bounds_valid(b: &Bounds) -> bool {
-    b.0 >= -90.0 && b.0 <= b.2 && b.2 <= 90.0 && (-180.0..=180.0).contains(&b.1) && (-180.0..=180.0).contains(&b.3)
+    b.0 >= -90.0
+        && b.0 <= b.2
+        && b.2 <= 90.0
+        && (-180.0..=180.0).contains(&b.1)
+        && (-180.0..=180.0).contains(&b.3)
 }
 
 impl DGeom {
@@ -434,13 +462,19 @@ impl DGeom {
             DGeom::Null => None,
             DGeom::Point(p) => Some((p.0, p.1, p.0, p.1)),
             DGeom::LineString(pts) => Some(calc_bounds(pts.iter()).unwrap_or(INVALID_BOUNDS)),
-            DGeom::Polygon(rings) => Some(calc_bounds(rings.iter().flatten()).unwrap_or(INVALID_BOUNDS)),
+            DGeom::Polygon(rings) => {
+                Some(calc_bounds(rings.iter().flatten()).unwrap_or(INVALID_BOUNDS))
+            }
             DGeom::PartialWay(pts) => calc_bounds(pts.iter().flatten()),
             DGeom::Collection(parts) | DGeom::PartialRel(parts) => {
                 if matches!(self, DGeom::PartialRel(_)) && !self.has_coords() {
                     return None;
                 }
-                let b: Vec<Bounds> = parts.iter().filter_map(|p| p.bounds()).filter(bounds_valid).collect();
+                let b: Vec<Bounds> = parts
+                    .iter()
+                    .filter_map(|p| p.bounds())
+                    .filter(bounds_valid)
+                    .collect();
                 combine_bounds(&b).filter(bounds_valid)
             }
         }
@@ -479,7 +513,11 @@ impl DGeom {
             DGeom::LineString(p) => Some(p.clone()),
             DGeom::PartialWay(p) => {
                 let r = DGeom::runs(p);
-                if r.len() == 1 { r.into_iter().next() } else { None }
+                if r.len() == 1 {
+                    r.into_iter().next()
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -514,7 +552,18 @@ pub struct Printer<W: Write> {
 impl<W: Write> Printer<W> {
     pub fn new(w: W, fmt: OutFormat) -> Printer<W> {
         let pbf = matches!(fmt, OutFormat::Pbf).then(Box::default);
-        Printer { w, fmt, buf: Vec::with_capacity(1 << 16), first_elem: true, remarks: String::new(), per_item: 128, area_level: false, jsonp: false, action: None, pbf }
+        Printer {
+            w,
+            fmt,
+            buf: Vec::with_capacity(1 << 16),
+            first_elem: true,
+            remarks: String::new(),
+            per_item: 128,
+            area_level: false,
+            jsonp: false,
+            action: None,
+            pbf,
+        }
     }
 
     pub fn format(&self) -> &OutFormat {
@@ -557,11 +606,17 @@ impl<W: Write> Printer<W> {
                 }
             }
             OutFormat::Json => {
-                w!(b, "{{\n  \"version\": 0.6,\n  \"generator\": \"{GENERATOR}\",\n  \"osm3s\": {{\n    \"timestamp_osm_base\": \"{ts}\",\n");
+                w!(
+                    b,
+                    "{{\n  \"version\": 0.6,\n  \"generator\": \"{GENERATOR}\",\n  \"osm3s\": {{\n    \"timestamp_osm_base\": \"{ts}\",\n"
+                );
                 if let Some(a) = area_ts {
                     w!(b, "    \"timestamp_areas_base\": \"{a}\",\n");
                 }
-                w!(b, "    \"copyright\": \"{COPYRIGHT}\"\n  }},\n  \"elements\": [\n\n");
+                w!(
+                    b,
+                    "    \"copyright\": \"{COPYRIGHT}\"\n  }},\n  \"elements\": [\n\n"
+                );
             }
             OutFormat::Csv(spec) => {
                 if spec.header {
@@ -587,11 +642,14 @@ impl<W: Write> Printer<W> {
 
     pub fn global_bbox(&mut self, b: &Bounds) {
         if let OutFormat::Xml = self.fmt {
-            w!(self.buf, "  <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n\n",
-                    F7(b.0),
-                    F7(b.1),
-                    F7(b.2),
-                    F7(b.3));
+            w!(
+                self.buf,
+                "  <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n\n",
+                F7(b.0),
+                F7(b.1),
+                F7(b.2),
+                F7(b.3)
+            );
         }
         if let Some(f) = &mut self.pbf {
             f.bbox = Some(*b);
@@ -633,7 +691,8 @@ impl<W: Write> Printer<W> {
                     escape_json(&r, &mut self.buf);
                     self.buf.push(b'"');
                 }
-                self.buf.extend_from_slice(if self.jsonp { b"\n});\n" } else { b"\n}\n" });
+                self.buf
+                    .extend_from_slice(if self.jsonp { b"\n});\n" } else { b"\n}\n" });
             }
             OutFormat::Csv(_) => {}
             OutFormat::Pbf => {
@@ -648,7 +707,13 @@ impl<W: Write> Printer<W> {
         self.flush()
     }
 
-    pub fn item(&mut self, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) -> io::Result<()> {
+    pub fn item(
+        &mut self,
+        item: &Item,
+        fl: u32,
+        geom: &GeomOut,
+        meta: Option<&MetaOut>,
+    ) -> io::Result<()> {
         if let Some(f) = &mut self.pbf {
             f.add(item, fl, meta, &mut self.buf)?;
             return self.flush_if_big();
@@ -675,7 +740,14 @@ impl<W: Write> Printer<W> {
     }
 
     /// The new side of a deleted element in `[adiff:]`.
-    pub fn deleted_item(&mut self, name: &str, id: Id, visible: bool, fl: u32, meta: &MetaOut) -> io::Result<()> {
+    pub fn deleted_item(
+        &mut self,
+        name: &str,
+        id: Id,
+        visible: bool,
+        fl: u32,
+        meta: &MetaOut,
+    ) -> io::Result<()> {
         let b = &mut self.buf;
         w!(b, "  <{name}");
         if fl & ID != 0 {
@@ -689,7 +761,14 @@ impl<W: Write> Printer<W> {
         self.flush_if_big()
     }
 
-    fn format_item(fmt: &OutFormat, b: &mut Vec<u8>, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) {
+    fn format_item(
+        fmt: &OutFormat,
+        b: &mut Vec<u8>,
+        item: &Item,
+        fl: u32,
+        geom: &GeomOut,
+        meta: Option<&MetaOut>,
+    ) {
         match fmt {
             OutFormat::Xml => Self::xml_item(b, item, fl, geom, meta),
             OutFormat::Json => Self::json_item(b, item, fl, geom, meta),
@@ -726,8 +805,18 @@ impl<W: Write> Printer<W> {
         let json = matches!(self.fmt, OutFormat::Json);
         // each chunk with whether an element comes before it in the document
         let lead = !std::mem::replace(&mut self.first_elem, false);
-        let chunks: Vec<(bool, &[(Item, GeomOut, Option<MetaOut>)])> = list.chunks(CHUNK).enumerate().map(|(i, c)| (i > 0 || lead, c)).collect();
-        let Printer { w, fmt, buf, per_item, .. } = self;
+        let chunks: Vec<(bool, &[(Item, GeomOut, Option<MetaOut>)])> = list
+            .chunks(CHUNK)
+            .enumerate()
+            .map(|(i, c)| (i > 0 || lead, c))
+            .collect();
+        let Printer {
+            w,
+            fmt,
+            buf,
+            per_item,
+            ..
+        } = self;
         let fmt = &*fmt;
         // room for a chunk as the last call needed it: a buffer that grows
         // is copied again and again
@@ -736,32 +825,37 @@ impl<W: Write> Printer<W> {
         // A chunk formatted on this thread (a busy host, or the start
         // beside another section) is written at once, as by `item`; those
         // of the pool when all of them are done.
-        let r = crate::exec::par_run(&chunks, 4, |(lead, chunk)| -> io::Result<Vec<u8>> {
-            let mut b = Vec::with_capacity(chunk.len() * room);
-            for (i, (it, g, m)) in chunk.iter().enumerate() {
-                if json && (i > 0 || *lead) {
-                    b.extend_from_slice(b",\n");
+        let r = crate::exec::par_run(
+            &chunks,
+            4,
+            |(lead, chunk)| -> io::Result<Vec<u8>> {
+                let mut b = Vec::with_capacity(chunk.len() * room);
+                for (i, (it, g, m)) in chunk.iter().enumerate() {
+                    if json && (i > 0 || *lead) {
+                        b.extend_from_slice(b",\n");
+                    }
+                    Self::format_item(fmt, &mut b, it, fl, g, m.as_ref());
                 }
-                Self::format_item(fmt, &mut b, it, fl, g, m.as_ref());
-            }
-            Ok(b)
-        }, |p| {
-            bytes += p.len();
-            if p.len() < 1 << 15 {
-                buf.extend_from_slice(&p);
-                if buf.len() >= 1 << 16 {
+                Ok(b)
+            },
+            |p| {
+                bytes += p.len();
+                if p.len() < 1 << 15 {
+                    buf.extend_from_slice(&p);
+                    if buf.len() >= 1 << 16 {
+                        w.write_all(buf)?;
+                        buf.clear();
+                    }
+                    return Ok(());
+                }
+                // a large part goes to the writer as it is, after what waits
+                if !buf.is_empty() {
                     w.write_all(buf)?;
                     buf.clear();
                 }
-                return Ok(());
-            }
-            // a large part goes to the writer as it is, after what waits
-            if !buf.is_empty() {
-                w.write_all(buf)?;
-                buf.clear();
-            }
-            w.write_all(&p)
-        });
+                w.write_all(&p)
+            },
+        );
         *per_item = (bytes / list.len()).clamp(64, 1 << 16);
         r
     }
@@ -823,7 +917,13 @@ impl<W: Write> Printer<W> {
                 if fl & NDS != 0 {
                     for (i, nd) in w.nodes.iter().enumerate() {
                         child(b, &mut open);
-                        let pos = if fl & GEOMETRY != 0 { geom.way_pts.as_ref().and_then(|p| p.get(i).copied().flatten()) } else { None };
+                        let pos = if fl & GEOMETRY != 0 {
+                            geom.way_pts
+                                .as_ref()
+                                .and_then(|p| p.get(i).copied().flatten())
+                        } else {
+                            None
+                        };
                         b.extend_from_slice(b"    <nd ref=\"");
                         put_u64(b, *nd);
                         if let Some((lat, lon)) = pos {
@@ -848,7 +948,11 @@ impl<W: Write> Printer<W> {
                         b.extend_from_slice(b"\" role=\"");
                         escape_xml(&m.role, b);
                         b.push(b'"');
-                        let mg = if fl & GEOMETRY != 0 { geom.members.as_ref().and_then(|v| v.get(i)) } else { None };
+                        let mg = if fl & GEOMETRY != 0 {
+                            geom.members.as_ref().and_then(|v| v.get(i))
+                        } else {
+                            None
+                        };
                         match mg {
                             Some(MemberGeom::Node(Some((lat, lon)))) => {
                                 b.extend_from_slice(b" lat=\"");
@@ -857,7 +961,9 @@ impl<W: Write> Printer<W> {
                                 put_f7(b, *lon);
                                 b.extend_from_slice(b"\"/>\n");
                             }
-                            Some(MemberGeom::Way(pts)) if pts.len() > 1 && pts.iter().any(|p| p.is_some()) => {
+                            Some(MemberGeom::Way(pts))
+                                if pts.len() > 1 && pts.iter().any(|p| p.is_some()) =>
+                            {
                                 b.extend_from_slice(b">\n");
                                 for p in pts {
                                     match p {
@@ -1002,7 +1108,11 @@ impl<W: Write> Printer<W> {
                         b.extend_from_slice(b",\n      \"role\": \"");
                         escape_json(&m.role, b);
                         b.push(b'"');
-                        let mg = if fl & GEOMETRY != 0 { geom.members.as_ref().and_then(|v| v.get(i)) } else { None };
+                        let mg = if fl & GEOMETRY != 0 {
+                            geom.members.as_ref().and_then(|v| v.get(i))
+                        } else {
+                            None
+                        };
                         match mg {
                             Some(MemberGeom::Node(Some((lat, lon)))) => {
                                 b.extend_from_slice(b",\n      \"lat\": ");
@@ -1042,7 +1152,9 @@ impl<W: Write> Printer<W> {
                     if fl & GEOMETRY != 0 && d.center().is_some() {
                         b.extend_from_slice(b",\n  \"geometry\": ");
                         json_dgeom(b, d, "  ");
-                    } else if fl & BOUNDS != 0 && let Some(bb) = d.bounds() {
+                    } else if fl & BOUNDS != 0
+                        && let Some(bb) = d.bounds()
+                    {
                         let (s, w, n, e) = (F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
                         w!(
                             b,
@@ -1050,7 +1162,12 @@ impl<W: Write> Printer<W> {
                         );
                     } else if fl & CENTER != 0 {
                         if let Some(c) = d.center() {
-                            w!(b, ",\n  \"geometry\": {{\n    \"type\": \"Point\",\n    \"coordinates\": [ {}, {} ]\n  }}", F7(c.1), F7(c.0));
+                            w!(
+                                b,
+                                ",\n  \"geometry\": {{\n    \"type\": \"Point\",\n    \"coordinates\": [ {}, {} ]\n  }}",
+                                F7(c.1),
+                                F7(c.0)
+                            );
                         }
                     }
                 }
@@ -1083,7 +1200,14 @@ impl<W: Write> Printer<W> {
 
     // ------------------------------------------------------------------ CSV
 
-    fn csv_item(b: &mut Vec<u8>, spec: &CsvSpec, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) {
+    fn csv_item(
+        b: &mut Vec<u8>,
+        spec: &CsvSpec,
+        item: &Item,
+        fl: u32,
+        geom: &GeomOut,
+        meta: Option<&MetaOut>,
+    ) {
         let (tname, id, tags): (&str, Id, TagList) = match item {
             Item::Node(n) => ("node", n.id, TagList::Sorted(&n.tags)),
             Item::Way(w) => ("way", w.id, TagList::Sorted(&w.tags)),
@@ -1096,7 +1220,9 @@ impl<W: Write> Printer<W> {
             match item {
                 Item::Node(n) => Some((n.pos.lat(), n.pos.lon())),
                 Item::Derived { .. } => geom.derived.as_ref().and_then(|d| d.center()),
-                _ => geom.center.or_else(|| geom.bounds.map(|b| bounds_center(&b))),
+                _ => geom
+                    .center
+                    .or_else(|| geom.bounds.map(|b| bounds_center(&b))),
             }
         };
         let is_count = tname == "count" && matches!(item, Item::Derived { .. });
@@ -1107,7 +1233,9 @@ impl<W: Write> Printer<W> {
             }
             match field {
                 CsvField::Tag(key) => {
-                    if fl & TAGS != 0 && let Some(v) = lookup(key) {
+                    if fl & TAGS != 0
+                        && let Some(v) = lookup(key)
+                    {
                         put_csv(b, v);
                     }
                 }
@@ -1136,7 +1264,9 @@ impl<W: Write> Printer<W> {
                             }
                         }
                     }
-                    "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas" if is_count => {
+                    "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas"
+                        if is_count =>
+                    {
                         let key = match special.as_str() {
                             "count" => "total",
                             s => &s[6..],
@@ -1153,8 +1283,18 @@ impl<W: Write> Printer<W> {
 
 fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
     // C++ does not have a time for meta data it did not find.
-    let time = if m.meta.timestamp == 0 { "0000-00-00T00:00:00Z".to_string() } else { format_timestamp(m.meta.timestamp) };
-    w!(b, " version=\"{}\" timestamp=\"{time}\" changeset=\"{}\" uid=\"{}\"", m.meta.version, m.meta.changeset, m.meta.uid);
+    let time = if m.meta.timestamp == 0 {
+        "0000-00-00T00:00:00Z".to_string()
+    } else {
+        format_timestamp(m.meta.timestamp)
+    };
+    w!(
+        b,
+        " version=\"{}\" timestamp=\"{time}\" changeset=\"{}\" uid=\"{}\"",
+        m.meta.version,
+        m.meta.changeset,
+        m.meta.uid
+    );
     if let Some(u) = m.user {
         b.extend_from_slice(b" user=\"");
         escape_xml(u, b);
@@ -1162,18 +1302,39 @@ fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
     }
 }
 
-fn xml_bounds_center(b: &mut Vec<u8>, fl: u32, geom: &GeomOut, open: &mut bool, child: &mut impl FnMut(&mut Vec<u8>, &mut bool)) {
+fn xml_bounds_center(
+    b: &mut Vec<u8>,
+    fl: u32,
+    geom: &GeomOut,
+    open: &mut bool,
+    child: &mut impl FnMut(&mut Vec<u8>, &mut bool),
+) {
     if fl & BOUNDS != 0 {
         if let Some(bb) = geom.bounds {
             child(b, open);
-            put_parts(b, [b"    <bounds minlat=\"", b"\" minlon=\"", b"\" maxlat=\"", b"\" maxlon=\""], [bb.0, bb.1, bb.2, bb.3], b"\"/>\n");
+            put_parts(
+                b,
+                [
+                    b"    <bounds minlat=\"",
+                    b"\" minlon=\"",
+                    b"\" maxlat=\"",
+                    b"\" maxlon=\"",
+                ],
+                [bb.0, bb.1, bb.2, bb.3],
+                b"\"/>\n",
+            );
             return;
         }
     }
     if fl & CENTER != 0 {
         if let Some(c) = geom.center {
             child(b, open);
-            put_parts(b, [b"    <center lat=\"", b"\" lon=\""], [c.0, c.1], b"\"/>\n");
+            put_parts(
+                b,
+                [b"    <center lat=\"", b"\" lon=\""],
+                [c.0, c.1],
+                b"\"/>\n",
+            );
         }
     }
 }
@@ -1181,13 +1342,28 @@ fn xml_bounds_center(b: &mut Vec<u8>, fl: u32, geom: &GeomOut, open: &mut bool, 
 fn json_bounds_center(b: &mut Vec<u8>, fl: u32, geom: &GeomOut) {
     if fl & BOUNDS != 0 {
         if let Some(bb) = geom.bounds {
-            put_parts(b, [b",\n  \"bounds\": {\n    \"minlat\": ", b",\n    \"minlon\": ", b",\n    \"maxlat\": ", b",\n    \"maxlon\": "], [bb.0, bb.1, bb.2, bb.3], b"\n  }");
+            put_parts(
+                b,
+                [
+                    b",\n  \"bounds\": {\n    \"minlat\": ",
+                    b",\n    \"minlon\": ",
+                    b",\n    \"maxlat\": ",
+                    b",\n    \"maxlon\": ",
+                ],
+                [bb.0, bb.1, bb.2, bb.3],
+                b"\n  }",
+            );
             return;
         }
     }
     if fl & CENTER != 0 {
         if let Some(c) = geom.center {
-            put_parts(b, [b",\n  \"center\": {\n    \"lat\": ", b",\n    \"lon\": "], [c.0, c.1], b"\n  }");
+            put_parts(
+                b,
+                [b",\n  \"center\": {\n    \"lat\": ", b",\n    \"lon\": "],
+                [c.0, c.1],
+                b"\n  }",
+            );
         }
     }
 }
@@ -1200,7 +1376,9 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
             *open = true;
         }
     };
-    if fl & GEOMETRY != 0 && let Some(parts) = g.components() {
+    if fl & GEOMETRY != 0
+        && let Some(parts) = g.components()
+    {
         opn(b, open);
         let inner = format!("{pad}  ");
         for c in parts {
@@ -1208,36 +1386,71 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
             xml_dgeom(b, c, fl, open, &inner);
             w!(b, "{pad}</group>\n");
         }
-    } else if fl & GEOMETRY != 0 && let Some(line) = g.line() {
+    } else if fl & GEOMETRY != 0
+        && let Some(line) = g.line()
+    {
         opn(b, open);
         for (lat, lon) in line {
-            w!(b, "{pad}<vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
+            w!(
+                b,
+                "{pad}<vertex lat=\"{}\" lon=\"{}\"/>\n",
+                F7(lat),
+                F7(lon)
+            );
         }
-    } else if fl & GEOMETRY != 0 && let Some(rings) = g.multiline() {
+    } else if fl & GEOMETRY != 0
+        && let Some(rings) = g.multiline()
+    {
         opn(b, open);
         for ring in rings {
             w!(b, "{pad}<linestring>\n");
             for (lat, lon) in ring {
-                w!(b, "{pad}  <vertex lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
+                w!(
+                    b,
+                    "{pad}  <vertex lat=\"{}\" lon=\"{}\"/>\n",
+                    F7(lat),
+                    F7(lon)
+                );
             }
             w!(b, "{pad}</linestring>\n");
         }
-    } else if fl & GEOMETRY != 0 && let Some((lat, lon)) = g.center() {
+    } else if fl & GEOMETRY != 0
+        && let Some((lat, lon)) = g.center()
+    {
         opn(b, open);
         w!(b, "{pad}<point lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
-    } else if fl & BOUNDS != 0 && let Some(bb) = g.bounds() {
+    } else if fl & BOUNDS != 0
+        && let Some(bb) = g.bounds()
+    {
         opn(b, open);
-        w!(b, "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3));
-    } else if fl & CENTER != 0 && let Some((lat, lon)) = g.center() {
+        w!(
+            b,
+            "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n",
+            F7(bb.0),
+            F7(bb.1),
+            F7(bb.2),
+            F7(bb.3)
+        );
+    } else if fl & CENTER != 0
+        && let Some((lat, lon)) = g.center()
+    {
         opn(b, open);
-        w!(b, "{pad}<center lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
+        w!(
+            b,
+            "{pad}<center lat=\"{}\" lon=\"{}\"/>\n",
+            F7(lat),
+            F7(lon)
+        );
     }
 }
 
 /// C++ `print_geometry` for derived elements (JSON).
 fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
     if let Some(parts) = g.components() {
-        w!(b, "{{\n{ind}  \"type\": \"GeometryCollection\",\n{ind}  \"geometries\": [");
+        w!(
+            b,
+            "{{\n{ind}  \"type\": \"GeometryCollection\",\n{ind}  \"geometries\": ["
+        );
         let mut first = true;
         let inner = format!("{ind}    ");
         for p in parts {
@@ -1253,7 +1466,10 @@ fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
         }
         w!(b, "\n{ind}  ]\n{ind}}}");
     } else if let Some(pts) = g.line() {
-        w!(b, "{{\n{ind}  \"type\": \"LineString\",\n{ind}  \"coordinates\": [");
+        w!(
+            b,
+            "{{\n{ind}  \"type\": \"LineString\",\n{ind}  \"coordinates\": ["
+        );
         for (i, (lat, lon)) in pts.iter().enumerate() {
             if i > 0 {
                 b.push(b',');
@@ -1262,7 +1478,10 @@ fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
         }
         w!(b, "\n{ind}  ]\n{ind}}}");
     } else if let Some(rings) = g.multiline() {
-        w!(b, "{{\n{ind}  \"type\": \"Polygon\",\n{ind}  \"coordinates\": [");
+        w!(
+            b,
+            "{{\n{ind}  \"type\": \"Polygon\",\n{ind}  \"coordinates\": ["
+        );
         for (i, ring) in rings.iter().enumerate() {
             if i > 0 {
                 b.push(b',');
@@ -1278,7 +1497,12 @@ fn json_dgeom(b: &mut Vec<u8>, g: &DGeom, ind: &str) {
         }
         w!(b, "\n{ind}  ]\n{ind}}}");
     } else if let Some((lat, lon)) = g.center() {
-        w!(b, "{{\n{ind}  \"type\": \"Point\",\n{ind}  \"coordinates\": [ {}, {} ]\n{ind}}}", F7(lon), F7(lat));
+        w!(
+            b,
+            "{{\n{ind}  \"type\": \"Point\",\n{ind}  \"coordinates\": [ {}, {} ]\n{ind}}}",
+            F7(lon),
+            F7(lat)
+        );
     }
 }
 
@@ -1292,11 +1516,27 @@ mod tests {
         let p = Some((1.0, 2.0));
         let mut b = Vec::new();
         let mut open = false;
-        xml_dgeom(&mut b, &DGeom::PartialWay(vec![None, p, None]), GEOMETRY, &mut open, "");
+        xml_dgeom(
+            &mut b,
+            &DGeom::PartialWay(vec![None, p, None]),
+            GEOMETRY,
+            &mut open,
+            "",
+        );
         assert_eq!(b, b">\n<vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n");
         b.clear();
-        xml_dgeom(&mut b, &DGeom::PartialWay(vec![p, None, p]), GEOMETRY, &mut open, "");
-        assert_eq!(b, b"<linestring>\n  <vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n</linestring>\n".repeat(2));
+        xml_dgeom(
+            &mut b,
+            &DGeom::PartialWay(vec![p, None, p]),
+            GEOMETRY,
+            &mut open,
+            "",
+        );
+        assert_eq!(
+            b,
+            b"<linestring>\n  <vertex lat=\"1.0000000\" lon=\"2.0000000\"/>\n</linestring>\n"
+                .repeat(2)
+        );
         assert_eq!(DGeom::PartialWay(vec![None]).bounds(), None);
     }
 
@@ -1308,11 +1548,30 @@ mod tests {
     fn items_match_item_by_item() {
         let nodes: Vec<Node> = (0..9000u64)
             .map(|i| {
-                let tags = if i % 3 == 0 { Tags::from_pairs([("name", format!("n\"{i}<&>,;"))]) } else { Tags::default() };
-                Node { expires: crate::model::NOW, id: i + 1, pos: Pt::from_ll(47.0 + i as f64 * 1e-5, 8.0 - i as f64 * 1e-5), tags }
+                let tags = if i % 3 == 0 {
+                    Tags::from_pairs([("name", format!("n\"{i}<&>,;"))])
+                } else {
+                    Tags::default()
+                };
+                Node {
+                    expires: crate::model::NOW,
+                    id: i + 1,
+                    pos: Pt::from_ll(47.0 + i as f64 * 1e-5, 8.0 - i as f64 * 1e-5),
+                    tags,
+                }
             })
             .collect();
-        let metas: Vec<MetaOut> = (0..9000u32).map(|i| MetaOut { meta: Meta { version: i, timestamp: 1_600_000_000 + i as i64, changeset: i as u64 * 7, uid: i }, user: Some("u<\"x\">") }).collect();
+        let metas: Vec<MetaOut> = (0..9000u32)
+            .map(|i| MetaOut {
+                meta: Meta {
+                    version: i,
+                    timestamp: 1_600_000_000 + i as i64,
+                    changeset: i as u64 * 7,
+                    uid: i,
+                },
+                user: Some("u<\"x\">"),
+            })
+            .collect();
         let csv = OutFormat::Csv(CsvSpec {
             fields: vec![
                 CsvField::Special("id".into()),
@@ -1329,13 +1588,27 @@ mod tests {
                 for len in [2047, 2048, 2049, 5000, 8192, 9000] {
                     for lead in [false, true] {
                         let fl = ID | COORDS | TAGS | META;
-                        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = nodes[..len].iter().zip(&metas).map(|(n, m)| (Item::Node(n), GeomOut::default(), Some(MetaOut { meta: m.meta, user: m.user }))).collect();
+                        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = nodes[..len]
+                            .iter()
+                            .zip(&metas)
+                            .map(|(n, m)| {
+                                (
+                                    Item::Node(n),
+                                    GeomOut::default(),
+                                    Some(MetaOut {
+                                        meta: m.meta,
+                                        user: m.user,
+                                    }),
+                                )
+                            })
+                            .collect();
                         let mut a = Printer::new(Vec::new(), fmt.clone());
                         let mut b = Printer::new(Vec::new(), fmt.clone());
                         for p in [&mut a, &mut b] {
                             p.header("t", None);
                             if lead {
-                                p.item(&Item::Node(&nodes[8999]), fl, &GeomOut::default(), None).unwrap();
+                                p.item(&Item::Node(&nodes[8999]), fl, &GeomOut::default(), None)
+                                    .unwrap();
                             }
                         }
                         a.items(&list, fl).unwrap();
@@ -1373,19 +1646,30 @@ mod tests {
     #[test]
     fn csv_empty_fields_and_quotes() {
         let n = Node {
-            expires: crate::model::NOW, id: u64::MAX, pos: Pt::from_ll(47.0, 8.0),
+            expires: crate::model::NOW,
+            id: u64::MAX,
+            pos: Pt::from_ll(47.0, 8.0),
             tags: Tags::from_pairs([("name", "a,\"b\"\nc")]),
         };
         let spec = CsvSpec {
             fields: vec![
-                CsvField::Tag("missing".into()), CsvField::Special("id".into()),
-                CsvField::Tag("name".into()), CsvField::Special("user".into()),
+                CsvField::Tag("missing".into()),
+                CsvField::Special("id".into()),
+                CsvField::Tag("name".into()),
+                CsvField::Special("user".into()),
             ],
             header: false,
             separator: "||".into(),
         };
         let mut b = Vec::new();
-        Printer::<Vec<u8>>::csv_item(&mut b, &spec, &Item::Node(&n), ID | TAGS, &GeomOut::default(), None);
+        Printer::<Vec<u8>>::csv_item(
+            &mut b,
+            &spec,
+            &Item::Node(&n),
+            ID | TAGS,
+            &GeomOut::default(),
+            None,
+        );
         assert_eq!(b, b"||18446744073709551615||\"a,\"\"b\"\"\nc\"||\n");
     }
 
@@ -1393,14 +1677,28 @@ mod tests {
     fn xml_node_matches_cpp() {
         let mut p = Printer::new(Vec::new(), OutFormat::Xml);
         p.header("mock-up-init", None);
-        let n = Node { id: 5, pos: Pt::from_ll(51.0125, 7.1125), tags: Tags::from_pairs([("node_key", "node_few")]), expires: NOW };
-        p.item(&Item::Node(&n), ID | COORDS | TAGS, &GeomOut::default(), None).unwrap();
-        p.item(&Item::Node(&n), ID, &GeomOut::default(), None).unwrap();
+        let n = Node {
+            id: 5,
+            pos: Pt::from_ll(51.0125, 7.1125),
+            tags: Tags::from_pairs([("node_key", "node_few")]),
+            expires: NOW,
+        };
+        p.item(
+            &Item::Node(&n),
+            ID | COORDS | TAGS,
+            &GeomOut::default(),
+            None,
+        )
+        .unwrap();
+        p.item(&Item::Node(&n), ID, &GeomOut::default(), None)
+            .unwrap();
         p.footer().unwrap();
         let s = String::from_utf8(p.w).unwrap();
         assert_eq!(
             s,
-            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\" generator=\"{GENERATOR}\">\n<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>\n<meta osm_base=\"mock-up-init\"/>\n\n  <node id=\"5\" lat=\"51.0125000\" lon=\"7.1125000\">\n    <tag k=\"node_key\" v=\"node_few\"/>\n  </node>\n  <node id=\"5\"/>\n\n</osm>\n")
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\" generator=\"{GENERATOR}\">\n<note>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</note>\n<meta osm_base=\"mock-up-init\"/>\n\n  <node id=\"5\" lat=\"51.0125000\" lon=\"7.1125000\">\n    <tag k=\"node_key\" v=\"node_few\"/>\n  </node>\n  <node id=\"5\"/>\n\n</osm>\n"
+            )
         );
     }
 
@@ -1425,26 +1723,79 @@ mod tests {
             x
         };
         for _ in 0..2000 {
-            let v: Vec<f64> = (0..4).map(|_| (next() % 3_600_000_000) as f64 / 1e7 - 180.0).collect();
+            let v: Vec<f64> = (0..4)
+                .map(|_| (next() % 3_600_000_000) as f64 / 1e7 - 180.0)
+                .collect();
             let bb = (v[0], v[1], v[2], v[3]);
             let c = (v[0], v[1]);
             let mut open = true;
             let mut child = |_: &mut Vec<u8>, _: &mut bool| {};
-            let g = GeomOut { bounds: Some(bb), center: Some(c), ..Default::default() };
+            let g = GeomOut {
+                bounds: Some(bb),
+                center: Some(c),
+                ..Default::default()
+            };
             let (mut xb, mut xc, mut jb, mut jc) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             xml_bounds_center(&mut xb, BOUNDS, &g, &mut open, &mut child);
             xml_bounds_center(&mut xc, CENTER, &g, &mut open, &mut child);
             json_bounds_center(&mut jb, BOUNDS, &g);
             json_bounds_center(&mut jc, CENTER, &g);
-            assert_eq!(String::from_utf8(xb).unwrap(), format!("    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3)));
-            assert_eq!(String::from_utf8(xc).unwrap(), format!("    <center lat=\"{}\" lon=\"{}\"/>\n", F7(c.0), F7(c.1)));
-            assert_eq!(String::from_utf8(jb).unwrap(), format!(",\n  \"bounds\": {{\n    \"minlat\": {},\n    \"minlon\": {},\n    \"maxlat\": {},\n    \"maxlon\": {}\n  }}", F7(bb.0), F7(bb.1), F7(bb.2), F7(bb.3)));
-            assert_eq!(String::from_utf8(jc).unwrap(), format!(",\n  \"center\": {{\n    \"lat\": {},\n    \"lon\": {}\n  }}", F7(c.0), F7(c.1)));
-            let m = Meta { version: next() as u32, timestamp: (next() % 2_000_000_000) as i64, changeset: next() >> (next() % 64), uid: next() as u32 };
-            let n = Node { expires: crate::model::NOW, id: next() >> 20, pos: Pt::from_ll(1.0, 2.0), tags: Tags::from_pairs([("k", "v")]) };
-            let mo = MetaOut { meta: m, user: Some("u") };
+            assert_eq!(
+                String::from_utf8(xb).unwrap(),
+                format!(
+                    "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n",
+                    F7(bb.0),
+                    F7(bb.1),
+                    F7(bb.2),
+                    F7(bb.3)
+                )
+            );
+            assert_eq!(
+                String::from_utf8(xc).unwrap(),
+                format!("    <center lat=\"{}\" lon=\"{}\"/>\n", F7(c.0), F7(c.1))
+            );
+            assert_eq!(
+                String::from_utf8(jb).unwrap(),
+                format!(
+                    ",\n  \"bounds\": {{\n    \"minlat\": {},\n    \"minlon\": {},\n    \"maxlat\": {},\n    \"maxlon\": {}\n  }}",
+                    F7(bb.0),
+                    F7(bb.1),
+                    F7(bb.2),
+                    F7(bb.3)
+                )
+            );
+            assert_eq!(
+                String::from_utf8(jc).unwrap(),
+                format!(
+                    ",\n  \"center\": {{\n    \"lat\": {},\n    \"lon\": {}\n  }}",
+                    F7(c.0),
+                    F7(c.1)
+                )
+            );
+            let m = Meta {
+                version: next() as u32,
+                timestamp: (next() % 2_000_000_000) as i64,
+                changeset: next() >> (next() % 64),
+                uid: next() as u32,
+            };
+            let n = Node {
+                expires: crate::model::NOW,
+                id: next() >> 20,
+                pos: Pt::from_ll(1.0, 2.0),
+                tags: Tags::from_pairs([("k", "v")]),
+            };
+            let mo = MetaOut {
+                meta: m,
+                user: Some("u"),
+            };
             let mut b = Vec::new();
-            Printer::<Vec<u8>>::xml_item(&mut b, &Item::Node(&n), ID | META | TAGS, &GeomOut::default(), Some(&mo));
+            Printer::<Vec<u8>>::xml_item(
+                &mut b,
+                &Item::Node(&n),
+                ID | META | TAGS,
+                &GeomOut::default(),
+                Some(&mo),
+            );
             let want = format!(
                 "  <node id=\"{}\" version=\"{}\" timestamp=\"{}\" changeset=\"{}\" uid=\"{}\" user=\"u\">\n    <tag k=\"k\" v=\"v\"/>\n  </node>\n",
                 n.id,
@@ -1455,7 +1806,13 @@ mod tests {
             );
             assert_eq!(String::from_utf8(b).unwrap(), want);
             let mut b = Vec::new();
-            Printer::<Vec<u8>>::json_item(&mut b, &Item::Node(&n), ID | META, &GeomOut::default(), Some(&mo));
+            Printer::<Vec<u8>>::json_item(
+                &mut b,
+                &Item::Node(&n),
+                ID | META,
+                &GeomOut::default(),
+                Some(&mo),
+            );
             let want = format!(
                 "{{\n  \"type\": \"node\",\n  \"id\": {},\n  \"timestamp\": \"{}\",\n  \"version\": {},\n  \"changeset\": {},\n  \"user\": \"u\",\n  \"uid\": {}\n}}",
                 n.id,
@@ -1470,7 +1827,27 @@ mod tests {
 
     #[test]
     fn byte_writers_match_the_formatters() {
-        let mut vals: Vec<f64> = vec![0.0, -0.0, 1e-8, -1e-8, 5e-8, -5e-8, 51.0125, -7.1125, 90.0, -90.0, 180.0, -180.0, 0.00000005, 123456789.1234567, 9.1e8, -9.1e8, 1e16, f64::MAX, f64::MIN_POSITIVE];
+        let mut vals: Vec<f64> = vec![
+            0.0,
+            -0.0,
+            1e-8,
+            -1e-8,
+            5e-8,
+            -5e-8,
+            51.0125,
+            -7.1125,
+            90.0,
+            -90.0,
+            180.0,
+            -180.0,
+            0.00000005,
+            123456789.1234567,
+            9.1e8,
+            -9.1e8,
+            1e16,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+        ];
         let mut x = 0x2545F4914F6CDD1Du64;
         for _ in 0..20_000 {
             x ^= x << 13;
@@ -1483,10 +1860,16 @@ mod tests {
             vals.push(f64::from_bits(x) % 400.0);
             let mut b = Vec::new();
             put_lat(&mut b, (x % 1_800_000_001) as u32);
-            assert_eq!(String::from_utf8(b).unwrap(), Lat((x % 1_800_000_001) as u32).to_string());
+            assert_eq!(
+                String::from_utf8(b).unwrap(),
+                Lat((x % 1_800_000_001) as u32).to_string()
+            );
             let mut b = Vec::new();
             put_lon(&mut b, y as i32 * 2 - 1);
-            assert_eq!(String::from_utf8(b).unwrap(), Lon(y as i32 * 2 - 1).to_string());
+            assert_eq!(
+                String::from_utf8(b).unwrap(),
+                Lon(y as i32 * 2 - 1).to_string()
+            );
             let mut b = Vec::new();
             put_u64(&mut b, x >> (x % 64));
             assert_eq!(String::from_utf8(b).unwrap(), (x >> (x % 64)).to_string());
@@ -1503,7 +1886,15 @@ mod tests {
         put_u64(&mut b, 0);
         put_u64(&mut b, u64::MAX);
         assert_eq!(b, b"018446744073709551615");
-        for t in ["", "plain", "a\"b\\c\nd\te\rf\u{1}g", "\"", "x\"", "<&>\"'", "\u{7f}é\u{1f}"] {
+        for t in [
+            "",
+            "plain",
+            "a\"b\\c\nd\te\rf\u{1}g",
+            "\"",
+            "x\"",
+            "<&>\"'",
+            "\u{7f}é\u{1f}",
+        ] {
             let (mut j, mut x) = (Vec::new(), Vec::new());
             escape_json(t, &mut j);
             escape_xml(t, &mut x);

@@ -77,7 +77,10 @@ impl Tags {
     }
 
     pub fn with_capacity(n: usize, bytes: usize) -> Tags {
-        Tags { data: String::with_capacity(bytes), ends: Vec::with_capacity(n) }
+        Tags {
+            data: String::with_capacity(bytes),
+            ends: Vec::with_capacity(n),
+        }
     }
 
     /// Make room for `n` more tags with `bytes` bytes of keys and values.
@@ -97,11 +100,16 @@ impl Tags {
 
     /// Build from unsorted pairs, sorted by key and value. As in C++ a key
     /// may have several values; the same pair counts once.
-    pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(pairs: impl IntoIterator<Item = (K, V)>) -> Tags {
+    pub fn from_pairs<K: AsRef<str>, V: AsRef<str>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Tags {
         let mut v: Vec<(K, V)> = pairs.into_iter().collect();
         v.sort_by(|a, b| (a.0.as_ref(), a.1.as_ref()).cmp(&(b.0.as_ref(), b.1.as_ref())));
         v.dedup_by(|a, b| a.0.as_ref() == b.0.as_ref() && a.1.as_ref() == b.1.as_ref());
-        let bytes = v.iter().map(|(k, x)| k.as_ref().len() + x.as_ref().len()).sum();
+        let bytes = v
+            .iter()
+            .map(|(k, x)| k.as_ref().len() + x.as_ref().len())
+            .sum();
         let mut t = Tags::with_capacity(v.len(), bytes);
         for (k, x) in &v {
             t.push(k.as_ref(), x.as_ref());
@@ -125,9 +133,16 @@ impl Tags {
 
     #[inline]
     pub fn at(&self, i: usize) -> (&str, &str) {
-        let start = if i == 0 { 0 } else { self.ends[i - 1].1 as usize };
+        let start = if i == 0 {
+            0
+        } else {
+            self.ends[i - 1].1 as usize
+        };
         let (ke, ve) = self.ends[i];
-        (&self.data[start..ke as usize], &self.data[ke as usize..ve as usize])
+        (
+            &self.data[start..ke as usize],
+            &self.data[ke as usize..ve as usize],
+        )
     }
 
     pub fn iter(&self) -> TagIter<'_> {
@@ -151,12 +166,18 @@ impl Tags {
     /// Value of `key`, the first one if it has several.
     pub fn get(&self, key: &str) -> Option<&str> {
         let i = self.first_of(key);
-        (i < self.ends.len()).then(|| self.at(i)).filter(|t| t.0 == key).map(|t| t.1)
+        (i < self.ends.len())
+            .then(|| self.at(i))
+            .filter(|t| t.0 == key)
+            .map(|t| t.1)
     }
 
     /// All values of `key`.
     pub fn values<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        (self.first_of(key)..self.ends.len()).map(|i| self.at(i)).take_while(move |t| t.0 == key).map(|t| t.1)
+        (self.first_of(key)..self.ends.len())
+            .map(|i| self.at(i))
+            .take_while(move |t| t.0 == key)
+            .map(|t| t.1)
     }
 
     pub fn byte_len(&self) -> usize {
@@ -311,7 +332,16 @@ pub fn put_timestamp(b: &mut Vec<u8>, ts: i64) {
     let (y, m, d) = civil_from_days(days);
     if !(0..=9999).contains(&y) {
         use std::io::Write;
-        let _ = write!(b, "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, secs / 3600, (secs / 60) % 60, secs % 60);
+        let _ = write!(
+            b,
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            y,
+            m,
+            d,
+            secs / 3600,
+            (secs / 60) % 60,
+            secs % 60
+        );
         return;
     }
     #[inline(always)]
@@ -322,7 +352,10 @@ pub fn put_timestamp(b: &mut Vec<u8>, ts: i64) {
     let (yh, yl) = (two(y / 100), two(y % 100));
     let (mo, da) = (two(m), two(d));
     let (h, mi, se) = (two(secs / 3600), two(secs / 60 % 60), two(secs % 60));
-    b.extend_from_slice(&[yh[0], yh[1], yl[0], yl[1], b'-', mo[0], mo[1], b'-', da[0], da[1], b'T', h[0], h[1], b':', mi[0], mi[1], b':', se[0], se[1], b'Z']);
+    b.extend_from_slice(&[
+        yh[0], yh[1], yl[0], yl[1], b'-', mo[0], mo[1], b'-', da[0], da[1], b'T', h[0], h[1], b':',
+        mi[0], mi[1], b':', se[0], se[1], b'Z',
+    ]);
 }
 
 /// A date as C++ `Timestamp(string)` reads it: 19 characters or more with
@@ -335,21 +368,41 @@ pub fn parse_stamp(s: &str) -> Stamp {
         return 0;
     }
     let num = |r: std::ops::Range<usize>| b[r].iter().fold(0u64, |v, c| v * 10 + (c - b'0') as u64);
-    (num(0..4) & 0x3fff) << 26 | (num(5..7) & 0xf) << 22 | (num(8..10) & 0x1f) << 17 | (num(11..13) & 0x1f) << 12 | (num(14..16) & 0x3f) << 6 | (num(17..19) & 0x3f)
+    (num(0..4) & 0x3fff) << 26
+        | (num(5..7) & 0xf) << 22
+        | (num(8..10) & 0x1f) << 17
+        | (num(11..13) & 0x1f) << 12
+        | (num(14..16) & 0x3f) << 6
+        | (num(17..19) & 0x3f)
 }
 
 /// The packed form of Unix time `ts`.
 pub fn stamp_of(ts: i64) -> Stamp {
     let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
     let secs = ts.rem_euclid(86_400) as u64;
-    (y as u64 & 0x3fff) << 26 | (m as u64) << 22 | (d as u64) << 17 | (secs / 3600) << 12 | (secs / 60 % 60) << 6 | (secs % 60)
+    (y as u64 & 0x3fff) << 26
+        | (m as u64) << 22
+        | (d as u64) << 17
+        | (secs / 3600) << 12
+        | (secs / 60 % 60) << 6
+        | (secs % 60)
 }
 
 /// The Unix time of a packed time, if it is a valid date (`stamp_of` inverted).
 pub fn unix_of(s: Stamp) -> Option<i64> {
-    let (y, m, d) = (s >> 26 & 0x3fff, (s >> 22 & 0xf) as u32, (s >> 17 & 0x1f) as u32);
+    let (y, m, d) = (
+        s >> 26 & 0x3fff,
+        (s >> 22 & 0xf) as u32,
+        (s >> 17 & 0x1f) as u32,
+    );
     let (h, mi, sec) = (s >> 12 & 0x1f, s >> 6 & 0x3f, s & 0x3f);
-    if s >> 40 != 0 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 59 {
+    if s >> 40 != 0
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+        || h > 23
+        || mi > 59
+        || sec > 59
+    {
         return None;
     }
     let t = days_from_civil(y as i64, m, d) * 86_400 + (h * 3600 + mi * 60 + sec) as i64;
@@ -361,7 +414,15 @@ pub fn format_stamp(s: Stamp) -> String {
     if s == NOW {
         return "NOW".to_string();
     }
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", s >> 26 & 0x3fff, s >> 22 & 0xf, s >> 17 & 0x1f, s >> 12 & 0x1f, s >> 6 & 0x3f, s & 0x3f)
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        s >> 26 & 0x3fff,
+        s >> 22 & 0xf,
+        s >> 17 & 0x1f,
+        s >> 12 & 0x1f,
+        s >> 6 & 0x3f,
+        s & 0x3f
+    )
 }
 
 /// Parse `YYYY-MM-DDTHH:MM:SSZ` (the time part and `Z` optional).
@@ -428,10 +489,17 @@ mod tests {
 
     #[test]
     fn timestamps_roundtrip() {
-        for s in ["1970-01-01T00:00:00Z", "2024-03-20T22:57:12Z", "2000-02-29T12:00:00Z"] {
+        for s in [
+            "1970-01-01T00:00:00Z",
+            "2024-03-20T22:57:12Z",
+            "2000-02-29T12:00:00Z",
+        ] {
             assert_eq!(format_timestamp(parse_timestamp(s).unwrap()), s);
         }
-        assert_eq!(parse_timestamp("2012-09-14"), parse_timestamp("2012-09-14T00:00:00Z"));
+        assert_eq!(
+            parse_timestamp("2012-09-14"),
+            parse_timestamp("2012-09-14T00:00:00Z")
+        );
     }
 
     #[test]
@@ -442,7 +510,10 @@ mod tests {
         assert!(parse_stamp("2013-07-01T09:02:12Z") > parse_stamp(s));
         assert!(parse_stamp("2013-07-02T00:00:00Z") > parse_stamp("2013-07-01T23:59:59Z"));
         // As in C++: fields are not checked.
-        assert_eq!(format_stamp(parse_stamp("2013-02-31T99:00:00Z")), "2013-02-31T03:00:00Z");
+        assert_eq!(
+            format_stamp(parse_stamp("2013-02-31T99:00:00Z")),
+            "2013-02-31T03:00:00Z"
+        );
         assert_eq!(parse_stamp("2013-07-01"), 0);
         assert_eq!(parse_stamp("2013-07-01T09:02:1xZ"), 0);
     }
@@ -455,16 +526,44 @@ mod tests {
             let days = ts.div_euclid(86_400);
             let secs = ts.rem_euclid(86_400);
             let (y, m, d) = civil_from_days(days);
-            format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, secs / 3600, (secs / 60) % 60, secs % 60)
+            format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                y,
+                m,
+                d,
+                secs / 3600,
+                (secs / 60) % 60,
+                secs % 60
+            )
         };
         let mut x = 0x9E37_79B9_7F4A_7C15u64;
-        let mut cases: Vec<i64> = vec![0, -1, 1, 86_399, 86_400, 951_782_400, 1_732_406_400, 253_402_300_799, 253_402_300_800, -62_167_219_200, -62_167_219_201, i32::MAX as i64, i32::MIN as i64, 1 << 40, -(1 << 40)];
+        let mut cases: Vec<i64> = vec![
+            0,
+            -1,
+            1,
+            86_399,
+            86_400,
+            951_782_400,
+            1_732_406_400,
+            253_402_300_799,
+            253_402_300_800,
+            -62_167_219_200,
+            -62_167_219_201,
+            i32::MAX as i64,
+            i32::MIN as i64,
+            1 << 40,
+            -(1 << 40),
+        ];
         for _ in 0..200_000 {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
             // mostly the years of OSM data, some far outside
-            cases.push(if x & 15 == 0 { (x >> 20) as i64 - (1 << 42) } else { 1_100_000_000 + (x % 800_000_000) as i64 });
+            cases.push(if x & 15 == 0 {
+                (x >> 20) as i64 - (1 << 42)
+            } else {
+                1_100_000_000 + (x % 800_000_000) as i64
+            });
         }
         for ts in cases {
             assert_eq!(format_timestamp(ts), old(ts), "{ts}");

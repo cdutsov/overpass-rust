@@ -2,11 +2,11 @@
 
 use super::fetch::Fetch;
 use crate::geo::{BBox, Cell, Pt, Rect, Segment};
-use crate::store::Kind;
 use crate::model::*;
+use crate::store::Kind;
 use anyhow::Result;
-use std::borrow::Borrow;
 use rustc_hash::FxHashMap as HashMap;
+use std::borrow::Borrow;
 
 #[cfg(test)]
 thread_local! {
@@ -21,7 +21,10 @@ pub enum EGeom {
     /// Way vertices; `None` for nodes missing from the database.
     Line(Vec<Option<Pt>>),
     /// Relation members with geometry: points and lines.
-    Multi { points: Vec<Pt>, lines: Vec<Vec<Option<Pt>>> },
+    Multi {
+        points: Vec<Pt>,
+        lines: Vec<Vec<Option<Pt>>>,
+    },
     Empty,
 }
 
@@ -30,7 +33,11 @@ impl EGeom {
         match self {
             EGeom::Point(p) => vec![*p],
             EGeom::Line(v) => v.iter().flatten().copied().collect(),
-            EGeom::Multi { points, lines } => points.iter().copied().chain(lines.iter().flatten().flatten().copied()).collect(),
+            EGeom::Multi { points, lines } => points
+                .iter()
+                .copied()
+                .chain(lines.iter().flatten().flatten().copied())
+                .collect(),
             EGeom::Empty => vec![],
         }
     }
@@ -59,7 +66,10 @@ impl EGeom {
 
 /// Vertex positions of ways.
 pub fn way_vertices<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<HashMap<Id, Vec<Option<Pt>>>> {
-    let ids: Vec<Id> = ways.iter().flat_map(|w| w.borrow().nodes.iter().copied()).collect();
+    let ids: Vec<Id> = ways
+        .iter()
+        .flat_map(|w| w.borrow().nodes.iter().copied())
+        .collect();
     let pos = f.node_positions(&ids)?;
     Ok(ways
         .iter()
@@ -71,22 +81,45 @@ pub fn way_vertices<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<HashMap<Id,
 }
 
 /// `way_vertices` for sets that may hold several states of a way.
-pub fn way_vertices_by_state<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<HashMap<(Id, Stamp), Vec<Option<Pt>>>> {
-    let ids: Vec<Id> = ways.iter().flat_map(|w| w.borrow().nodes.iter().copied()).collect();
+pub fn way_vertices_by_state<W: Borrow<Way>>(
+    f: &Fetch,
+    ways: &[W],
+) -> Result<HashMap<(Id, Stamp), Vec<Option<Pt>>>> {
+    let ids: Vec<Id> = ways
+        .iter()
+        .flat_map(|w| w.borrow().nodes.iter().copied())
+        .collect();
     let pos = f.node_positions(&ids)?;
     Ok(ways
         .iter()
         .map(|w| {
             let w = w.borrow();
-            ((w.id, w.expires), w.nodes.iter().map(|n| pos.get(n).copied()).collect())
+            (
+                (w.id, w.expires),
+                w.nodes.iter().map(|n| pos.get(n).copied()).collect(),
+            )
         })
         .collect())
 }
 
 pub fn way_geoms<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<Vec<EGeom>> {
-    let ids: Vec<Id> = ways.iter().flat_map(|w| w.borrow().nodes.iter().copied()).collect();
+    let ids: Vec<Id> = ways
+        .iter()
+        .flat_map(|w| w.borrow().nodes.iter().copied())
+        .collect();
     let pos = f.node_positions(&ids)?;
-    Ok(ways.iter().map(|w| EGeom::Line(w.borrow().nodes.iter().map(|n| pos.get(n).copied()).collect())).collect())
+    Ok(ways
+        .iter()
+        .map(|w| {
+            EGeom::Line(
+                w.borrow()
+                    .nodes
+                    .iter()
+                    .map(|n| pos.get(n).copied())
+                    .collect(),
+            )
+        })
+        .collect())
 }
 
 pub fn rel_geoms<R: Borrow<Relation>>(f: &Fetch, rels: &[R]) -> Result<Vec<EGeom>> {
@@ -141,9 +174,22 @@ pub fn rel_geoms<R: Borrow<Relation>>(f: &Fetch, rels: &[R]) -> Result<Vec<EGeom
 /// rectangle that holds a box it accepts or a point that may pass. The
 /// cells come from the id index. Long routes and large boundaries near a
 /// small region need only a few of their members.
-pub fn rel_geoms_near<R: Borrow<Relation>>(f: &Fetch, rels: &[R], near: impl Fn(&Rect) -> bool) -> Result<Vec<EGeom>> {
+pub fn rel_geoms_near<R: Borrow<Relation>>(
+    f: &Fetch,
+    rels: &[R],
+    near: impl Fn(&Rect) -> bool,
+) -> Result<Vec<EGeom>> {
     let members = |t: ElemType| -> Vec<Id> {
-        let mut v: Vec<Id> = rels.iter().flat_map(|r| r.borrow().members.iter().filter(|m| m.mtype == t).map(|m| m.id)).collect();
+        let mut v: Vec<Id> = rels
+            .iter()
+            .flat_map(|r| {
+                r.borrow()
+                    .members
+                    .iter()
+                    .filter(|m| m.mtype == t)
+                    .map(|m| m.id)
+            })
+            .collect();
         v.sort_unstable();
         v.dedup();
         v
@@ -181,7 +227,10 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(f: &Fetch, rels: &[R], near: impl Fn(
     // an edge across the antimeridian leaves the box: kept
     ways.retain(|w| !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || near(&w.bbox)));
     let wv = way_vertices(f, &ways)?;
-    let node_ids: Vec<Id> = stored_near(Kind::Node, &members(ElemType::Node))?.into_iter().map(|(_, id)| id).collect();
+    let node_ids: Vec<Id> = stored_near(Kind::Node, &members(ElemType::Node))?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
     let npos = f.node_positions(&node_ids)?;
     Ok(rels
         .iter()
@@ -207,17 +256,30 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(f: &Fetch, rels: &[R], near: impl Fn(
 /// a way whose box misses the bbox is left out, and only the remaining ways
 /// have their nodes loaded. The bbox test gives the same answer as on the
 /// full geometry.
-pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[crate::geo::Rect]) -> Result<Vec<EGeom>> {
+pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(
+    f: &Fetch,
+    rels: &[R],
+    rects: &[crate::geo::Rect],
+) -> Result<Vec<EGeom>> {
     let grown: Vec<Rect> = rects.iter().map(|r| r.grow(1)).collect();
     let near = |b: &Rect| b.may_cross() || grown.iter().any(|r| r.intersects(b));
     let mut way_ids = Vec::new();
     for r in rels {
-        way_ids.extend(r.borrow().members.iter().filter(|m| m.mtype == ElemType::Way).map(|m| m.id));
+        way_ids.extend(
+            r.borrow()
+                .members
+                .iter()
+                .filter(|m| m.mtype == ElemType::Way)
+                .map(|m| m.id),
+        );
     }
     let ways = if f.time() == NOW {
         // The current cell contains the current way box. A wide cell can
         // still reach the query across the antimeridian.
-        let locs = f.snap.cells_of(Kind::Way, &way_ids)?.into_iter()
+        let locs = f
+            .snap
+            .cells_of(Kind::Way, &way_ids)?
+            .into_iter()
             .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
             .collect();
         f.ways_untagged_at(locs)?
@@ -244,7 +306,10 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[c
         if !near(&sb) {
             continue;
         }
-        if rects.iter().any(|r| r.y0 < sb.y0 && r.x0 < sb.x0 && sb.y1 < r.y1 && sb.x1 < r.x1) {
+        if rects
+            .iter()
+            .any(|r| r.y0 < sb.y0 && r.x0 < sb.x0 && sb.y1 < r.y1 && sb.x1 < r.x1)
+        {
             decided.insert(w.id, Some(Pt { y: sb.y0, x: sb.x0 }));
         } else {
             decided.insert(w.id, None);
@@ -253,11 +318,20 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(f: &Fetch, rels: &[R], rects: &[c
     }
     let wv = way_vertices(f, &open)?;
     let mut node_ids = Vec::new();
-    let inside_way = |r: &Relation| r.members.iter().any(|m| m.mtype == ElemType::Way && matches!(decided.get(&m.id), Some(Some(_))));
+    let inside_way = |r: &Relation| {
+        r.members
+            .iter()
+            .any(|m| m.mtype == ElemType::Way && matches!(decided.get(&m.id), Some(Some(_))))
+    };
     for r in rels {
         let r = r.borrow();
         if !inside_way(r) {
-            node_ids.extend(r.members.iter().filter(|m| m.mtype == ElemType::Node).map(|m| m.id));
+            node_ids.extend(
+                r.members
+                    .iter()
+                    .filter(|m| m.mtype == ElemType::Node)
+                    .map(|m| m.id),
+            );
         }
     }
     let npos = f.node_positions(&node_ids)?;
@@ -340,7 +414,13 @@ struct LazyWays {
 fn lazy_box(b: &Rect, radius: f64) -> BBox {
     use crate::geo::{ilon_of_x, lat_of, lon_of};
     let a = b.arc_box();
-    radius_box(lat_of(a.y0), lat_of(a.y1), lon_of(ilon_of_x(a.x0)), lon_of(ilon_of_x(a.x1)), radius)
+    radius_box(
+        lat_of(a.y0),
+        lat_of(a.y1),
+        lon_of(ilon_of_x(a.x0)),
+        lon_of(ilon_of_x(a.x1)),
+        radius,
+    )
 }
 
 /// Grid over the boxes within the radius of each source point and segment
@@ -354,9 +434,21 @@ pub struct AroundIndex {
 }
 
 /// Cells of the grid covered by a box, or None if too many.
-fn grid_span(cell: f64, south: f64, west: f64, north: f64, east: f64, limit: usize) -> Option<(i32, i32, i32, i32)> {
+fn grid_span(
+    cell: f64,
+    south: f64,
+    west: f64,
+    north: f64,
+    east: f64,
+    limit: usize,
+) -> Option<(i32, i32, i32, i32)> {
     let f = |v: f64, off: f64| ((v + off) / cell).floor() as i32;
-    let (y0, y1, x0, x1) = (f(south, 90.0), f(north, 90.0), f(west, 180.0), f(east, 180.0));
+    let (y0, y1, x0, x1) = (
+        f(south, 90.0),
+        f(north, 90.0),
+        f(west, 180.0),
+        f(east, 180.0),
+    );
     let n = (y1 - y0 + 1) as usize * (x1 - x0 + 1) as usize;
     (n <= limit).then_some((y0, y1, x0, x1))
 }
@@ -372,7 +464,12 @@ impl AroundIndex {
         let mut boxes: Vec<(u32, BBox)> = Vec::with_capacity(src.points.len() + src.segments.len());
         let mut wide = Vec::new();
         let fits = |b: BBox| -> Option<BBox> {
-            let b = BBox { south: b.south - slack, west: b.west - slack, north: b.north + slack, east: b.east + slack };
+            let b = BBox {
+                south: b.south - slack,
+                west: b.west - slack,
+                north: b.north + slack,
+                east: b.east + slack,
+            };
             (b.west >= -180.0 && b.east <= 180.0 && b.south > -90.0 && b.north < 90.0).then_some(b)
         };
         for (i, &(lat, lon)) in src.points.iter().enumerate() {
@@ -390,9 +487,11 @@ impl AroundIndex {
             }
             let first = boxes.len();
             let mut ok = true;
-            segment_spans(s, radius, |lo, hi, w, e, r| match fits(radius_box(lo, hi, w, e, r * 1.01)) {
-                Some(b) => boxes.push((i, b)),
-                None => ok = false,
+            segment_spans(s, radius, |lo, hi, w, e, r| {
+                match fits(radius_box(lo, hi, w, e, r * 1.01)) {
+                    Some(b) => boxes.push((i, b)),
+                    None => ok = false,
+                }
             });
             if !ok {
                 boxes.truncate(first);
@@ -414,7 +513,15 @@ impl AroundIndex {
         let mut cell = (radius * 720.0 / 40_000_000.0).max(1e-4);
         let budget = 8 * boxes.len() + 100_000;
         while cell < 10.0 {
-            let total: usize = boxes.iter().map(|(_, b)| grid_span(cell, b.south, b.west, b.north, b.east, usize::MAX).map_or(0, |(y0, y1, x0, x1)| (y1 - y0 + 1) as usize * (x1 - x0 + 1) as usize)).sum();
+            let total: usize = boxes
+                .iter()
+                .map(|(_, b)| {
+                    grid_span(cell, b.south, b.west, b.north, b.east, usize::MAX)
+                        .map_or(0, |(y0, y1, x0, x1)| {
+                            (y1 - y0 + 1) as usize * (x1 - x0 + 1) as usize
+                        })
+                })
+                .sum();
             if total <= budget {
                 break;
             }
@@ -454,8 +561,12 @@ impl AroundIndex {
     /// its cell (a cell of a source with a radius of hundreds of km holds
     /// 10^4 items, which are not copied for each point).
     pub fn at_point(&self, lat: f64, lon: f64) -> impl Iterator<Item = u32> + '_ {
-        let cell = grid_span(self.cell, lat, lon, lat, lon, 1).and_then(|(y, _, x, _)| self.cells.get(&(y, x)));
-        self.wide.iter().copied().chain(cell.into_iter().flatten().copied())
+        let cell = grid_span(self.cell, lat, lon, lat, lon, 1)
+            .and_then(|(y, _, x, _)| self.cells.get(&(y, x)));
+        self.wide
+            .iter()
+            .copied()
+            .chain(cell.into_iter().flatten().copied())
     }
 
     /// Whether the box of an item may meet the box (degrees, west <= east):
@@ -463,7 +574,15 @@ impl AroundIndex {
     /// else the cells in use are compared when there are at most `scan`.
     /// None if unknown: items across the antimeridian or at a pole, or both
     /// limits passed.
-    fn box_hit(&self, south: f64, west: f64, north: f64, east: f64, probe: usize, scan: usize) -> Option<bool> {
+    fn box_hit(
+        &self,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        probe: usize,
+        scan: usize,
+    ) -> Option<bool> {
         if !self.wide.is_empty() {
             return None;
         }
@@ -474,7 +593,11 @@ impl AroundIndex {
             return None;
         }
         let (y0, y1, x0, x1) = grid_span(self.cell, south, west, north, east, usize::MAX)?;
-        Some(self.cells.keys().any(|&(y, x)| (y0..=y1).contains(&y) && (x0..=x1).contains(&x)))
+        Some(
+            self.cells
+                .keys()
+                .any(|&(y, x)| (y0..=y1).contains(&y) && (x0..=x1).contains(&x)),
+        )
     }
 
     /// Items whose box may meet the segment; false if all items must be tested.
@@ -484,7 +607,11 @@ impl AroundIndex {
             return false;
         }
         let (lo, hi) = s.lat_extent();
-        let Some((y0, y1, x0, x1)) = grid_span(self.cell, lo, s.a.1.min(s.b.1), hi, s.a.1.max(s.b.1), 4096) else { return false };
+        let Some((y0, y1, x0, x1)) =
+            grid_span(self.cell, lo, s.a.1.min(s.b.1), hi, s.a.1.max(s.b.1), 4096)
+        else {
+            return false;
+        };
         out.extend_from_slice(&self.wide);
         for y in y0..=y1 {
             for x in x0..=x1 {
@@ -513,11 +640,25 @@ fn radius_box(lat_lo: f64, lat_hi: f64, lon_lo: f64, lon_hi: f64, radius: f64) -
     // latitude of the scale at 89.9 degrees, so near the poles its box
     // misses points at other longitudes, and at a pole it finds nothing.)
     if north >= 90.0 || south <= -90.0 {
-        return BBox { south: south.max(-90.0), north: north.min(90.0), west: -180.0, east: 180.0 };
+        return BBox {
+            south: south.max(-90.0),
+            north: north.min(90.0),
+            west: -180.0,
+            east: 180.0,
+        };
     }
-    let scl = if north.abs() > south.abs() { north } else { south };
+    let scl = if north.abs() > south.abs() {
+        north
+    } else {
+        south
+    };
     let dlon = dlat / scl.to_radians().cos();
-    BBox { south, north, west: lon_lo - dlon, east: lon_hi + dlon }
+    BBox {
+        south,
+        north,
+        west: lon_lo - dlon,
+        east: lon_hi + dlon,
+    }
 }
 
 /// The boxes that hold a segment of an `around` source, for the radius
@@ -565,17 +706,31 @@ fn segment_spans(s: &Segment, radius: f64, mut f: impl FnMut(f64, f64, f64, f64,
             let t = i as f64 / n as f64;
             let v = s.ca.scale(1.0 - t).add(&s.cb.scale(t));
             let v = v.scale(1.0 / v.dot(&v).sqrt());
-            (v.0.clamp(-1.0, 1.0).asin().to_degrees(), v.1.atan2(v.2).to_degrees())
+            (
+                v.0.clamp(-1.0, 1.0).asin().to_degrees(),
+                v.1.atan2(v.2).to_degrees(),
+            )
         };
         let (lo, hi) = Segment::new(prev.0, prev.1, next.0, next.1).lat_extent();
-        f(lo, hi, prev.1.min(next.1), prev.1.max(next.1), radius + 0.001);
+        f(
+            lo,
+            hi,
+            prev.1.min(next.1),
+            prev.1.max(next.1),
+            radius + 0.001,
+        );
         prev = next;
     }
 }
 
 fn box_rects(b: BBox) -> Vec<crate::geo::Rect> {
     if b.east - b.west >= 360.0 {
-        return BBox { west: -180.0, east: 180.0, ..b }.rects();
+        return BBox {
+            west: -180.0,
+            east: 180.0,
+            ..b
+        }
+        .rects();
     }
     let mut b = b;
     if b.west < -180.0 {
@@ -597,7 +752,11 @@ impl AroundSource {
 
     /// `prepare` without the cover, for a source that only answers tests.
     pub fn prepare_index(&mut self, radius: f64) {
-        self.points_c = self.points.iter().map(|p| crate::geo::cartesian(p.0, p.1)).collect();
+        self.points_c = self
+            .points
+            .iter()
+            .map(|p| crate::geo::cartesian(p.0, p.1))
+            .collect();
         if self.points.len() + self.segments.len() > 32 || self.has_lazy() {
             let (index, boxes) = AroundIndex::build(self, radius);
             self.index = Some(index);
@@ -640,17 +799,27 @@ impl AroundSource {
     /// Counts `n` more lazy ways as loaded; whether that makes more than
     /// there are, so that the next load should take all of them, once.
     pub fn lazy_loaded(&self, n: usize) -> bool {
-        self.lazy.loaded.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n > self.lazy.ways.len()
+        self.lazy
+            .loaded
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed)
+            + n
+            > self.lazy.ways.len()
     }
 
     /// The node ids of every lazy way.
     pub fn lazy_all(&self) -> Vec<&[Id]> {
-        (0..self.lazy.ways.len()).map(|k| self.lazy_ids(k)).collect()
+        (0..self.lazy.ways.len())
+            .map(|k| self.lazy_ids(k))
+            .collect()
     }
 
     fn lazy_ids(&self, k: usize) -> &[Id] {
         let start = self.lazy.ways[k].0 as usize;
-        let end = self.lazy.ways.get(k + 1).map_or(self.lazy.nodes.len(), |w| w.0 as usize);
+        let end = self
+            .lazy
+            .ways
+            .get(k + 1)
+            .map_or(self.lazy.nodes.len(), |w| w.0 as usize);
         &self.lazy.nodes[start..end]
     }
 
@@ -663,7 +832,9 @@ impl AroundSource {
     pub fn lazy_near(&self, boxes: &[Rect]) -> Vec<&[Id]> {
         use crate::geo::{ilon_of_x, lat_of, lon_of};
         let count = self.lazy.ways.len();
-        let Some(ix) = &self.index else { return Vec::new() };
+        let Some(ix) = &self.index else {
+            return Vec::new();
+        };
         let base = (self.points.len() + self.segments.len()) as u32;
         let mut need = vec![false; count];
         let mut all = false;
@@ -677,25 +848,37 @@ impl AroundSource {
             if b.is_empty() {
                 continue;
             }
-            let (s, w, n, e) = (lat_of(b.y0) - m, lon_of(ilon_of_x(b.x0)) - m, lat_of(b.y1) + m, lon_of(ilon_of_x(b.x1)) + m);
+            let (s, w, n, e) = (
+                lat_of(b.y0) - m,
+                lon_of(ilon_of_x(b.x0)) - m,
+                lat_of(b.y1) + m,
+                lon_of(ilon_of_x(b.x1)) + m,
+            );
             let Some((y0, y1, x0, x1)) = grid_span(ix.cell, s, w, n, e, 4096) else {
                 all = true;
                 break;
             };
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    let Some(items) = ix.cells.get(&(y, x)) else { continue };
+                    let Some(items) = ix.cells.get(&(y, x)) else {
+                        continue;
+                    };
                     // the lazy ways are the last items of a cell
                     for i in items.iter().rev().take_while(|i| **i >= base) {
                         let k = (*i - base) as usize;
                         if !need[k] {
-                            need[k] = self.lazy.boxes[k].is_none_or(|lb| lb.south <= n && s <= lb.north && lb.west <= e && w <= lb.east);
+                            need[k] = self.lazy.boxes[k].is_none_or(|lb| {
+                                lb.south <= n && s <= lb.north && lb.west <= e && w <= lb.east
+                            });
                         }
                     }
                 }
             }
         }
-        (0..count).filter(|k| all || need[*k]).map(|k| self.lazy_ids(k)).collect()
+        (0..count)
+            .filter(|k| all || need[*k])
+            .map(|k| self.lazy_ids(k))
+            .collect()
     }
 
     /// Add an element's geometry. Ways with missing nodes contribute nothing.
@@ -734,7 +917,8 @@ impl AroundSource {
                 self.chained.resize(self.segments.len(), false);
                 for (k, &q) in pts[1..].iter().enumerate() {
                     let cq = crate::geo::cartesian(q.0, q.1);
-                    self.segments.push(Segment::with_cartesian(prev.0, q, prev.1, cq));
+                    self.segments
+                        .push(Segment::with_cartesian(prev.0, q, prev.1, cq));
                     self.chained.push(k > 0);
                     prev = (q, cq);
                 }
@@ -763,12 +947,23 @@ impl AroundSource {
         use crate::geo::{ilon_of_x, lat_of, lon_of};
         if let Some(ix) = &self.index {
             let m = 1e-6;
-            let (s, w, n, e) = (lat_of(b.y0) - m, lon_of(ilon_of_x(b.x0)) - m, lat_of(b.y1) + m, lon_of(ilon_of_x(b.x1)) + m);
-            if let Some(hit) = ix.box_hit(s, w, n, e, (rects.len() / 8).min(4096), rects.len() / 8) {
+            let (s, w, n, e) = (
+                lat_of(b.y0) - m,
+                lon_of(ilon_of_x(b.x0)) - m,
+                lat_of(b.y1) + m,
+                lon_of(ilon_of_x(b.x1)) + m,
+            );
+            if let Some(hit) = ix.box_hit(s, w, n, e, (rects.len() / 8).min(4096), rects.len() / 8)
+            {
                 return hit;
             }
         }
-        let grow = |r: &crate::geo::Rect| crate::geo::Rect { y0: r.y0.saturating_sub(1), x0: r.x0.saturating_sub(1), y1: r.y1.saturating_add(1), x1: r.x1.saturating_add(1) };
+        let grow = |r: &crate::geo::Rect| crate::geo::Rect {
+            y0: r.y0.saturating_sub(1),
+            x0: r.x0.saturating_sub(1),
+            y1: r.y1.saturating_add(1),
+            x1: r.x1.saturating_add(1),
+        };
         rects.iter().any(|r| grow(r).intersects(b))
     }
 
@@ -776,7 +971,9 @@ impl AroundSource {
     /// of `prepare` when it had the same radius.
     pub fn bbox_rects(&self, radius: f64) -> std::borrow::Cow<'_, [crate::geo::Rect]> {
         match &self.cover {
-            Some((r, rects)) if r.to_bits() == radius.to_bits() => std::borrow::Cow::Borrowed(rects),
+            Some((r, rects)) if r.to_bits() == radius.to_bits() => {
+                std::borrow::Cow::Borrowed(rects)
+            }
             _ => std::borrow::Cow::Owned(self.cover_rects(radius)),
         }
     }
@@ -787,7 +984,9 @@ impl AroundSource {
             out.extend(box_rects(radius_box(lat, lat, lon, lon, radius)));
         }
         for s in &self.segments {
-            segment_spans(s, radius, |lo, hi, w, e, r| out.extend(box_rects(radius_box(lo, hi, w, e, r))));
+            segment_spans(s, radius, |lo, hi, w, e, r| {
+                out.extend(box_rects(radius_box(lo, hi, w, e, r)))
+            });
         }
         for (_, b) in &self.lazy.ways {
             out.extend(box_rects(lazy_box(b, radius)));
@@ -823,7 +1022,11 @@ fn orient(a: IP, b: IP, c: IP) -> i128 {
 }
 
 fn on_seg(p: IP, a: IP, b: IP) -> bool {
-    orient(a, b, p) == 0 && p.0 >= a.0.min(b.0) && p.0 <= a.0.max(b.0) && p.1 >= a.1.min(b.1) && p.1 <= a.1.max(b.1)
+    orient(a, b, p) == 0
+        && p.0 >= a.0.min(b.0)
+        && p.0 <= a.0.max(b.0)
+        && p.1 >= a.1.min(b.1)
+        && p.1 <= a.1.max(b.1)
 }
 
 /// Unwrap longitudes so that antimeridian edges become short.
@@ -930,7 +1133,12 @@ impl Polygon {
                 east -= 360.0;
             }
         }
-        BBox { south: lat(s), north: lat(n), west, east }
+        BBox {
+            south: lat(s),
+            north: lat(n),
+            west,
+            east,
+        }
     }
 
     pub fn matches_line(&self, v: &[Pt], add_border: bool) -> bool {
@@ -992,15 +1200,28 @@ impl EdgeRows {
 
     fn with_rows(edges: &[(IP, IP)], y0: i64, y1: i64, rows: i64) -> EdgeRows {
         if edges.is_empty() {
-            return EdgeRows { y0: 0, y1: -1, s: 0, #[cfg(test)] h: 1, start: vec![0, 0], ids: Vec::new() };
+            return EdgeRows {
+                y0: 0,
+                y1: -1,
+                s: 0,
+                #[cfg(test)]
+                h: 1,
+                start: vec![0, 0],
+                ids: Vec::new(),
+            };
         }
         let span = (y1 - y0 + 1).max(1);
         let budget = 16 * edges.len() as u64 + 1024;
-        let rows_of = |a: &IP, b: &IP, s: u32| ((a.0.min(b.0) - y0) >> s) as usize..=((a.0.max(b.0) - y0) >> s) as usize;
+        let rows_of = |a: &IP, b: &IP, s: u32| {
+            ((a.0.min(b.0) - y0) >> s) as usize..=((a.0.max(b.0) - y0) >> s) as usize
+        };
         let mut rows = rows.clamp(1, span);
         loop {
             let s = Self::row_shift(rows, span);
-            let total: u64 = edges.iter().map(|(a, b)| (((a.0.max(b.0) - y0) >> s) - ((a.0.min(b.0) - y0) >> s) + 1) as u64).sum();
+            let total: u64 = edges
+                .iter()
+                .map(|(a, b)| (((a.0.max(b.0) - y0) >> s) - ((a.0.min(b.0) - y0) >> s) + 1) as u64)
+                .sum();
             if total > budget && rows > 1 {
                 rows = (rows / 2).max(1);
                 continue;
@@ -1023,7 +1244,15 @@ impl EdgeRows {
                     next[k] += 1;
                 }
             }
-            return EdgeRows { y0, y1, s, #[cfg(test)] h: 1 << s, start, ids };
+            return EdgeRows {
+                y0,
+                y1,
+                s,
+                #[cfg(test)]
+                h: 1 << s,
+                start,
+                ids,
+            };
         }
     }
 
@@ -1066,7 +1295,10 @@ impl EdgeRows {
         if lo > hi {
             return &[];
         }
-        let (k0, k1) = (((lo - self.y0) >> self.s) as usize, ((hi - self.y0) >> self.s) as usize);
+        let (k0, k1) = (
+            ((lo - self.y0) >> self.s) as usize,
+            ((hi - self.y0) >> self.s) as usize,
+        );
         &self.ids[self.start[k0] as usize..self.start[k1 + 1] as usize]
     }
 
@@ -1093,7 +1325,12 @@ impl PolyTest {
     fn new(edges: Vec<(IP, IP)>) -> PolyTest {
         let (lo, hi) = Self::edge_box(&edges);
         let rows = EdgeRows::new(&edges, lo.0, hi.0);
-        PolyTest { edges, lo, hi, rows }
+        PolyTest {
+            edges,
+            lo,
+            hi,
+            rows,
+        }
     }
 
     fn edge_box(edges: &[(IP, IP)]) -> (IP, IP) {
@@ -1111,7 +1348,12 @@ impl PolyTest {
     fn with_rows(edges: Vec<(IP, IP)>, rows: i64) -> PolyTest {
         let (lo, hi) = Self::edge_box(&edges);
         let rows = EdgeRows::with_rows(&edges, lo.0, hi.0, rows);
-        PolyTest { edges, lo, hi, rows }
+        PolyTest {
+            edges,
+            lo,
+            hi,
+            rows,
+        }
     }
 
     #[inline]
@@ -1176,7 +1418,9 @@ impl PolyTest {
     }
 
     fn contains_ip(&self, p: IP) -> bool {
-        Polygon::shifts(p).into_iter().any(|ip| self.in_box(ip) && (self.on_border(ip) || self.inside2((ip.0 * 2, ip.1 * 2))))
+        Polygon::shifts(p)
+            .into_iter()
+            .any(|ip| self.in_box(ip) && (self.on_border(ip) || self.inside2((ip.0 * 2, ip.1 * 2))))
     }
 
     /// Node test: the border counts as inside.
@@ -1209,7 +1453,10 @@ impl PolyTest {
     fn edge_meets(&self, lo: IP, hi: IP) -> bool {
         let corners = [lo, (lo.0, hi.1), (hi.0, lo.1), hi];
         self.any_edge(lo.0, hi.0, |a, b| {
-            let overlap = a.0.min(b.0) <= hi.0 && a.0.max(b.0) >= lo.0 && a.1.min(b.1) <= hi.1 && a.1.max(b.1) >= lo.1;
+            let overlap = a.0.min(b.0) <= hi.0
+                && a.0.max(b.0) >= lo.0
+                && a.1.min(b.1) <= hi.1
+                && a.1.max(b.1) >= lo.1;
             overlap && {
                 let sides = corners.map(|c| orient(a, b, c).signum());
                 !(sides.iter().all(|s| *s > 0) || sides.iter().all(|s| *s < 0))
@@ -1224,7 +1471,10 @@ impl PolyTest {
         }
         let (lo, hi) = (qp(Pt { y: r.y0, x: r.x0 }), qp(Pt { y: r.y1, x: r.x1 }));
         let corners = [lo, (lo.0, hi.1), (hi.0, lo.1), hi];
-        corners.iter().all(|c| !self.on_border(*c) && self.inside2((c.0 * 2, c.1 * 2))) && !self.edge_meets(lo, hi)
+        corners
+            .iter()
+            .all(|c| !self.on_border(*c) && self.inside2((c.0 * 2, c.1 * 2)))
+            && !self.edge_meets(lo, hi)
     }
 
     /// Where the stored box of a way lies: `Inside`, every vertex strictly
@@ -1275,20 +1525,30 @@ impl PolyTest {
             // a crossing or a shared point lies in the boxes of both
             let (s0, s1) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
             let hit = self.any_edge(s0.0, s1.0, |c, d| {
-                if c.0.max(d.0) < s0.0 || c.0.min(d.0) > s1.0 || c.1.max(d.1) < s0.1 || c.1.min(d.1) > s1.1 {
+                if c.0.max(d.0) < s0.0
+                    || c.0.min(d.0) > s1.0
+                    || c.1.max(d.1) < s0.1
+                    || c.1.min(d.1) > s1.1
+                {
                     return false;
                 }
                 let o1 = orient(c, d, a);
                 let o2 = orient(c, d, b);
                 let o3 = orient(a, b, c);
                 let o4 = orient(a, b, d);
-                if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+                if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
+                    && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))
+                {
                     return true;
                 }
                 if add_border && o1 == 0 && o2 == 0 && a != b {
                     let along = |p: IP| on_seg(p, c, d);
                     let back = |p: IP| on_seg(p, a, b);
-                    let shared: Vec<IP> = [a, b].into_iter().filter(|p| along(*p)).chain([c, d].into_iter().filter(|p| back(*p))).collect();
+                    let shared: Vec<IP> = [a, b]
+                        .into_iter()
+                        .filter(|p| along(*p))
+                        .chain([c, d].into_iter().filter(|p| back(*p)))
+                        .collect();
                     if shared.iter().any(|p| *p != shared[0]) {
                         return true;
                     }
@@ -1315,7 +1575,11 @@ impl PolyTest {
             hi = (hi.0.max(p.0), hi.1.max(p.1));
         }
         [0, FULL, -FULL].into_iter().any(|shift| {
-            if hi.0 < self.lo.0 || lo.0 > self.hi.0 || hi.1 + shift < self.lo.1 || lo.1 + shift > self.hi.1 {
+            if hi.0 < self.lo.0
+                || lo.0 > self.hi.0
+                || hi.1 + shift < self.lo.1
+                || lo.1 + shift > self.hi.1
+            {
                 return false;
             }
             let shifted: Vec<IP> = pts.iter().map(|p| (p.0, p.1 + shift)).collect();
@@ -1328,7 +1592,10 @@ impl PolyTest {
         match g {
             EGeom::Point(p) => self.contains_pt(*p),
             EGeom::Line(v) => self.matches_way(v, true),
-            EGeom::Multi { points, lines } => points.iter().any(|p| self.contains_member(*p)) || lines.iter().any(|l| self.matches_way(l, false)),
+            EGeom::Multi { points, lines } => {
+                points.iter().any(|p| self.contains_member(*p))
+                    || lines.iter().any(|l| self.matches_way(l, false))
+            }
             EGeom::Empty => false,
         }
     }
@@ -1337,7 +1604,9 @@ impl PolyTest {
     /// relation: where the rows do not help (edges from south to north
     /// over every row), a boundary of 10^5 vertices costs seconds.
     pub fn matches_checked(&self, g: &EGeom, limits: &super::fetch::Limits) -> Result<bool> {
-        let EGeom::Multi { points, lines } = g else { return Ok(self.matches(g)) };
+        let EGeom::Multi { points, lines } = g else {
+            return Ok(self.matches(g));
+        };
         if points.iter().any(|p| self.contains_member(*p)) {
             return Ok(true);
         }
@@ -1380,10 +1649,15 @@ pub fn seg_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> 
     let d2 = orient(c, d, b);
     let d3 = orient(a, b, c);
     let d4 = orient(a, b, d);
-    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)) {
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
         return true;
     }
-    (d1 == 0.0 && within(c, d, a)) || (d2 == 0.0 && within(c, d, b)) || (d3 == 0.0 && within(a, b, c)) || (d4 == 0.0 && within(a, b, d))
+    (d1 == 0.0 && within(c, d, a))
+        || (d2 == 0.0 && within(c, d, b))
+        || (d3 == 0.0 && within(a, b, c))
+        || (d4 == 0.0 && within(a, b, d))
 }
 
 #[cfg(test)]
@@ -1394,7 +1668,12 @@ mod tests {
     /// The point at `dist` metres from (lat, lon) in direction `bearing`
     /// (degrees), on the sphere of `great_circle_dist`.
     fn destination(lat: f64, lon: f64, bearing: f64, dist: f64) -> (f64, f64) {
-        let (p1, l1, th, d) = (lat.to_radians(), lon.to_radians(), bearing.to_radians(), dist / ARC_TO_METER);
+        let (p1, l1, th, d) = (
+            lat.to_radians(),
+            lon.to_radians(),
+            bearing.to_radians(),
+            dist / ARC_TO_METER,
+        );
         let p2 = (p1.sin() * d.cos() + p1.cos() * d.sin() * th.cos()).asin();
         let l2 = l1 + (th.sin() * d.sin() * p1.cos()).atan2(d.cos() - p1.sin() * p2.sin());
         (p2.to_degrees(), l2.to_degrees())
@@ -1410,7 +1689,17 @@ mod tests {
     /// around:2000 at the Amundsen-Scott station found 1 of 6 named nodes).
     #[test]
     fn radius_box_at_the_poles() {
-        for (lat, lon) in [(90.0, 0.0), (90.0, 123.0), (-90.0, -180.0), (89.995, 45.0), (-89.998, -139.2728), (89.95, 10.0), (89.9, 10.0), (-89.5, 0.0), (89.0, 179.9)] {
+        for (lat, lon) in [
+            (90.0, 0.0),
+            (90.0, 123.0),
+            (-90.0, -180.0),
+            (89.995, 45.0),
+            (-89.998, -139.2728),
+            (89.95, 10.0),
+            (89.9, 10.0),
+            (-89.5, 0.0),
+            (89.0, 179.9),
+        ] {
             for r in [0.0, 1_000.0, 2_000.0, 50_000.0] {
                 let b = radius_box(lat, lat, lon, lon, r);
                 let full = b.east - b.west >= 360.0;
@@ -1424,8 +1713,15 @@ mod tests {
                         if great_circle_dist(lat, lon, p.0, p.1) > r {
                             continue;
                         }
-                        let lon_in = full || [p.1, p.1 - 360.0, p.1 + 360.0].iter().any(|x| *x >= b.west && *x <= b.east);
-                        assert!(p.0 >= b.south && p.0 <= b.north && lon_in, "({lat}, {lon}) r {r} bearing {} -> {p:?} outside {b:?}", k * 5);
+                        let lon_in = full
+                            || [p.1, p.1 - 360.0, p.1 + 360.0]
+                                .iter()
+                                .any(|x| *x >= b.west && *x <= b.east);
+                        assert!(
+                            p.0 >= b.south && p.0 <= b.north && lon_in,
+                            "({lat}, {lon}) r {r} bearing {} -> {p:?} outside {b:?}",
+                            k * 5
+                        );
                     }
                 }
             }
@@ -1439,7 +1735,11 @@ mod tests {
         let (lat, lon, r) = (52.3, 10.2, 120_000.0);
         let p = destination(lat, lon, 95.0, 119_500.0);
         assert!(great_circle_dist(lat, lon, p.0, p.1) <= r);
-        assert!(inside(lat, lon, r, p), "{p:?} outside {:?}", radius_box(lat, lat, lon, lon, r));
+        assert!(
+            inside(lat, lon, r, p),
+            "{p:?} outside {:?}",
+            radius_box(lat, lat, lon, lon, r)
+        );
     }
 
     /// A rectangle that contains_rect accepts has every point strictly
@@ -1450,17 +1750,38 @@ mod tests {
     fn rect_strictly_inside_polygon() {
         use super::Polygon;
         use crate::geo::{Pt, Rect};
-        let u = Polygon { pts: vec![(0.0, 0.0), (0.0, 3.0), (3.0, 3.0), (3.0, 2.0), (1.0, 2.0), (1.0, 1.0), (3.0, 1.0), (3.0, 0.0)] };
-        let diamond = Polygon { pts: vec![(48.9, 2.35), (48.85, 2.42), (48.8, 2.35), (48.85, 2.28)] };
+        let u = Polygon {
+            pts: vec![
+                (0.0, 0.0),
+                (0.0, 3.0),
+                (3.0, 3.0),
+                (3.0, 2.0),
+                (1.0, 2.0),
+                (1.0, 1.0),
+                (3.0, 1.0),
+                (3.0, 0.0),
+            ],
+        };
+        let diamond = Polygon {
+            pts: vec![(48.9, 2.35), (48.85, 2.42), (48.8, 2.35), (48.85, 2.28)],
+        };
         let rect = |s: f64, w: f64, n: f64, e: f64| {
             let (a, b) = (Pt::from_ll(s, w), Pt::from_ll(n, e));
-            Rect { y0: a.y, x0: a.x, y1: b.y, x1: b.x }
+            Rect {
+                y0: a.y,
+                x0: a.x,
+                y1: b.y,
+                x1: b.x,
+            }
         };
         // across the notch of the U, corners inside
         assert!(!u.contains_rect(&rect(0.5, 0.5, 2.5, 2.5)));
         assert!(u.contains_rect(&rect(0.2, 0.2, 0.8, 2.8)));
         assert!(!u.contains_rect(&rect(0.0, 0.2, 0.8, 2.8)), "on the border");
-        assert!(!u.contains_rect(&rect(0.5, 1.2, 1.0, 1.8)), "corners on the bottom of the notch");
+        assert!(
+            !u.contains_rect(&rect(0.5, 1.2, 1.0, 1.8)),
+            "corners on the bottom of the notch"
+        );
         assert!(u.contains_rect(&rect(1.5, 0.2, 2.5, 0.8)));
         assert!(!u.contains_rect(&Rect::EMPTY));
         let mut seed = 0x1234_5678_9abc_def1u64;
@@ -1481,8 +1802,18 @@ mod tests {
                     continue;
                 }
                 inside += 1;
-                let at = |fy: f64, fx: f64| Pt { y: r.y0 + ((r.y1 - r.y0) as f64 * fy) as u32, x: r.x0 + ((r.x1 - r.x0) as f64 * fx) as u32 };
-                for (fy, fx) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5), (0.3, 0.9)] {
+                let at = |fy: f64, fx: f64| Pt {
+                    y: r.y0 + ((r.y1 - r.y0) as f64 * fy) as u32,
+                    x: r.x0 + ((r.x1 - r.x0) as f64 * fx) as u32,
+                };
+                for (fy, fx) in [
+                    (0.0, 0.0),
+                    (0.0, 1.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (0.5, 0.5),
+                    (0.3, 0.9),
+                ] {
                     let p = at(fy, fx);
                     assert!(poly.contains_pt(p) && poly.contains_member(p), "{r:?}");
                     assert!(poly.matches_line(&[p, p], false), "{r:?}");
@@ -1490,7 +1821,10 @@ mod tests {
                 assert!(poly.matches_line(&[at(0.0, 0.0), at(1.0, 1.0)], false));
             }
         }
-        assert!(inside > 100 && outside > 100, "{inside} inside, {outside} outside");
+        assert!(
+            inside > 100 && outside > 100,
+            "{inside} inside, {outside} outside"
+        );
     }
 
     /// rect_pos: points and lines in a rectangle it puts apart from the
@@ -1501,21 +1835,59 @@ mod tests {
     fn rect_apart_from_polygon() {
         use super::{Polygon, RectPos};
         use crate::geo::{Pt, Rect};
-        let u = Polygon { pts: vec![(0.0, 0.0), (0.0, 3.0), (3.0, 3.0), (3.0, 2.0), (1.0, 2.0), (1.0, 1.0), (3.0, 1.0), (3.0, 0.0)] };
-        let diamond = Polygon { pts: vec![(48.9, 2.35), (48.85, 2.42), (48.8, 2.35), (48.85, 2.28)] };
-        let across = Polygon { pts: vec![(10.0, 179.0), (10.0, -179.0), (12.0, -179.0), (12.0, 179.0)] };
+        let u = Polygon {
+            pts: vec![
+                (0.0, 0.0),
+                (0.0, 3.0),
+                (3.0, 3.0),
+                (3.0, 2.0),
+                (1.0, 2.0),
+                (1.0, 1.0),
+                (3.0, 1.0),
+                (3.0, 0.0),
+            ],
+        };
+        let diamond = Polygon {
+            pts: vec![(48.9, 2.35), (48.85, 2.42), (48.8, 2.35), (48.85, 2.28)],
+        };
+        let across = Polygon {
+            pts: vec![(10.0, 179.0), (10.0, -179.0), (12.0, -179.0), (12.0, 179.0)],
+        };
         let rect = |s: f64, w: f64, n: f64, e: f64| {
             let (a, b) = (Pt::from_ll(s, w), Pt::from_ll(n, e));
-            Rect { y0: a.y, x0: a.x, y1: b.y, x1: b.x }
+            Rect {
+                y0: a.y,
+                x0: a.x,
+                y1: b.y,
+                x1: b.x,
+            }
         };
         let pos = |p: &Polygon, r: Rect| p.prepare().rect_pos(&r);
-        assert_eq!(pos(&u, rect(1.2, 1.2, 2.8, 1.8)), RectPos::Apart, "in the notch");
-        assert_eq!(pos(&u, rect(1.0, 1.2, 2.8, 1.8)), RectPos::Border, "on the bottom of the notch");
+        assert_eq!(
+            pos(&u, rect(1.2, 1.2, 2.8, 1.8)),
+            RectPos::Apart,
+            "in the notch"
+        );
+        assert_eq!(
+            pos(&u, rect(1.0, 1.2, 2.8, 1.8)),
+            RectPos::Border,
+            "on the bottom of the notch"
+        );
         assert_eq!(pos(&u, rect(0.5, 0.5, 2.5, 2.5)), RectPos::Border);
         assert_eq!(pos(&u, rect(4.0, 4.0, 5.0, 5.0)), RectPos::Apart);
-        assert_eq!(pos(&across, rect(10.5, 179.5, 11.0, 179.9)), RectPos::Inside);
-        assert_eq!(pos(&across, rect(10.5, -179.9, 11.0, -179.5)), RectPos::Border, "inside shifted by 360");
-        assert_eq!(pos(&across, rect(10.5, -170.0, 11.0, -160.0)), RectPos::Apart);
+        assert_eq!(
+            pos(&across, rect(10.5, 179.5, 11.0, 179.9)),
+            RectPos::Inside
+        );
+        assert_eq!(
+            pos(&across, rect(10.5, -179.9, 11.0, -179.5)),
+            RectPos::Border,
+            "inside shifted by 360"
+        );
+        assert_eq!(
+            pos(&across, rect(10.5, -170.0, 11.0, -160.0)),
+            RectPos::Apart
+        );
         assert_eq!(pos(&across, rect(10.5, 170.0, 11.0, 178.0)), RectPos::Apart);
         assert_eq!(pos(&u, Rect::EMPTY), RectPos::Border);
         let mut seed = 0x0fed_cba9_8765_4321u64;
@@ -1526,7 +1898,12 @@ mod tests {
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
         let mut counts = [0usize; 3];
-        for (poly, (s, w, size)) in [(&u, (-0.5, -0.5, 4.0)), (&diamond, (48.79, 2.27, 0.16)), (&across, (9.5, 178.0, 3.0)), (&across, (9.5, -181.0, 3.0))] {
+        for (poly, (s, w, size)) in [
+            (&u, (-0.5, -0.5, 4.0)),
+            (&diamond, (48.79, 2.27, 0.16)),
+            (&across, (9.5, 178.0, 3.0)),
+            (&across, (9.5, -181.0, 3.0)),
+        ] {
             let test = poly.prepare();
             for _ in 0..3000 {
                 let (la, lo) = (s + rnd() * size, w + rnd() * size);
@@ -1535,15 +1912,34 @@ mod tests {
                 let r = rect(la, lo, la + dla, (lo + dlo).min(180.0));
                 let p = test.rect_pos(&r);
                 counts[p as usize] += 1;
-                let at = |fy: f64, fx: f64| Pt { y: r.y0 + ((r.y1 - r.y0) as f64 * fy) as u32, x: r.x0 + ((r.x1 - r.x0) as f64 * fx) as u32 };
-                let pts = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.5), (0.3, 0.9)].map(|(fy, fx)| at(fy, fx));
+                let at = |fy: f64, fx: f64| Pt {
+                    y: r.y0 + ((r.y1 - r.y0) as f64 * fy) as u32,
+                    x: r.x0 + ((r.x1 - r.x0) as f64 * fx) as u32,
+                };
+                let pts = [
+                    (0.0, 0.0),
+                    (0.0, 1.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (0.5, 0.5),
+                    (0.3, 0.9),
+                ]
+                .map(|(fy, fx)| at(fy, fx));
                 match p {
                     RectPos::Apart => {
                         for q in pts {
-                            assert!(!poly.contains_pt(q) && !poly.contains_member(q) && !poly.matches_line(&[q, q], true), "{r:?}");
+                            assert!(
+                                !poly.contains_pt(q)
+                                    && !poly.contains_member(q)
+                                    && !poly.matches_line(&[q, q], true),
+                                "{r:?}"
+                            );
                         }
                         for line in [[pts[0], pts[3]], [pts[1], pts[2]]] {
-                            assert!(!poly.matches_line(&line, true) && !poly.matches_line(&line, false), "{r:?}");
+                            assert!(
+                                !poly.matches_line(&line, true) && !poly.matches_line(&line, false),
+                                "{r:?}"
+                            );
                         }
                     }
                     RectPos::Inside => {
@@ -1562,13 +1958,19 @@ mod tests {
     // Every point within the radius lies in the box, both hemispheres.
     #[test]
     fn radius_box_covers_the_circle() {
-        for lat in [-85.0, -60.0, -52.3, -30.0, -1.0, 0.0, 1.0, 30.0, 47.0, 52.3, 60.0, 85.0] {
+        for lat in [
+            -85.0, -60.0, -52.3, -30.0, -1.0, 0.0, 1.0, 30.0, 47.0, 52.3, 60.0, 85.0,
+        ] {
             for r in [10.0, 1_000.0, 50_000.0, 120_000.0, 500_000.0] {
                 for b in 0..72 {
                     for f in [0.5, 0.9, 0.99, 0.999] {
                         let p = destination(lat, 10.0, b as f64 * 5.0, r * f);
                         if great_circle_dist(lat, 10.0, p.0, p.1) <= r {
-                            assert!(inside(lat, 10.0, r, p), "lat {lat} r {r} bearing {} -> {p:?}", b * 5);
+                            assert!(
+                                inside(lat, 10.0, r, p),
+                                "lat {lat} r {r} bearing {} -> {p:?}",
+                                b * 5
+                            );
                         }
                     }
                 }
@@ -1579,7 +1981,7 @@ mod tests {
     /// The tests on all edges before the edge rows, kept as the oracle of
     /// the row tests (`PolyTest`).
     mod linear {
-        use super::super::{on_seg, orient, unwrap, Polygon, RectPos, FULL, IP};
+        use super::super::{FULL, IP, Polygon, RectPos, on_seg, orient, unwrap};
         use crate::geo::Pt;
 
         fn qp(p: Pt) -> IP {
@@ -1640,7 +2042,9 @@ mod tests {
             }
 
             pub fn contains_ip(&self, p: IP) -> bool {
-                Self::shifts(p).into_iter().any(|ip| self.in_box(ip) && (self.on_border(ip) || self.inside2((ip.0 * 2, ip.1 * 2))))
+                Self::shifts(p).into_iter().any(|ip| {
+                    self.in_box(ip) && (self.on_border(ip) || self.inside2((ip.0 * 2, ip.1 * 2)))
+                })
             }
 
             pub fn contains_member_ip(&self, p: IP) -> bool {
@@ -1648,7 +2052,11 @@ mod tests {
                     if !self.in_box(ip) {
                         return false;
                     }
-                    let hits = self.edges.iter().filter(|(a, b)| on_seg(ip, *a, *b)).count();
+                    let hits = self
+                        .edges
+                        .iter()
+                        .filter(|(a, b)| on_seg(ip, *a, *b))
+                        .count();
                     if hits == 0 {
                         return self.inside2((ip.0 * 2, ip.1 * 2));
                     }
@@ -1659,7 +2067,10 @@ mod tests {
             pub fn edge_meets(&self, lo: IP, hi: IP) -> bool {
                 let corners = [lo, (lo.0, hi.1), (hi.0, lo.1), hi];
                 self.edges.iter().any(|(a, b)| {
-                    let overlap = a.0.min(b.0) <= hi.0 && a.0.max(b.0) >= lo.0 && a.1.min(b.1) <= hi.1 && a.1.max(b.1) >= lo.1;
+                    let overlap = a.0.min(b.0) <= hi.0
+                        && a.0.max(b.0) >= lo.0
+                        && a.1.min(b.1) <= hi.1
+                        && a.1.max(b.1) >= lo.1;
                     overlap && {
                         let sides = corners.map(|c| orient(*a, *b, c).signum());
                         !(sides.iter().all(|s| *s > 0) || sides.iter().all(|s| *s < 0))
@@ -1673,7 +2084,10 @@ mod tests {
                 }
                 let (lo, hi) = (qp(Pt { y: r.y0, x: r.x0 }), qp(Pt { y: r.y1, x: r.x1 }));
                 let corners = [lo, (lo.0, hi.1), (hi.0, lo.1), hi];
-                corners.iter().all(|c| !self.on_border(*c) && self.inside2((c.0 * 2, c.1 * 2))) && !self.edge_meets(lo, hi)
+                corners
+                    .iter()
+                    .all(|c| !self.on_border(*c) && self.inside2((c.0 * 2, c.1 * 2)))
+                    && !self.edge_meets(lo, hi)
             }
 
             pub fn rect_pos(&self, r: &crate::geo::Rect) -> RectPos {
@@ -1689,7 +2103,8 @@ mod tests {
                 let (lo, hi) = (qp(Pt { y: r.y0, x: r.x0 }), qp(Pt { y: r.y1, x: r.x1 }));
                 for shift in [0, FULL, -FULL] {
                     let (lo, hi) = ((lo.0, lo.1 + shift), (hi.0, hi.1 + shift));
-                    if hi.0 < self.lo.0 || lo.0 > self.hi.0 || hi.1 < self.lo.1 || lo.1 > self.hi.1 {
+                    if hi.0 < self.lo.0 || lo.0 > self.hi.0 || hi.1 < self.lo.1 || lo.1 > self.hi.1
+                    {
                         continue;
                     }
                     if self.edge_meets(lo, hi) || self.inside2((lo.0 * 2, lo.1 * 2)) {
@@ -1700,14 +2115,18 @@ mod tests {
             }
 
             pub fn matches_line_edges(edges: &[(IP, IP)], pts: &[IP], add_border: bool) -> bool {
-                let strictly_inside = |p: IP| !Self::on_border_e(edges, p) && Self::inside2_e(edges, (p.0 * 2, p.1 * 2));
+                let strictly_inside = |p: IP| {
+                    !Self::on_border_e(edges, p) && Self::inside2_e(edges, (p.0 * 2, p.1 * 2))
+                };
                 if pts.iter().any(|p| strictly_inside(*p)) {
                     return true;
                 }
                 for w in pts.windows(2) {
                     let (a, b) = (w[0], w[1]);
                     let mid2 = (a.0 + b.0, a.1 + b.1);
-                    let mid_on_border = edges.iter().any(|(c, d)| on_seg(mid2, (c.0 * 2, c.1 * 2), (d.0 * 2, d.1 * 2)));
+                    let mid_on_border = edges
+                        .iter()
+                        .any(|(c, d)| on_seg(mid2, (c.0 * 2, c.1 * 2), (d.0 * 2, d.1 * 2)));
                     if !mid_on_border && Self::inside2_e(edges, mid2) {
                         return true;
                     }
@@ -1716,13 +2135,19 @@ mod tests {
                         let o2 = orient(*c, *d, b);
                         let o3 = orient(a, b, *c);
                         let o4 = orient(a, b, *d);
-                        if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+                        if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
+                            && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))
+                        {
                             return true;
                         }
                         if add_border && o1 == 0 && o2 == 0 && a != b {
                             let along = |p: IP| on_seg(p, *c, *d);
                             let back = |p: IP| on_seg(p, a, b);
-                            let shared: Vec<IP> = [a, b].into_iter().filter(|p| along(*p)).chain([*c, *d].into_iter().filter(|p| back(*p))).collect();
+                            let shared: Vec<IP> = [a, b]
+                                .into_iter()
+                                .filter(|p| along(*p))
+                                .chain([*c, *d].into_iter().filter(|p| back(*p)))
+                                .collect();
                             if shared.iter().any(|p| *p != shared[0]) {
                                 return true;
                             }
@@ -1765,7 +2190,7 @@ mod tests {
         }
     }
 
-    use super::{IP, FULL};
+    use super::{FULL, IP};
 
     /// In-range integer coordinates (lat as stored, lon in -180..180).
     const LAT_MIN: i64 = 10_000_000;
@@ -1773,7 +2198,10 @@ mod tests {
     const LON_MAX: i64 = 1_800_000_000;
 
     fn ip_pt(p: IP) -> crate::geo::Pt {
-        crate::geo::Pt { y: p.0 as u32, x: crate::geo::x_of_ilon(p.1 as i32) }
+        crate::geo::Pt {
+            y: p.0 as u32,
+            x: crate::geo::x_of_ilon(p.1 as i32),
+        }
     }
 
     fn clamp_ip(p: IP) -> IP {
@@ -1783,7 +2211,17 @@ mod tests {
     /// A polygon given in integer coordinates (`Polygon` takes degrees;
     /// ilat/ilon give back the same integers).
     fn poly_of(pts: &[IP]) -> super::Polygon {
-        super::Polygon { pts: pts.iter().map(|p| (crate::geo::lat_of(p.0 as u32), crate::geo::lon_of(p.1 as i32))).collect() }
+        super::Polygon {
+            pts: pts
+                .iter()
+                .map(|p| {
+                    (
+                        crate::geo::lat_of(p.0 as u32),
+                        crate::geo::lon_of(p.1 as i32),
+                    )
+                })
+                .collect(),
+        }
     }
 
     /// One random polygon of a few kinds: a star (simple), random points
@@ -1793,10 +2231,25 @@ mod tests {
     /// antimeridian, near a pole, and huge ones.
     fn random_ring(g: &mut Gen, n: usize) -> Vec<IP> {
         let kind = g.below(8);
-        let scale: i64 = [10, 1_000, 100_000, 10_000_000, 300_000_000, 1_500_000_000][g.below(6) as usize];
+        let scale: i64 =
+            [10, 1_000, 100_000, 10_000_000, 300_000_000, 1_500_000_000][g.below(6) as usize];
         let (cy, cx) = match kind {
-            4 => (g.range(LAT_MIN + 200_000_000, LAT_MAX - 200_000_000), if g.below(2) == 0 { LON_MAX - g.range(0, scale / 2) } else { -LON_MAX + g.range(0, scale / 2) }),
-            5 => (if g.below(2) == 0 { LAT_MAX - g.range(0, scale.min(100_000_000)) } else { LAT_MIN + g.range(0, scale.min(100_000_000)) }, g.range(-LON_MAX, LON_MAX)),
+            4 => (
+                g.range(LAT_MIN + 200_000_000, LAT_MAX - 200_000_000),
+                if g.below(2) == 0 {
+                    LON_MAX - g.range(0, scale / 2)
+                } else {
+                    -LON_MAX + g.range(0, scale / 2)
+                },
+            ),
+            5 => (
+                if g.below(2) == 0 {
+                    LAT_MAX - g.range(0, scale.min(100_000_000))
+                } else {
+                    LAT_MIN + g.range(0, scale.min(100_000_000))
+                },
+                g.range(-LON_MAX, LON_MAX),
+            ),
             _ => (g.range(LAT_MIN, LAT_MAX), g.range(-LON_MAX, LON_MAX)),
         };
         let mut pts: Vec<IP> = Vec::with_capacity(n);
@@ -1819,7 +2272,10 @@ mod tests {
                 let step = [1, 2, 4, scale / 8 + 1][g.below(4) as usize];
                 let cells = 1 + g.below(6) as i64;
                 for _ in 0..n {
-                    let p = (cy + step * g.range(-cells, cells), cx + step * g.range(-cells, cells));
+                    let p = (
+                        cy + step * g.range(-cells, cells),
+                        cx + step * g.range(-cells, cells),
+                    );
                     pts.push(p);
                     if g.below(5) == 0 {
                         pts.push(p);
@@ -1856,7 +2312,13 @@ mod tests {
         let mut pts: Vec<IP> = pts
             .into_iter()
             .map(|(y, x)| {
-                let x = if x > LON_MAX { x - FULL } else if x < -LON_MAX { x + FULL } else { x };
+                let x = if x > LON_MAX {
+                    x - FULL
+                } else if x < -LON_MAX {
+                    x + FULL
+                } else {
+                    x
+                };
                 clamp_ip((y, x))
             })
             .collect();
@@ -1895,14 +2357,20 @@ mod tests {
                 }
                 4 => {
                     let (a, b) = lin.edges[g.below(lin.edges.len() as u64) as usize];
-                    ((a.0 + b.0) / 2 + g.range(-1, 1), (a.1 + b.1) / 2 + g.range(-1, 1))
+                    (
+                        (a.0 + b.0) / 2 + g.range(-1, 1),
+                        (a.1 + b.1) / 2 + g.range(-1, 1),
+                    )
                 }
                 5 => {
                     // at a row border or one unit off it
                     let rows = &t.rows;
                     let n = (rows.start.len() - 1) as i64;
                     let k = g.range(0, n);
-                    (rows.y0 + k * rows.h + g.range(-1, 1), g.range(lo.1 - dx, hi.1 + dx))
+                    (
+                        rows.y0 + k * rows.h + g.range(-1, 1),
+                        g.range(lo.1 - dx, hi.1 + dx),
+                    )
                 }
                 _ => {
                     // a vertex latitude with another longitude (rays along edges)
@@ -1920,7 +2388,7 @@ mod tests {
     /// and a few row counts each (1 row, a few, the default, more than
     /// edges). Returns the number of comparisons.
     fn compare_with_linear(seed: u64, polys: usize, max_n: usize, probes: usize) -> usize {
-        use super::{qp, PolyTest};
+        use super::{PolyTest, qp};
         use crate::geo::Rect;
         let mut g = Gen(seed);
         let mut checks = 0;
@@ -1931,24 +2399,55 @@ mod tests {
             let lin = linear::Lin::new(&poly);
             let e = lin.edges.len() as i64;
             for rows in [1, 3, e / 3 + 1, e, 8 * e, i64::MAX] {
-                let t = if rows == e { poly.prepare() } else { PolyTest::with_rows(poly.edges(), rows) };
+                let t = if rows == e {
+                    poly.prepare()
+                } else {
+                    PolyTest::with_rows(poly.edges(), rows)
+                };
                 assert_eq!((t.lo, t.hi), (lin.lo, lin.hi));
                 let pts = probe_points(&mut g, &lin, &t, probes);
                 for &p in &pts {
                     // internal tests on any coordinates, also shifted and doubled
-                    assert_eq!(t.on_border(p), lin.on_border(p), "on_border {p:?} ring {ring:?}");
+                    assert_eq!(
+                        t.on_border(p),
+                        lin.on_border(p),
+                        "on_border {p:?} ring {ring:?}"
+                    );
                     let p2 = (2 * p.0 + g.range(-1, 1), 2 * p.1 + g.range(-1, 1));
-                    assert_eq!(t.inside2(p2), lin.inside2(p2), "inside2 {p2:?} ring {ring:?}");
-                    assert_eq!(t.on_border2(p2), linear::Lin::on_border_e(&lin.edges.iter().map(|(a, b)| ((a.0 * 2, a.1 * 2), (b.0 * 2, b.1 * 2))).collect::<Vec<_>>(), p2));
+                    assert_eq!(
+                        t.inside2(p2),
+                        lin.inside2(p2),
+                        "inside2 {p2:?} ring {ring:?}"
+                    );
+                    assert_eq!(
+                        t.on_border2(p2),
+                        linear::Lin::on_border_e(
+                            &lin.edges
+                                .iter()
+                                .map(|(a, b)| ((a.0 * 2, a.1 * 2), (b.0 * 2, b.1 * 2)))
+                                .collect::<Vec<_>>(),
+                            p2
+                        )
+                    );
                     let c = clamp_ip(p);
-                    assert_eq!(t.contains_ip(c), lin.contains_ip(c), "contains {c:?} ring {ring:?}");
-                    assert_eq!(t.contains_member(ip_pt(c)), lin.contains_member_ip(qp(ip_pt(c))), "member {c:?} ring {ring:?}");
+                    assert_eq!(
+                        t.contains_ip(c),
+                        lin.contains_ip(c),
+                        "contains {c:?} ring {ring:?}"
+                    );
+                    assert_eq!(
+                        t.contains_member(ip_pt(c)),
+                        lin.contains_member_ip(qp(ip_pt(c))),
+                        "member {c:?} ring {ring:?}"
+                    );
                     checks += 5;
                 }
                 // lines: random, along edges, through vertices, zero length, long
                 for k in 0..probes / 2 {
                     let len = 1 + g.below(if k % 7 == 0 { 40 } else { 5 }) as usize;
-                    let mut line: Vec<IP> = (0..len).map(|_| pts[g.below(pts.len() as u64) as usize]).collect();
+                    let mut line: Vec<IP> = (0..len)
+                        .map(|_| pts[g.below(pts.len() as u64) as usize])
+                        .collect();
                     match k % 5 {
                         0 => {
                             // part of an edge, both directions
@@ -1965,21 +2464,40 @@ mod tests {
                     let line: Vec<IP> = line.into_iter().map(clamp_ip).collect();
                     let v: Vec<crate::geo::Pt> = line.iter().map(|p| ip_pt(*p)).collect();
                     for add_border in [false, true] {
-                        assert_eq!(t.matches_line(&v, add_border), lin.matches_line(&v, add_border), "line {line:?} {add_border} ring {ring:?}");
+                        assert_eq!(
+                            t.matches_line(&v, add_border),
+                            lin.matches_line(&v, add_border),
+                            "line {line:?} {add_border} ring {ring:?}"
+                        );
                         // without the shifts and the box test, unclamped
-                        assert_eq!(t.matches_line_edges(&line, add_border), linear::Lin::matches_line_edges(&lin.edges, &line, add_border));
+                        assert_eq!(
+                            t.matches_line_edges(&line, add_border),
+                            linear::Lin::matches_line_edges(&lin.edges, &line, add_border)
+                        );
                         checks += 2;
                     }
                 }
                 // boxes: between two probe points, a point box, corners on edges
                 for _ in 0..probes / 2 {
-                    let (a, b) = (clamp_ip(pts[g.below(pts.len() as u64) as usize]), clamp_ip(pts[g.below(pts.len() as u64) as usize]));
+                    let (a, b) = (
+                        clamp_ip(pts[g.below(pts.len() as u64) as usize]),
+                        clamp_ip(pts[g.below(pts.len() as u64) as usize]),
+                    );
                     let (pa, pb) = (ip_pt(a), ip_pt(b));
-                    let r = Rect { y0: pa.y.min(pb.y), x0: pa.x.min(pb.x), y1: pa.y.max(pb.y), x1: pa.x.max(pb.x) };
+                    let r = Rect {
+                        y0: pa.y.min(pb.y),
+                        x0: pa.x.min(pb.x),
+                        y1: pa.y.max(pb.y),
+                        x1: pa.x.max(pb.x),
+                    };
                     assert_eq!(t.rect_pos(&r), lin.rect_pos(&r), "rect {r:?} ring {ring:?}");
                     assert_eq!(t.contains_rect(&r), lin.contains_rect(&r));
                     let r1 = Rect::point(pa);
-                    assert_eq!(t.rect_pos(&r1), lin.rect_pos(&r1), "rect {r1:?} ring {ring:?}");
+                    assert_eq!(
+                        t.rect_pos(&r1),
+                        lin.rect_pos(&r1),
+                        "rect {r1:?} ring {ring:?}"
+                    );
                     checks += 3;
                 }
             }
@@ -2004,7 +2522,10 @@ mod tests {
         let start = std::time::Instant::now();
         let mut seed = 0x0123_4567_89ab_cdefu64;
         while start.elapsed() < std::time::Duration::from_secs(60) {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) | 1;
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407)
+                | 1;
             compare_with_linear(seed, 50, 200, 100);
             compare_with_linear(seed ^ 0xff, 1, 5000, 300);
         }
@@ -2015,35 +2536,87 @@ mod tests {
     /// and around a pole, and the rows of each against all edges.
     #[test]
     fn poly_rows_handmade() {
-        use super::{qp, PolyTest, Polygon};
+        use super::{PolyTest, Polygon, qp};
         let polys = [
             // square with a zero-length edge and a spike along the top
-            Polygon { pts: vec![(0.0, 0.0), (0.0, 1.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.5), (2.0, 0.5), (1.0, 0.5), (1.0, 0.0)] },
+            Polygon {
+                pts: vec![
+                    (0.0, 0.0),
+                    (0.0, 1.0),
+                    (0.0, 1.0),
+                    (1.0, 1.0),
+                    (1.0, 0.5),
+                    (2.0, 0.5),
+                    (1.0, 0.5),
+                    (1.0, 0.0),
+                ],
+            },
             // runs back along itself
-            Polygon { pts: vec![(10.0, 10.0), (10.0, 12.0), (11.0, 12.0), (11.0, 11.0), (11.0, 12.0), (12.0, 12.0), (12.0, 10.0)] },
+            Polygon {
+                pts: vec![
+                    (10.0, 10.0),
+                    (10.0, 12.0),
+                    (11.0, 12.0),
+                    (11.0, 11.0),
+                    (11.0, 12.0),
+                    (12.0, 12.0),
+                    (12.0, 10.0),
+                ],
+            },
             // across the antimeridian
-            Polygon { pts: vec![(-10.0, 170.0), (-10.0, -170.0), (10.0, -170.0), (10.0, 170.0)] },
+            Polygon {
+                pts: vec![
+                    (-10.0, 170.0),
+                    (-10.0, -170.0),
+                    (10.0, -170.0),
+                    (10.0, 170.0),
+                ],
+            },
             // around the north pole region: all longitudes
-            Polygon { pts: vec![(80.0, -180.0), (80.0, -90.0), (80.0, 0.0), (80.0, 90.0), (80.0, 180.0), (90.0, 180.0), (90.0, -180.0)] },
+            Polygon {
+                pts: vec![
+                    (80.0, -180.0),
+                    (80.0, -90.0),
+                    (80.0, 0.0),
+                    (80.0, 90.0),
+                    (80.0, 180.0),
+                    (90.0, 180.0),
+                    (90.0, -180.0),
+                ],
+            },
             // a bow tie
-            Polygon { pts: vec![(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0)] },
+            Polygon {
+                pts: vec![(0.0, 0.0), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0)],
+            },
         ];
         let mut g = Gen(77);
         for poly in &polys {
             let lin = linear::Lin::new(poly);
             for rows in [1, 2, 5, 1000] {
                 let t = PolyTest::with_rows(poly.edges(), rows);
-                let mut pts: Vec<IP> = lin.edges.iter().flat_map(|(a, b)| [*a, *b, ((a.0 + b.0) / 2, (a.1 + b.1) / 2)]).collect();
+                let mut pts: Vec<IP> = lin
+                    .edges
+                    .iter()
+                    .flat_map(|(a, b)| [*a, *b, ((a.0 + b.0) / 2, (a.1 + b.1) / 2)])
+                    .collect();
                 pts.extend(probe_points(&mut g, &lin, &t, 400));
                 for &p in &pts {
                     let c = clamp_ip(p);
                     assert_eq!(t.contains_ip(c), lin.contains_ip(c), "{c:?}");
-                    assert_eq!(t.contains_member(ip_pt(c)), lin.contains_member_ip(qp(ip_pt(c))), "{c:?}");
+                    assert_eq!(
+                        t.contains_member(ip_pt(c)),
+                        lin.contains_member_ip(qp(ip_pt(c))),
+                        "{c:?}"
+                    );
                     for &d in pts.iter().step_by(7) {
                         let d = clamp_ip(d);
                         let v = [ip_pt(c), ip_pt(d)];
                         for add_border in [false, true] {
-                            assert_eq!(t.matches_line(&v, add_border), lin.matches_line(&v, add_border), "{c:?} {d:?} {add_border}");
+                            assert_eq!(
+                                t.matches_line(&v, add_border),
+                                lin.matches_line(&v, add_border),
+                                "{c:?} {d:?} {add_border}"
+                            );
                         }
                     }
                 }
@@ -2057,15 +2630,35 @@ mod tests {
     fn poly_matches_checked_stops() {
         use super::EGeom;
         use crate::geo::Pt;
-        let poly = super::Polygon { pts: vec![(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] };
+        let poly = super::Polygon {
+            pts: vec![(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)],
+        };
         let t = poly.prepare();
         // member ways outside the polygon: every one is tested
-        let way = |k: usize| (0..100).map(|i| Some(Pt::from_ll(2.0 + k as f64 * 0.01, i as f64 * 0.001))).collect::<Vec<_>>();
-        let outside = EGeom::Multi { points: vec![], lines: (0..100).map(way).collect() };
-        let inside = EGeom::Multi { points: vec![Pt::from_ll(0.5, 0.5)], lines: (0..100).map(way).collect() };
+        let way = |k: usize| {
+            (0..100)
+                .map(|i| Some(Pt::from_ll(2.0 + k as f64 * 0.01, i as f64 * 0.001)))
+                .collect::<Vec<_>>()
+        };
+        let outside = EGeom::Multi {
+            points: vec![],
+            lines: (0..100).map(way).collect(),
+        };
+        let inside = EGeom::Multi {
+            points: vec![Pt::from_ll(0.5, 0.5)],
+            lines: (0..100).map(way).collect(),
+        };
         let open = super::super::fetch::Limits::default();
-        let past = super::super::fetch::Limits { deadline: Some(std::time::Instant::now() - std::time::Duration::from_millis(1)), ..Default::default() };
-        for g in [&outside, &inside, &EGeom::Point(Pt::from_ll(0.5, 0.5)), &EGeom::Line(way(1))] {
+        let past = super::super::fetch::Limits {
+            deadline: Some(std::time::Instant::now() - std::time::Duration::from_millis(1)),
+            ..Default::default()
+        };
+        for g in [
+            &outside,
+            &inside,
+            &EGeom::Point(Pt::from_ll(0.5, 0.5)),
+            &EGeom::Line(way(1)),
+        ] {
             assert_eq!(t.matches_checked(g, &open).unwrap(), t.matches(g));
         }
         assert!(t.matches_checked(&outside, &past).is_err());
@@ -2080,16 +2673,33 @@ mod tests {
         use super::PolyTest;
         let n = 2000;
         // zigzag: each edge from south to north
-        let zig: Vec<IP> = (0..n).map(|k| (if k % 2 == 0 { 100_000_000 } else { 200_000_000 }, k as i64 * 1000)).collect();
+        let zig: Vec<IP> = (0..n)
+            .map(|k| {
+                (
+                    if k % 2 == 0 { 100_000_000 } else { 200_000_000 },
+                    k as i64 * 1000,
+                )
+            })
+            .collect();
         let t = poly_of(&zig).prepare();
-        assert!(t.rows.ids.len() <= 16 * t.edges.len() + 1024, "{}", t.rows.ids.len());
+        assert!(
+            t.rows.ids.len() <= 16 * t.edges.len() + 1024,
+            "{}",
+            t.rows.ids.len()
+        );
         // a circle: two edges per row
-        let circle: Vec<IP> = (0..n).map(|k| {
-            let a = k as f64 / n as f64 * std::f64::consts::TAU;
-            (500_000_000 + (1e8 * a.sin()) as i64, (1e8 * a.cos()) as i64)
-        }).collect();
+        let circle: Vec<IP> = (0..n)
+            .map(|k| {
+                let a = k as f64 / n as f64 * std::f64::consts::TAU;
+                (500_000_000 + (1e8 * a.sin()) as i64, (1e8 * a.cos()) as i64)
+            })
+            .collect();
         let t = PolyTest::with_rows(poly_of(&circle).edges(), n as i64);
-        assert!(t.rows.ids.len() <= 4 * t.edges.len(), "{}", t.rows.ids.len());
+        assert!(
+            t.rows.ids.len() <= 4 * t.edges.len(),
+            "{}",
+            t.rows.ids.len()
+        );
         assert!(t.rows.bytes() < 64 * n);
     }
 
@@ -2098,7 +2708,7 @@ mod tests {
     // also shifted by 360 degrees where that stays in -180..180).
 
     fn rv_compare_ring(g: &mut Gen, ring: &[IP], probes: usize) -> usize {
-        use super::{qp, PolyTest};
+        use super::{PolyTest, qp};
         use crate::geo::Rect;
         let poly = poly_of(ring);
         let lin = linear::Lin::new(&poly);
@@ -2115,36 +2725,69 @@ mod tests {
             v
         };
         for rows in [1, 3, e / 3 + 1, e, 8 * e] {
-            let t = if rows == e { poly.prepare() } else { PolyTest::with_rows(poly.edges(), rows) };
+            let t = if rows == e {
+                poly.prepare()
+            } else {
+                PolyTest::with_rows(poly.edges(), rows)
+            };
             assert_eq!((t.lo, t.hi), (lin.lo, lin.hi));
             let raw = probe_points(g, &lin, &t, probes);
             let pts: Vec<IP> = raw.iter().flat_map(|p| wrap(*p)).collect();
             for &c in &pts {
-                assert_eq!(t.contains_ip(c), lin.contains_ip(c), "contains {c:?} ring {ring:?}");
-                assert_eq!(t.contains_member(ip_pt(c)), lin.contains_member_ip(qp(ip_pt(c))), "member {c:?} ring {ring:?}");
+                assert_eq!(
+                    t.contains_ip(c),
+                    lin.contains_ip(c),
+                    "contains {c:?} ring {ring:?}"
+                );
+                assert_eq!(
+                    t.contains_member(ip_pt(c)),
+                    lin.contains_member_ip(qp(ip_pt(c))),
+                    "member {c:?} ring {ring:?}"
+                );
                 checks += 2;
             }
             for k in 0..probes {
                 let len = 2 + g.below(if k % 5 == 0 { 30 } else { 4 }) as usize;
-                let mut line: Vec<IP> = (0..len).map(|_| pts[g.below(pts.len() as u64) as usize]).collect();
+                let mut line: Vec<IP> = (0..len)
+                    .map(|_| pts[g.below(pts.len() as u64) as usize])
+                    .collect();
                 if k % 4 == 0 {
                     // a short line near a probe: both sides of the meridian
                     let c = line[0];
-                    line = vec![c, clamp_ip((c.0 + g.range(-1000, 1000), c.1 + g.range(-1000, 1000)))];
+                    line = vec![
+                        c,
+                        clamp_ip((c.0 + g.range(-1000, 1000), c.1 + g.range(-1000, 1000))),
+                    ];
                 }
                 let v: Vec<crate::geo::Pt> = line.iter().map(|p| ip_pt(*p)).collect();
                 for add_border in [false, true] {
-                    assert_eq!(t.matches_line(&v, add_border), lin.matches_line(&v, add_border), "line {line:?} {add_border} ring {ring:?}");
+                    assert_eq!(
+                        t.matches_line(&v, add_border),
+                        lin.matches_line(&v, add_border),
+                        "line {line:?} {add_border} ring {ring:?}"
+                    );
                     checks += 1;
                 }
             }
             for _ in 0..probes {
-                let (a, b) = (pts[g.below(pts.len() as u64) as usize], pts[g.below(pts.len() as u64) as usize]);
+                let (a, b) = (
+                    pts[g.below(pts.len() as u64) as usize],
+                    pts[g.below(pts.len() as u64) as usize],
+                );
                 let (pa, pb) = (ip_pt(a), ip_pt(b));
-                let r = Rect { y0: pa.y.min(pb.y), x0: pa.x.min(pb.x), y1: pa.y.max(pb.y), x1: pa.x.max(pb.x) };
+                let r = Rect {
+                    y0: pa.y.min(pb.y),
+                    x0: pa.x.min(pb.x),
+                    y1: pa.y.max(pb.y),
+                    x1: pa.x.max(pb.x),
+                };
                 assert_eq!(t.rect_pos(&r), lin.rect_pos(&r), "rect {r:?} ring {ring:?}");
                 let r1 = Rect::point(pa);
-                assert_eq!(t.rect_pos(&r1), lin.rect_pos(&r1), "rect {r1:?} ring {ring:?}");
+                assert_eq!(
+                    t.rect_pos(&r1),
+                    lin.rect_pos(&r1),
+                    "rect {r1:?} ring {ring:?}"
+                );
                 checks += 2;
             }
         }
@@ -2162,14 +2805,78 @@ mod tests {
         let mut checks = 0;
         let mut rings: Vec<Vec<IP>> = Vec::new();
         // band around the pole (360 degrees), and a spiral (720 degrees)
-        rings.push([(80.0, -180.0), (80.0, -90.0), (80.0, 0.0), (80.0, 90.0), (80.0, 180.0), (89.0, 180.0), (89.0, 90.0), (89.0, 0.0), (89.0, -90.0), (89.0, -180.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
-        rings.push([(60.0, 0.0), (60.0, 120.0), (60.0, -120.0), (60.0, 0.0), (61.0, 120.0), (61.0, -120.0), (61.0, 0.0), (62.0, 0.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
+        rings.push(
+            [
+                (80.0, -180.0),
+                (80.0, -90.0),
+                (80.0, 0.0),
+                (80.0, 90.0),
+                (80.0, 180.0),
+                (89.0, 180.0),
+                (89.0, 90.0),
+                (89.0, 0.0),
+                (89.0, -90.0),
+                (89.0, -180.0),
+            ]
+            .iter()
+            .map(|p| rv_deg(p.0, p.1))
+            .collect(),
+        );
+        rings.push(
+            [
+                (60.0, 0.0),
+                (60.0, 120.0),
+                (60.0, -120.0),
+                (60.0, 0.0),
+                (61.0, 120.0),
+                (61.0, -120.0),
+                (61.0, 0.0),
+                (62.0, 0.0),
+            ]
+            .iter()
+            .map(|p| rv_deg(p.0, p.1))
+            .collect(),
+        );
         // a box across the date line, one ending on lon 180 with edges along it
-        rings.push([(64.0, 170.0), (64.0, -170.0), (70.0, -170.0), (70.0, 170.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
-        rings.push([(64.0, 170.0), (64.0, 180.0), (66.0, 180.0), (67.0, 180.0), (70.0, 180.0), (70.0, 170.0), (67.0, 175.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
-        rings.push([(64.0, -180.0), (64.0, -170.0), (70.0, -170.0), (70.0, -180.0), (67.0, -180.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
+        rings.push(
+            [(64.0, 170.0), (64.0, -170.0), (70.0, -170.0), (70.0, 170.0)]
+                .iter()
+                .map(|p| rv_deg(p.0, p.1))
+                .collect(),
+        );
+        rings.push(
+            [
+                (64.0, 170.0),
+                (64.0, 180.0),
+                (66.0, 180.0),
+                (67.0, 180.0),
+                (70.0, 180.0),
+                (70.0, 170.0),
+                (67.0, 175.0),
+            ]
+            .iter()
+            .map(|p| rv_deg(p.0, p.1))
+            .collect(),
+        );
+        rings.push(
+            [
+                (64.0, -180.0),
+                (64.0, -170.0),
+                (70.0, -170.0),
+                (70.0, -180.0),
+                (67.0, -180.0),
+            ]
+            .iter()
+            .map(|p| rv_deg(p.0, p.1))
+            .collect(),
+        );
         // around the pole with the closing edge along lat 90
-        rings.push([(89.5, -180.0), (89.5, 180.0), (90.0, 180.0), (90.0, -180.0)].iter().map(|p| rv_deg(p.0, p.1)).collect());
+        rings.push(
+            [(89.5, -180.0), (89.5, 180.0), (90.0, 180.0), (90.0, -180.0)]
+                .iter()
+                .map(|p| rv_deg(p.0, p.1))
+                .collect(),
+        );
         // random zigzags across the date line, many vertices on lon 180 / -180
         for _ in 0..40 {
             let n = 4 + g.below(60) as usize;
@@ -2221,7 +2928,14 @@ mod tests {
             let cx = g.range(-LON_MAX + 10_000, LON_MAX - 10_000);
             let levels = 1 + g.below(3) as i64;
             let step = [1, 2, 7, 1000][g.below(4) as usize];
-            let ring: Vec<IP> = (0..n).map(|_| (cy + step * g.range(0, levels - 1), cx + g.range(-5000, 5000))).collect();
+            let ring: Vec<IP> = (0..n)
+                .map(|_| {
+                    (
+                        cy + step * g.range(0, levels - 1),
+                        cx + g.range(-5000, 5000),
+                    )
+                })
+                .collect();
             checks += rv_compare_ring(&mut g, &ring, 40);
         }
         for _ in 0..30 {
@@ -2235,7 +2949,14 @@ mod tests {
                 let a = k as f64 / n as f64 * std::f64::consts::TAU;
                 ring.push((cy + (1e8 * a.sin()) as i64, cx + (1e8 * a.cos()) as i64));
                 if k < long {
-                    ring.push((cy + if k % 2 == 0 { 150_000_000 } else { -150_000_000 }, cx + (1e8 * a.cos()) as i64 + 1));
+                    ring.push((
+                        cy + if k % 2 == 0 {
+                            150_000_000
+                        } else {
+                            -150_000_000
+                        },
+                        cx + (1e8 * a.cos()) as i64 + 1,
+                    ));
                 }
             }
             checks += rv_compare_ring(&mut g, &ring, 40);

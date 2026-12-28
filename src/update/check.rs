@@ -3,7 +3,7 @@
 //! a later node move reaches (ways are found by their box), and the
 //! pending entries of ways with missing nodes.
 
-use crate::geo::{Rect, level_ranges, merge_ranges, MAX_LEVEL};
+use crate::geo::{MAX_LEVEL, Rect, level_ranges, merge_ranges};
 use crate::model::*;
 use crate::store::codec::{self, Pick};
 use crate::store::{Db, Kind};
@@ -27,17 +27,25 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
     for part in ids.chunks(50_000) {
         let mut ways = Vec::new();
         for (v, want) in snap.chunks_with_ids(Kind::Way, part)? {
-            ways.extend(codec::decode_ways(v, Pick::Ids(&want), false).with_context(|| format!("decoding the way chunk of way {}", want[0]))?);
+            ways.extend(
+                codec::decode_ways(v, Pick::Ids(&want), false)
+                    .with_context(|| format!("decoding the way chunk of way {}", want[0]))?,
+            );
         }
         let mut found: Vec<Id> = ways.iter().map(|w| w.id).collect();
         found.sort_unstable();
         for id in part.iter().filter(|id| found.binary_search(id).is_err()) {
-            problems.push(Problem { way: *id, what: "in the id index, not at its cell".into() });
+            problems.push(Problem {
+                way: *id,
+                what: "in the id index, not at its cell".into(),
+            });
         }
         let nids: Vec<Id> = ways.iter().flat_map(|w| w.nodes.iter().copied()).collect();
         let mut pos: HashMap<Id, crate::geo::Pt> = HashMap::new();
         for (v, want) in snap.chunks_with_ids(Kind::Node, &nids)? {
-            for n in codec::decode_nodes(v, Pick::Ids(&want), false).with_context(|| format!("decoding the node chunk of node {}", want[0]))? {
+            for n in codec::decode_nodes(v, Pick::Ids(&want), false)
+                .with_context(|| format!("decoding the node chunk of node {}", want[0]))?
+            {
                 pos.insert(n.id, n.pos);
             }
         }
@@ -45,13 +53,22 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
             checked += 1;
             let (bbox, missing) = super::way_geometry(w, |n| pos.get(&n).copied());
             if bbox != w.bbox {
-                problems.push(Problem { way: w.id, what: format!("stored box {:?}, nodes give {:?}", w.bbox, bbox) });
+                problems.push(Problem {
+                    way: w.id,
+                    what: format!("stored box {:?}, nodes give {:?}", w.bbox, bbox),
+                });
             } else if missing != w.missing {
-                problems.push(Problem { way: w.id, what: format!("stored missing={}, nodes give {missing}", w.missing) });
+                problems.push(Problem {
+                    way: w.id,
+                    what: format!("stored missing={}, nodes give {missing}", w.missing),
+                });
             }
             for n in w.nodes.iter().filter(|n| !pos.contains_key(n)) {
                 if !snap.pending_ways(*n)?.contains(&w.id) {
-                    problems.push(Problem { way: w.id, what: format!("missing node {n} does not have a pending entry") });
+                    problems.push(Problem {
+                        way: w.id,
+                        what: format!("missing node {n} does not have a pending entry"),
+                    });
                 }
             }
             // A move of each node must reach the way: its cell lies in the
@@ -65,7 +82,10 @@ pub fn check_ways(db: &Db, sample: usize, seed: u64) -> Result<(usize, Vec<Probl
                         r.extend(level_ranges(level, &Rect::point(*p), true));
                     }
                     if !crate::geo::cell_in_ranges(cell, &merge_ranges(r)) {
-                        problems.push(Problem { way: w.id, what: format!("cell {cell:?} not reached from node {n}") });
+                        problems.push(Problem {
+                            way: w.id,
+                            what: format!("cell {cell:?} not reached from node {n}"),
+                        });
                         break;
                     }
                 }

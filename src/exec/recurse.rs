@@ -100,7 +100,10 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn nodes_of_ways<'a>(&self, ways: impl IntoIterator<Item = &'a Way>) -> Result<Vec<Node>> {
-        let mut ids: Vec<Id> = ways.into_iter().flat_map(|w| w.nodes.iter().copied()).collect();
+        let mut ids: Vec<Id> = ways
+            .into_iter()
+            .flat_map(|w| w.nodes.iter().copied())
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         self.by_ids_new::<Node>(&ids)
@@ -119,7 +122,11 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut rels = self.f.rels_with_members(t, ids)?;
         if let Some(ro) = role {
             let set: HashSet<Id> = ids.iter().copied().collect();
-            rels.retain(|r| r.members.iter().any(|m| m.mtype == t && &*m.role == ro && set.contains(&m.id)));
+            rels.retain(|r| {
+                r.members
+                    .iter()
+                    .any(|m| m.mtype == t && &*m.role == ro && set.contains(&m.id))
+            });
         }
         Ok(rels)
     }
@@ -151,7 +158,10 @@ impl<'s, W: Write> Engine<'s, W> {
         while !frontier.is_empty() {
             let have: HashSet<Id> = c.iter().map(|r| r.id).collect();
             let parents = self.parents(ElemType::Relation, &frontier, None)?;
-            let new: Vec<Relation> = parents.into_iter().filter(|r| !have.contains(&r.id)).collect();
+            let new: Vec<Relation> = parents
+                .into_iter()
+                .filter(|r| !have.contains(&r.id))
+                .collect();
             frontier = new.iter().map(|r| r.id).collect();
             c.extend(new);
             sort_dedup(&mut c);
@@ -165,13 +175,21 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut out = Set::default();
         match op {
             RecurseOp::Down | RecurseOp::DownRel => {
-                let closure = if op == RecurseOp::DownRel { Some(self.down_closure(&s.rels)?) } else { None };
+                let closure = if op == RecurseOp::DownRel {
+                    Some(self.down_closure(&s.rels)?)
+                } else {
+                    None
+                };
                 let rels: &[Relation] = closure.as_deref().unwrap_or(&s.rels);
                 // The member ways a running union already holds are not
                 // read again (`by_ids_new`); their nodes still count.
                 let known = self.known.clone();
                 let way_ids = member_ids(rels, ElemType::Way, None);
-                let (held, missing) = if known.is_empty() { (Vec::new(), way_ids) } else { split_known::<Way>(&known, &way_ids) };
+                let (held, missing) = if known.is_empty() {
+                    (Vec::new(), way_ids)
+                } else {
+                    split_known::<Way>(&known, &way_ids)
+                };
                 let ways = self.f.by_ids::<Way>(&missing)?;
                 let mut nodes = self.nodes_of_ways(ways.iter().chain(held).chain(&s.ways))?;
                 nodes.extend(self.by_ids_new::<Node>(&member_ids(rels, ElemType::Node, None))?);
@@ -184,7 +202,11 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             RecurseOp::Up | RecurseOp::UpRel => {
                 let ways = self.ways_of_nodes(&s.nodes)?;
-                let mut way_ids: Vec<Id> = ways.iter().map(|w| w.id).chain(s.ways.iter().map(|w| w.id)).collect();
+                let mut way_ids: Vec<Id> = ways
+                    .iter()
+                    .map(|w| w.id)
+                    .chain(s.ways.iter().map(|w| w.id))
+                    .collect();
                 way_ids.sort_unstable();
                 way_ids.dedup();
                 let node_ids: Vec<Id> = s.nodes.iter().map(|n| n.id).collect();
@@ -207,10 +229,19 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut out = Set::default();
         match op {
             RecurseOp::Down | RecurseOp::DownRel => {
-                let rels = if op == RecurseOp::DownRel { self.down_closure(&s.rels)? } else { s.rels.clone() };
-                let ways = self.f.by_ids::<Way>(&member_ids(&rels, ElemType::Way, None))?;
+                let rels = if op == RecurseOp::DownRel {
+                    self.down_closure(&s.rels)?
+                } else {
+                    s.rels.clone()
+                };
+                let ways = self
+                    .f
+                    .by_ids::<Way>(&member_ids(&rels, ElemType::Way, None))?;
                 let mut nodes = self.nodes_of_ways(&ways)?;
-                nodes.extend(self.f.by_ids::<Node>(&member_ids(&rels, ElemType::Node, None))?);
+                nodes.extend(
+                    self.f
+                        .by_ids::<Node>(&member_ids(&rels, ElemType::Node, None))?,
+                );
                 sort_dedup(&mut nodes);
                 out.nodes = nodes;
                 out.ways = ways;
@@ -220,7 +251,11 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             RecurseOp::Up | RecurseOp::UpRel => {
                 let ways = self.ways_of_nodes(&s.nodes)?;
-                let mut way_ids: Vec<Id> = ways.iter().map(|w| w.id).chain(s.ways.iter().map(|w| w.id)).collect();
+                let mut way_ids: Vec<Id> = ways
+                    .iter()
+                    .map(|w| w.id)
+                    .chain(s.ways.iter().map(|w| w.id))
+                    .collect();
                 way_ids.sort_unstable();
                 way_ids.dedup();
                 let node_ids: Vec<Id> = s.nodes.iter().map(|n| n.id).collect();
@@ -240,7 +275,12 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// How many references a down recursion follows (`None` for the other
     /// recursions): what `recurse_filter` would fetch at most.
-    pub fn down_ref_count(kind: RecurseFilter, s: &Set, positions: Option<&[i64]>, target: ElemType) -> Option<usize> {
+    pub fn down_ref_count(
+        kind: RecurseFilter,
+        s: &Set,
+        positions: Option<&[i64]>,
+        target: ElemType,
+    ) -> Option<usize> {
         match (kind, target) {
             (RecurseFilter::W, ElemType::Node) => Some(match positions {
                 Some(ps) => s.ways.len() * ps.len(),
@@ -256,7 +296,14 @@ impl<'s, W: Write> Engine<'s, W> {
     /// the set `s` refers to, without fetching what it refers to. `None` for
     /// the other recursions. `node.fords(w.roads)` with 2.6 million roads
     /// fetched every node of them (30 million) to keep 33,000 at most.
-    pub fn down_refs_among(kind: RecurseFilter, s: &Set, role: Option<&str>, positions: Option<&[i64]>, target: ElemType, cands: &rustc_hash::FxHashSet<Id>) -> Option<rustc_hash::FxHashSet<Id>> {
+    pub fn down_refs_among(
+        kind: RecurseFilter,
+        s: &Set,
+        role: Option<&str>,
+        positions: Option<&[i64]>,
+        target: ElemType,
+        cands: &rustc_hash::FxHashSet<Id>,
+    ) -> Option<rustc_hash::FxHashSet<Id>> {
         let mut hit = rustc_hash::FxHashSet::default();
         match (kind, target) {
             (RecurseFilter::W, ElemType::Node) => {
@@ -277,7 +324,8 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             (RecurseFilter::R, t) => {
                 for m in s.rels.iter().flat_map(|r| r.members.iter()) {
-                    if m.mtype == t && role.is_none_or(|ro| &*m.role == ro) && cands.contains(&m.id) {
+                    if m.mtype == t && role.is_none_or(|ro| &*m.role == ro) && cands.contains(&m.id)
+                    {
                         hit.insert(m.id);
                     }
                 }
@@ -288,7 +336,15 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// Recurse criteria; `target` is the queried element type.
-    pub fn recurse_filter(&mut self, kind: RecurseFilter, s: &Set, role: Option<&str>, positions: Option<&[i64]>, count: Option<(u32, u32)>, target: ElemType) -> Result<Set> {
+    pub fn recurse_filter(
+        &mut self,
+        kind: RecurseFilter,
+        s: &Set,
+        role: Option<&str>,
+        positions: Option<&[i64]>,
+        count: Option<(u32, u32)>,
+        target: ElemType,
+    ) -> Result<Set> {
         // Vertex at a 1-based position, negative positions counting from the end.
         fn at(nodes: &[Id], p: i64) -> Option<Id> {
             let len = nodes.len() as i64;
@@ -299,7 +355,11 @@ impl<'s, W: Write> Engine<'s, W> {
         match (kind, target) {
             (RecurseFilter::W, ElemType::Node) => match positions {
                 Some(ps) => {
-                    let mut ids: Vec<Id> = s.ways.iter().flat_map(|w| ps.iter().filter_map(|p| at(&w.nodes, *p))).collect();
+                    let mut ids: Vec<Id> = s
+                        .ways
+                        .iter()
+                        .flat_map(|w| ps.iter().filter_map(|p| at(&w.nodes, *p)))
+                        .collect();
                     ids.sort_unstable();
                     ids.dedup();
                     out.nodes = self.by_ids_new::<Node>(&ids)?;
@@ -329,7 +389,11 @@ impl<'s, W: Write> Engine<'s, W> {
                         }
                     }
                 }
-                let mut ids: Vec<Id> = cnt.into_iter().filter(|(_, c)| (lower as u64..=upper as u64).contains(c)).map(|(n, _)| n).collect();
+                let mut ids: Vec<Id> = cnt
+                    .into_iter()
+                    .filter(|(_, c)| (lower as u64..=upper as u64).contains(c))
+                    .map(|(n, _)| n)
+                    .collect();
                 ids.sort_unstable();
                 out.nodes = self.f.by_ids::<Node>(&ids)?;
             }
@@ -337,12 +401,22 @@ impl<'s, W: Write> Engine<'s, W> {
                 let ps = positions.unwrap();
                 let ids: std::collections::HashSet<Id> = s.nodes.iter().map(|n| n.id).collect();
                 let mut ways = self.ways_of_nodes(&s.nodes)?;
-                ways.retain(|w| ps.iter().any(|p| at(&w.nodes, *p).is_some_and(|n| ids.contains(&n))));
+                ways.retain(|w| {
+                    ps.iter()
+                        .any(|p| at(&w.nodes, *p).is_some_and(|n| ids.contains(&n)))
+                });
                 out.ways = ways;
             }
-            (RecurseFilter::R, ElemType::Node) => out.nodes = self.by_ids_new::<Node>(&member_ids(&s.rels, ElemType::Node, role))?,
-            (RecurseFilter::R, ElemType::Way) => out.ways = self.by_ids_new::<Way>(&member_ids(&s.rels, ElemType::Way, role))?,
-            (RecurseFilter::R, ElemType::Relation) => out.rels = self.by_ids_new::<Relation>(&member_ids(&s.rels, ElemType::Relation, role))?,
+            (RecurseFilter::R, ElemType::Node) => {
+                out.nodes = self.by_ids_new::<Node>(&member_ids(&s.rels, ElemType::Node, role))?
+            }
+            (RecurseFilter::R, ElemType::Way) => {
+                out.ways = self.by_ids_new::<Way>(&member_ids(&s.rels, ElemType::Way, role))?
+            }
+            (RecurseFilter::R, ElemType::Relation) => {
+                out.rels =
+                    self.by_ids_new::<Relation>(&member_ids(&s.rels, ElemType::Relation, role))?
+            }
             (RecurseFilter::Bn, ElemType::Way) => out.ways = self.ways_of_nodes(&s.nodes)?,
             (RecurseFilter::Bn, ElemType::Relation) => {
                 let ids: Vec<Id> = s.nodes.iter().map(|n| n.id).collect();
@@ -373,7 +447,12 @@ mod rv_tests {
     /// sets far larger and far smaller than the ids and of the same size.
     #[test]
     fn split_known_matches_lookups() {
-        let node = |id: Id| Node { expires: crate::model::NOW, id, pos: crate::geo::Pt::from_ll(1.0, 2.0), tags: Default::default() };
+        let node = |id: Id| Node {
+            expires: crate::model::NOW,
+            id,
+            pos: crate::geo::Pt::from_ll(1.0, 2.0),
+            tags: Default::default(),
+        };
         let mut x = 0x2545_F491_4F6C_DD1Du64;
         let mut rnd = |n: u64| {
             x ^= x << 13;
@@ -392,14 +471,24 @@ mod rv_tests {
                     let mut v: Vec<Id> = (0..sizes[rnd(7) as usize]).map(|_| rnd(span)).collect();
                     v.sort_unstable();
                     v.dedup();
-                    Rc::new(Set { nodes: v.into_iter().map(node).collect(), ..Default::default() })
+                    Rc::new(Set {
+                        nodes: v.into_iter().map(node).collect(),
+                        ..Default::default()
+                    })
                 })
                 .collect();
             let (have, missing) = split_known::<Node>(&sets, &ids);
-            let held = |id: &Id| sets.iter().any(|s| s.nodes.binary_search_by_key(id, |n| n.id).is_ok());
+            let held = |id: &Id| {
+                sets.iter()
+                    .any(|s| s.nodes.binary_search_by_key(id, |n| n.id).is_ok())
+            };
             let want_have: Vec<Id> = ids.iter().copied().filter(|i| held(i)).collect();
             let want_missing: Vec<Id> = ids.iter().copied().filter(|i| !held(i)).collect();
-            assert_eq!(have.iter().map(|n| n.id).collect::<Vec<_>>(), want_have, "{round}");
+            assert_eq!(
+                have.iter().map(|n| n.id).collect::<Vec<_>>(),
+                want_have,
+                "{round}"
+            );
             assert_eq!(missing, want_missing, "{round}");
         }
     }

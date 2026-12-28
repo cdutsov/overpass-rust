@@ -48,7 +48,8 @@ fn proportion(clow: i32, cmid: i32, cup: i32, low: i32, up: i32) -> i32 {
     if cup == clow {
         return low;
     }
-    ((up as i64 - low as i64) * (cmid as i64 - clow as i64) / (cup as i64 - clow as i64) + low as i64) as i32
+    ((up as i64 - low as i64) * (cmid as i64 - clow as i64) / (cup as i64 - clow as i64)
+        + low as i64) as i32
 }
 
 /// One aligned piece: (block tile of the first point, from, to).
@@ -63,12 +64,20 @@ fn horiz(out: &mut Vec<Piece>, from_lat: u32, from_lon: i32, to_lat: u32, to_lon
         piece(out, (from_lat, from_lon), (to_lat, to_lon));
         return;
     }
-    let (s_lat, s_lon, n_lat, n_lon) = if from_lat < to_lat { (from_lat, from_lon, to_lat, to_lon) } else { (to_lat, to_lon, from_lat, from_lon) };
+    let (s_lat, s_lon, n_lat, n_lon) = if from_lat < to_lat {
+        (from_lat, from_lon, to_lat, to_lon)
+    } else {
+        (to_lat, to_lon, from_lat, from_lon)
+    };
     let p = |y: u32| proportion(s_lat as i32, y as i32, n_lat as i32, s_lon, n_lon);
     let mut split = (s_lat & 0xfff0_0000) + 0x10_0000;
     piece(out, (s_lat, s_lon), (split - 1, p(split)));
     while split < (n_lat & 0xfff0_0000) {
-        piece(out, (split, p(split)), (split + 0xfffff, p(split + 0x10_0000)));
+        piece(
+            out,
+            (split, p(split)),
+            (split + 0xfffff, p(split + 0x10_0000)),
+        );
         split += 0x10_0000;
     }
     piece(out, (split, p(split)), (n_lat, n_lon));
@@ -79,7 +88,11 @@ fn vert(out: &mut Vec<Piece>, from_lat: u32, from_lon: i32, to_lat: u32, to_lon:
         horiz(out, from_lat, from_lon, to_lat, to_lon);
         return;
     }
-    let (w_lat, w_lon, e_lat, e_lon) = if from_lon < to_lon { (from_lat, from_lon, to_lat, to_lon) } else { (to_lat, to_lon, from_lat, from_lon) };
+    let (w_lat, w_lon, e_lat, e_lon) = if from_lon < to_lon {
+        (from_lat, from_lon, to_lat, to_lon)
+    } else {
+        (to_lat, to_lon, from_lat, from_lon)
+    };
     let p = |x: i32| proportion(w_lon, x, e_lon, w_lat as i32, e_lat as i32) as u32;
     let mut split = ((w_lon as u32 & 0xfff0_0000) as i32).wrapping_add(0x10_0000);
     horiz(out, w_lat, w_lon, p(split - 1), split - 1);
@@ -96,16 +109,40 @@ pub fn aligned_segments(out: &mut Vec<Piece>, from: IC, to: IC) -> bool {
     let (from_lat, from_lon) = from;
     let (to_lat, to_lon) = to;
     if from_lon < -900_000_000 && to_lon > 900_000_000 {
-        let m1 = proportion(to_lon, 1_800_000_000, (from_lon as i64 + 3_600_000_000) as i32, to_lat as i32, from_lat as i32) as u32;
+        let m1 = proportion(
+            to_lon,
+            1_800_000_000,
+            (from_lon as i64 + 3_600_000_000) as i32,
+            to_lat as i32,
+            from_lat as i32,
+        ) as u32;
         vert(out, to_lat, to_lon, m1, 1_800_000_000);
-        let m2 = proportion((to_lon as i64 - 3_600_000_000) as i32, -1_800_000_000, from_lon, to_lat as i32, from_lat as i32) as u32;
+        let m2 = proportion(
+            (to_lon as i64 - 3_600_000_000) as i32,
+            -1_800_000_000,
+            from_lon,
+            to_lat as i32,
+            from_lat as i32,
+        ) as u32;
         vert(out, m2, -1_800_000_000, from_lat, from_lon);
         return true;
     }
     if to_lon < -900_000_000 && from_lon > 900_000_000 {
-        let m1 = proportion(from_lon, 1_800_000_000, (to_lon as i64 + 3_600_000_000) as i32, from_lat as i32, to_lat as i32) as u32;
+        let m1 = proportion(
+            from_lon,
+            1_800_000_000,
+            (to_lon as i64 + 3_600_000_000) as i32,
+            from_lat as i32,
+            to_lat as i32,
+        ) as u32;
         vert(out, from_lat, from_lon, m1, 1_800_000_000);
-        let m2 = proportion((from_lon as i64 - 3_600_000_000) as i32, -1_800_000_000, to_lon, from_lat as i32, to_lat as i32) as u32;
+        let m2 = proportion(
+            (from_lon as i64 - 3_600_000_000) as i32,
+            -1_800_000_000,
+            to_lon,
+            from_lat as i32,
+            to_lat as i32,
+        ) as u32;
         vert(out, m2, -1_800_000_000, to_lat, to_lon);
         return true;
     }
@@ -167,13 +204,22 @@ fn add_south_pole_line(blocks: &mut Blocks) {
     let mut lon: i32 = -1_800_000_000 + 0x10_0000;
     while lon < 1_800_000_000 - 0x10_0000 {
         let from = (lon as u32 & 0xfff0_0000) as i32;
-        blocks.entry(block_tile(lat, lon)).or_default().push(vec![(lat, from), (lat, from + 0xfffff)]);
+        blocks
+            .entry(block_tile(lat, lon))
+            .or_default()
+            .push(vec![(lat, from), (lat, from + 0xfffff)]);
         lon += 0x10_0000;
     }
     let to = ((-1_800_000_000i32) as u32 & 0xfff0_0000) as i32 + 0xfffff;
-    blocks.entry(block_tile(lat, -1_800_000_000)).or_default().push(vec![(lat, -1_800_000_000), (lat, to)]);
+    blocks
+        .entry(block_tile(lat, -1_800_000_000))
+        .or_default()
+        .push(vec![(lat, -1_800_000_000), (lat, to)]);
     let from = (1_800_000_000u32 & 0xfff0_0000) as i32;
-    blocks.entry(block_tile(lat, 1_800_000_000)).or_default().push(vec![(lat, from), (lat, 1_800_000_000)]);
+    blocks
+        .entry(block_tile(lat, 1_800_000_000))
+        .or_default()
+        .push(vec![(lat, from), (lat, 1_800_000_000)]);
 }
 
 /// Carry segments so that the southward ray stops at each tile's south edge.
@@ -284,23 +330,51 @@ fn seg_check((last_lat, last_lon): IC, (lat, lon): IC, coord_lat: u32, coord_lon
         if lon < coord_lon || last_lon > coord_lon {
             return 0;
         } else if lon == coord_lon {
-            return if lat < coord_lat { TOGGLE_WEST } else if lat == coord_lat { HIT } else { 0 };
+            return if lat < coord_lat {
+                TOGGLE_WEST
+            } else if lat == coord_lat {
+                HIT
+            } else {
+                0
+            };
         } else if last_lon == coord_lon {
-            return if last_lat < coord_lat { TOGGLE_EAST } else if last_lat == coord_lat { HIT } else { 0 };
+            return if last_lat < coord_lat {
+                TOGGLE_EAST
+            } else if last_lat == coord_lat {
+                HIT
+            } else {
+                0
+            };
         }
     } else if last_lon > lon {
         if lon > coord_lon || last_lon < coord_lon {
             return 0;
         } else if lon == coord_lon {
-            return if lat < coord_lat { TOGGLE_EAST } else if lat == coord_lat { HIT } else { 0 };
+            return if lat < coord_lat {
+                TOGGLE_EAST
+            } else if lat == coord_lat {
+                HIT
+            } else {
+                0
+            };
         } else if last_lon == coord_lon {
-            return if last_lat < coord_lat { TOGGLE_WEST } else if last_lat == coord_lat { HIT } else { 0 };
+            return if last_lat < coord_lat {
+                TOGGLE_WEST
+            } else if last_lat == coord_lat {
+                HIT
+            } else {
+                0
+            };
         }
     } else {
-        let on = lon == coord_lon && ((last_lat <= coord_lat && coord_lat <= lat) || (lat <= coord_lat && coord_lat <= last_lat));
+        let on = lon == coord_lon
+            && ((last_lat <= coord_lat && coord_lat <= lat)
+                || (lat <= coord_lat && coord_lat <= last_lat));
         return if on { HIT } else { 0 };
     }
-    let isect = (lat as i64 + (coord_lon as i64 - lon as i64) * (last_lat as i64 - lat as i64) / (last_lon as i64 - lon as i64)) as u32;
+    let isect = (lat as i64
+        + (coord_lon as i64 - lon as i64) * (last_lat as i64 - lat as i64)
+            / (last_lon as i64 - lon as i64)) as u32;
     if coord_lat > isect {
         TOGGLE_EAST | TOGGLE_WEST
     } else if coord_lat == isect {
@@ -337,26 +411,47 @@ fn ordered_intersects_inner(a0: (u32, u32), a1: (u32, u32), b0: (u32, u32), b1: 
     let (lat_b0, lon_b0) = b0;
     let (lat_b1, lon_b1) = b1;
     let d = |x: u32| x as f64;
-    let det = (d(lat_a1) - d(lat_a0)) * (d(lon_b1) - d(lon_b0)) - (d(lat_b1) - d(lat_b0)) * (d(lon_a1) - d(lon_a0));
+    let det = (d(lat_a1) - d(lat_a0)) * (d(lon_b1) - d(lon_b0))
+        - (d(lat_b1) - d(lat_b0)) * (d(lon_a1) - d(lon_a0));
     if det != 0.0 {
         // The u32 wrap of `lat_b0 - lat_a0` is a C++ quirk kept on purpose.
-        let lon = (d(lat_b0.wrapping_sub(lat_a0)) + d(lon_a0) / (d(lon_a1) - d(lon_a0)) * (d(lat_a1) - d(lat_a0))
+        let lon = (d(lat_b0.wrapping_sub(lat_a0))
+            + d(lon_a0) / (d(lon_a1) - d(lon_a0)) * (d(lat_a1) - d(lat_a0))
             - d(lon_b0) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)))
             / det
             * (d(lon_a1) - d(lon_a0))
             * (d(lon_b1) - d(lon_b0));
         if d(lon_a0) < lon && lon < d(lon_a1) && d(lon_b0) <= lon && lon <= d(lon_b1) {
-            return if (lat_a0 != lat_b0 || lon_a0 != lon_b0) && (lat_a1 != lat_b1 || lon_a1 != lon_b1) { INTERSECT } else { 0 };
+            return if (lat_a0 != lat_b0 || lon_a0 != lon_b0)
+                && (lat_a1 != lat_b1 || lon_a1 != lon_b1)
+            {
+                INTERSECT
+            } else {
+                0
+            };
         }
-    } else if (d(lat_a0) - (d(lon_a0) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)) - d(lat_b0)).abs() <= 1.0
-        || (d(lat_a1) - (d(lon_a1) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)) - d(lat_b0)).abs() <= 1.0
+    } else if (d(lat_a0)
+        - (d(lon_a0) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
+        - d(lat_b0))
+    .abs()
+        <= 1.0
+        || (d(lat_a1)
+            - (d(lon_a1) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
+            - d(lat_b0))
+        .abs()
+            <= 1.0
     {
         return HIT;
     }
     0
 }
 
-fn ordered_a_intersects_inner(a0: (u32, u32), a1: (u32, u32), b0: (u32, u32), b1: (u32, u32)) -> u8 {
+fn ordered_a_intersects_inner(
+    a0: (u32, u32),
+    a1: (u32, u32),
+    b0: (u32, u32),
+    b1: (u32, u32),
+) -> u8 {
     let d = |x: u32| x as f64;
     if b0.1 < b1.1 {
         if a0.1 < b1.1 && b0.1 < a1.1 {
@@ -368,31 +463,55 @@ fn ordered_a_intersects_inner(a0: (u32, u32), a1: (u32, u32), b0: (u32, u32), b1
         }
     } else if a0.1 < b0.1 && b0.1 < a1.1 {
         let lat = (d(b0.1) - d(a0.1)) / (d(a1.1) - d(a0.1)) * (d(a1.0) - d(a0.0)) + d(a0.0);
-        return if (d(b0.0) < lat && lat < d(b1.0)) || (d(b1.0) < lat && lat < d(b0.0)) { INTERSECT } else { 0 };
+        return if (d(b0.0) < lat && lat < d(b1.0)) || (d(b1.0) < lat && lat < d(b0.0)) {
+            INTERSECT
+        } else {
+            0
+        };
     }
     0
 }
 
-fn longitude_a_intersects_inner(lat_a0: u32, lon_a: u32, lat_a1: u32, b0: (u32, u32), b1: (u32, u32)) -> u8 {
+fn longitude_a_intersects_inner(
+    lat_a0: u32,
+    lon_a: u32,
+    lat_a1: u32,
+    b0: (u32, u32),
+    b1: (u32, u32),
+) -> u8 {
     let d = |x: u32| x as f64;
     let (lat_b0, lon_b0) = b0;
     let (lat_b1, lon_b1) = b1;
     if lon_b0 < lon_b1 {
         if lon_a < lon_b1 && lon_b0 < lon_a {
-            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)) + d(lat_b0);
-            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) { INTERSECT } else { 0 };
+            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
+                + d(lat_b0);
+            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) {
+                INTERSECT
+            } else {
+                0
+            };
         }
     } else if lon_b1 < lon_b0 {
         if lon_a < lon_b0 && lon_b1 < lon_a {
-            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)) + d(lat_b0);
-            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) { INTERSECT } else { 0 };
+            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
+                + d(lat_b0);
+            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) {
+                INTERSECT
+            } else {
+                0
+            };
         }
     } else {
         if lon_a != lon_b0 {
             return 0;
         }
         let hit = if lat_a0 < lat_a1 {
-            if lat_b0 < lat_b1 { lat_a0 < lat_b1 && lat_b0 < lat_a1 } else { lat_a0 < lat_b0 && lat_b1 < lat_a1 }
+            if lat_b0 < lat_b1 {
+                lat_a0 < lat_b1 && lat_b0 < lat_a1
+            } else {
+                lat_a0 < lat_b0 && lat_b1 < lat_a1
+            }
         } else if lat_b0 < lat_b1 {
             lat_a1 < lat_b1 && lat_b0 < lat_a0
         } else {
@@ -434,10 +553,13 @@ fn pair_inner(a0: (u32, u32), a1: (u32, u32), b0: (u32, u32), b1: (u32, u32)) ->
 /// C++ `has_inner_points`: segment midpoints tested against block `b`.
 pub fn has_inner_points(a: &[IC], b: &[IC], inside: &mut u8) {
     let ca: Vec<(u32, u32)> = a.iter().map(local).collect();
-    let lb: Vec<IC> = b.iter().map(|c| {
-        let (la, lo) = local(c);
-        (la, lo as i32)
-    }).collect();
+    let lb: Vec<IC> = b
+        .iter()
+        .map(|c| {
+            let (la, lo) = local(c);
+            (la, lo as i32)
+        })
+        .collect();
     for i in 0..ca.len().saturating_sub(1) {
         let lat = ca[i].0.wrapping_add(ca[i + 1].0) / 2;
         let lon = (ca[i].1.wrapping_add(ca[i + 1].1) / 2).wrapping_add(0x8000_0000);
@@ -474,8 +596,13 @@ impl LonIndex {
         }
         let mut buckets = vec![Vec::new(); LON_BUCKETS];
         for k in 0..lons.len().saturating_sub(1) {
-            let (a, b) = if lons[k] <= lons[k + 1] { (lons[k], lons[k + 1]) } else { (lons[k + 1], lons[k]) };
-            for bucket in &mut buckets[((a - lo) >> shift) as usize..=((b - lo) >> shift) as usize] {
+            let (a, b) = if lons[k] <= lons[k + 1] {
+                (lons[k], lons[k + 1])
+            } else {
+                (lons[k + 1], lons[k])
+            };
+            for bucket in &mut buckets[((a - lo) >> shift) as usize..=((b - lo) >> shift) as usize]
+            {
                 bucket.push(k as u32);
             }
         }
@@ -487,7 +614,9 @@ impl LonIndex {
         if x < self.lo {
             return &[];
         }
-        self.buckets.get(((x - self.lo) >> self.shift) as usize).map_or(&[], |b| b.as_slice())
+        self.buckets
+            .get(((x - self.lo) >> self.shift) as usize)
+            .map_or(&[], |b| b.as_slice())
     }
 
     /// Segments whose longitude range may meet `a..=b`, ascending and unique.
@@ -535,7 +664,10 @@ struct Prep {
 
 impl Block {
     pub fn new(pts: Vec<IC>) -> Block {
-        Block { pts, prep: std::sync::OnceLock::new() }
+        Block {
+            pts,
+            prep: std::sync::OnceLock::new(),
+        }
     }
 
     /// Prepared on first use: large areas have many blocks no element meets.
@@ -567,7 +699,8 @@ impl Block {
         let p = self.prep();
         for w in piece.windows(2) {
             let (a0, a1) = (w[0], w[1]);
-            p.local_idx.meeting(a0.1.min(a1.1) as i64, a0.1.max(a1.1) as i64, scratch);
+            p.local_idx
+                .meeting(a0.1.min(a1.1) as i64, a0.1.max(a1.1) as i64, scratch);
             for &j in scratch.iter() {
                 let j = j as usize;
                 let r = pair_inner(a0, a1, p.local[j], p.local[j + 1]);
@@ -609,7 +742,21 @@ pub struct TSeg {
 
 impl TSeg {
     pub fn new(lat_l: u32, lon_l: i32, lat_r: u32, lon_r: i32) -> TSeg {
-        if lon_l < lon_r { TSeg { lat_w: lat_l, lon_w: lon_l, lat_e: lat_r, lon_e: lon_r } } else { TSeg { lat_w: lat_r, lon_w: lon_r, lat_e: lat_l, lon_e: lon_l } }
+        if lon_l < lon_r {
+            TSeg {
+                lat_w: lat_l,
+                lon_w: lon_l,
+                lat_e: lat_r,
+                lon_e: lon_r,
+            }
+        } else {
+            TSeg {
+                lat_w: lat_r,
+                lon_w: lon_r,
+                lat_e: lat_l,
+                lon_e: lon_l,
+            }
+        }
     }
 }
 
@@ -683,9 +830,15 @@ fn touched_index(p: IC, q: IC) -> u32 {
     if near(lat_l, lat_r) && (lon_r - lon_l).abs() <= 1 {
         let (lat_l, lon_l, lat_r, lon_r) = (p.0, p.1, q.0, q.1);
         let lon_b = ((lon_l.max(lon_r) as u32) & 0xffff_0000) as i32;
-        let lat_b = ((lat_r as f64 - lat_l as f64) * (lon_b as f64 - lon_l as f64) / (lon_r as f64 - lon_l as f64) + lat_l as f64) as u32;
+        let lat_b = ((lat_r as f64 - lat_l as f64) * (lon_b as f64 - lon_l as f64)
+            / (lon_r as f64 - lon_l as f64)
+            + lat_l as f64) as u32;
         let missing = if lat_l < lat_r {
-            if lat_b < (lat_r & 0xffff_0000) { lon_r } else { lon_l }
+            if lat_b < (lat_r & 0xffff_0000) {
+                lon_r
+            } else {
+                lon_l
+            }
         } else if lat_b < (lat_l & 0xffff_0000) {
             lon_l
         } else {
@@ -698,22 +851,42 @@ fn touched_index(p: IC, q: IC) -> u32 {
 
 fn south_north(push: &mut impl FnMut(u32, TSeg), lat_l: u32, lon_l: i32, lat_r: u32, lon_r: i32) {
     if (lat_l & 0xffff_0000) == (lat_r & 0xffff_0000) {
-        push(node_tile(lat_l, lon_l), TSeg::new(lat_l, lon_l, lat_r, lon_r));
+        push(
+            node_tile(lat_l, lon_l),
+            TSeg::new(lat_l, lon_l, lat_r, lon_r),
+        );
         return;
     }
-    let (lat_l, lon_l, lat_r, lon_r) = if lat_r < lat_l { (lat_r, lon_r, lat_l, lon_l) } else { (lat_l, lon_l, lat_r, lon_r) };
+    let (lat_l, lon_l, lat_r, lon_r) = if lat_r < lat_l {
+        (lat_r, lon_r, lat_l, lon_l)
+    } else {
+        (lat_l, lon_l, lat_r, lon_r)
+    };
     let min_lon = lon_l.min(lon_r);
-    let x = |y: u32| (lon_l as f64 + (y as f64 - lat_l as f64) / (lat_r as i32 as f64 - lat_l as i32 as f64) * (lon_r as f64 - lon_l as f64)) as i32;
+    let x = |y: u32| {
+        (lon_l as f64
+            + (y as f64 - lat_l as f64) / (lat_r as i32 as f64 - lat_l as i32 as f64)
+                * (lon_r as f64 - lon_l as f64)) as i32
+    };
     let mut i_lat = (lat_l & 0xffff_0000) + 0x10000;
     let mut i_lon = x(i_lat);
-    push(node_tile(lat_l, min_lon), TSeg::new(lat_l, lon_l, i_lat, i_lon));
+    push(
+        node_tile(lat_l, min_lon),
+        TSeg::new(lat_l, lon_l, i_lat, i_lon),
+    );
     while i_lat + 0x10000 < lat_r {
         let (last_lat, last_lon) = (i_lat, i_lon);
         i_lat += 0x10000;
         i_lon = x(i_lat);
-        push(node_tile(last_lat, min_lon), TSeg::new(last_lat, last_lon, i_lat, i_lon));
+        push(
+            node_tile(last_lat, min_lon),
+            TSeg::new(last_lat, last_lon, i_lat, i_lon),
+        );
     }
-    push(node_tile(i_lat, min_lon), TSeg::new(i_lat, i_lon, lat_r, lon_r));
+    push(
+        node_tile(i_lat, min_lon),
+        TSeg::new(i_lat, i_lon, lat_r, lon_r),
+    );
 }
 
 fn auxiliary(push: &mut impl FnMut(u32, TSeg), p: IC, q: IC) {
@@ -750,7 +923,13 @@ fn auxiliary(push: &mut impl FnMut(u32, TSeg), p: IC, q: IC) {
     } else {
         // Across the antimeridian.
         if (i_ilon as u32 & 0xffff_0000) == ((-1_800_000_000i32) as u32 & 0xffff_0000) {
-            south_north(push, ilat_f(gc.lat_of(-180.0)), -1_800_000_000, min.0, i_ilon);
+            south_north(
+                push,
+                ilat_f(gc.lat_of(-180.0)),
+                -1_800_000_000,
+                min.0,
+                i_ilon,
+            );
         } else {
             let mut i_ilat = ilat_f(gc.lat_of(-180.0));
             let lmax = i_ilon;
@@ -768,7 +947,10 @@ fn auxiliary(push: &mut impl FnMut(u32, TSeg), p: IC, q: IC) {
         if (ilon_max as u32 & 0xffff_0000) == (1_800_000_000u32 & 0xffff_0000) {
             let anti = ilat_f(gc.lat_of(180.0));
             south_north(push, max.0, ilon_max, anti, 1_800_000_000);
-            push(node_tile(anti, 1_800_000_000), TSeg::new(anti, 1_800_000_000, anti, 1_800_000_001));
+            push(
+                node_tile(anti, 1_800_000_000),
+                TSeg::new(anti, 1_800_000_000, anti, 1_800_000_001),
+            );
         } else {
             i_ilon = ilon_max;
             let mut i_ilat = ilat_f(gc.lat_of(lon_of(col(i_ilon))));
@@ -782,7 +964,10 @@ fn auxiliary(push: &mut impl FnMut(u32, TSeg), p: IC, q: IC) {
             }
             let anti = ilat_f(gc.lat_of(180.0));
             south_north(push, i_ilat, i_ilon, anti, 1_800_000_000);
-            push(node_tile(anti, 1_800_000_000), TSeg::new(anti, 1_800_000_000, anti, 1_800_000_001));
+            push(
+                node_tile(anti, 1_800_000_000),
+                TSeg::new(anti, 1_800_000_000, anti, 1_800_000_001),
+            );
         }
     }
 }
@@ -825,11 +1010,15 @@ pub struct TBlock {
 }
 
 fn isect_lon(s: &TSeg, south: u32) -> f64 {
-    s.lon_w as f64 + (south as f64 - s.lat_w as f64) * (s.lon_e as f64 - s.lon_w as f64) / (s.lat_e as i32 as f64 - s.lat_w as i32 as f64)
+    s.lon_w as f64
+        + (south as f64 - s.lat_w as f64) * (s.lon_e as f64 - s.lon_w as f64)
+            / (s.lat_e as i32 as f64 - s.lat_w as i32 as f64)
 }
 
 fn isect_lat(s: &TSeg, lon_p: i32) -> f64 {
-    s.lat_w as f64 + (lon_p as f64 - s.lon_w as f64) * (s.lat_e as i32 as f64 - s.lat_w as i32 as f64) / (s.lon_e as f64 - s.lon_w as f64)
+    s.lat_w as f64
+        + (lon_p as f64 - s.lon_w as f64) * (s.lat_e as i32 as f64 - s.lat_w as i32 as f64)
+            / (s.lon_e as f64 - s.lon_w as f64)
 }
 
 fn eastern_sw_is_inside(b: &TBlock, south: u32, west: i32) -> bool {
@@ -945,7 +1134,11 @@ pub fn rel_pos(lat_p: u32, lon_p: i32, b: &TBlock, south: u32, west: i32) -> Rel
             }
         }
     }
-    if inside { RelPos::Inside } else { RelPos::Outside }
+    if inside {
+        RelPos::Inside
+    } else {
+        RelPos::Outside
+    }
 }
 
 /// C++ free function `rel_position(idx, segment, block)`.
@@ -955,14 +1148,19 @@ fn seg_rel_position(tile: u32, seg: &TSeg, b: &TBlock) -> RelPos {
         if !(a.lon_w <= seg.lon_e && seg.lon_w <= a.lon_e) {
             continue;
         }
-        let (sw_lat, sw_lon, se_lat, se_lon) = (seg.lat_w as f64, seg.lon_w, seg.lat_e as f64, seg.lon_e);
-        let s_aw = (a.lat_w as f64 - sw_lat) * ((se_lon - sw_lon) as f64) - ((a.lon_w - sw_lon) as f64) * (se_lat - sw_lat);
-        let s_ae = (a.lat_e as f64 - sw_lat) * ((se_lon - sw_lon) as f64) - ((a.lon_e - sw_lon) as f64) * (se_lat - sw_lat);
+        let (sw_lat, sw_lon, se_lat, se_lon) =
+            (seg.lat_w as f64, seg.lon_w, seg.lat_e as f64, seg.lon_e);
+        let s_aw = (a.lat_w as f64 - sw_lat) * ((se_lon - sw_lon) as f64)
+            - ((a.lon_w - sw_lon) as f64) * (se_lat - sw_lat);
+        let s_ae = (a.lat_e as f64 - sw_lat) * ((se_lon - sw_lon) as f64)
+            - ((a.lon_e - sw_lon) as f64) * (se_lat - sw_lat);
         if s_ae * s_aw > 0.0 {
             continue;
         }
-        let s_sw = (seg.lat_w as f64 - a.lat_w as f64) * ((a.lon_e - a.lon_w) as f64) - ((seg.lon_w - a.lon_w) as f64) * (a.lat_e as f64 - a.lat_w as f64);
-        let s_se = (seg.lat_e as f64 - a.lat_w as f64) * ((a.lon_e - a.lon_w) as f64) - ((seg.lon_e - a.lon_w) as f64) * (a.lat_e as f64 - a.lat_w as f64);
+        let s_sw = (seg.lat_w as f64 - a.lat_w as f64) * ((a.lon_e - a.lon_w) as f64)
+            - ((seg.lon_w - a.lon_w) as f64) * (a.lat_e as f64 - a.lat_w as f64);
+        let s_se = (seg.lat_e as f64 - a.lat_w as f64) * ((a.lon_e - a.lon_w) as f64)
+            - ((seg.lon_e - a.lon_w) as f64) * (a.lat_e as f64 - a.lat_w as f64);
         if s_se * s_sw > 0.0 {
             continue;
         }
@@ -1018,8 +1216,17 @@ const MAX_SOUTH: u32 = 1_810_000_000;
 impl Tilewise {
     /// Heap bytes, roughly: the segments, the tile maps and the inside runs.
     pub fn approx_bytes(&self) -> u64 {
-        let blocks: usize = self.tiles.values().flat_map(|m| m.values()).map(|b| 64 + b.segs.capacity() * std::mem::size_of::<TSeg>()).sum();
-        let fills: usize = self.fills.values().map(|v| 32 + v.capacity() * std::mem::size_of::<(i64, i64, TKey)>()).sum();
+        let blocks: usize = self
+            .tiles
+            .values()
+            .flat_map(|m| m.values())
+            .map(|b| 64 + b.segs.capacity() * std::mem::size_of::<TSeg>())
+            .sum();
+        let fills: usize = self
+            .fills
+            .values()
+            .map(|v| 32 + v.capacity() * std::mem::size_of::<(i64, i64, TKey)>())
+            .sum();
         (blocks + fills + self.tiles.len() * 48) as u64
     }
 
@@ -1029,15 +1236,28 @@ impl Tilewise {
         for (i, (id, geom)) in ways.iter().enumerate() {
             let key = (*id, i);
             make_entries(geom, &mut |tile, seg| {
-                t.tiles.entry(tile).or_default().entry(key).or_default().segs.push(seg);
+                t.tiles
+                    .entry(tile)
+                    .or_default()
+                    .entry(key)
+                    .or_default()
+                    .segs
+                    .push(seg);
             });
         }
         // Tile keys are Morton codes: ascending order visits every row from
         // west to east and the westmost column from south to north.
-        let mut last_in_row: rustc_hash::FxHashMap<(u32, TKey), (i32, bool)> = rustc_hash::FxHashMap::default();
-        let mut westmost: rustc_hash::FxHashMap<TKey, BTreeMap<u32, bool>> = rustc_hash::FxHashMap::default();
-        let chain = |westmost: &rustc_hash::FxHashMap<TKey, BTreeMap<u32, bool>>, key: &TKey, south: u32| {
-            westmost.get(key).and_then(|m| m.range(..south).next_back()).is_some_and(|(_, inside)| *inside)
+        let mut last_in_row: rustc_hash::FxHashMap<(u32, TKey), (i32, bool)> =
+            rustc_hash::FxHashMap::default();
+        let mut westmost: rustc_hash::FxHashMap<TKey, BTreeMap<u32, bool>> =
+            rustc_hash::FxHashMap::default();
+        let chain = |westmost: &rustc_hash::FxHashMap<TKey, BTreeMap<u32, bool>>,
+                     key: &TKey,
+                     south: u32| {
+            westmost
+                .get(key)
+                .and_then(|m| m.range(..south).next_back())
+                .is_some_and(|(_, inside)| *inside)
         };
         for (&tile, entries) in t.tiles.iter_mut() {
             let (south, west) = tile_sw(tile);
@@ -1049,14 +1269,22 @@ impl Tilewise {
                     match last_in_row.get(&(south, *key)) {
                         Some(&(pw, inside)) => {
                             if inside && pw.wrapping_add(0x10000) != west {
-                                t.fills.entry(south).or_default().push((pw as i64, west as i64, *key));
+                                t.fills.entry(south).or_default().push((
+                                    pw as i64,
+                                    west as i64,
+                                    *key,
+                                ));
                             }
                             inside
                         }
                         None => {
                             let inside = chain(&westmost, key, south);
                             if inside {
-                                t.fills.entry(south).or_default().push((i64::MIN, west as i64, *key));
+                                t.fills.entry(south).or_default().push((
+                                    i64::MIN,
+                                    west as i64,
+                                    *key,
+                                ));
                             }
                             inside
                         }
@@ -1064,13 +1292,19 @@ impl Tilewise {
                 };
                 last_in_row.insert((south, *key), (west, eastern_sw_is_inside(b, south, west)));
                 if is_westmost {
-                    westmost.entry(*key).or_default().insert(south, northern_sw_is_inside(b));
+                    westmost
+                        .entry(*key)
+                        .or_default()
+                        .insert(south, northern_sw_is_inside(b));
                 }
             }
         }
         for (&(south, key), &(west, inside)) in &last_in_row {
             if inside {
-                t.fills.entry(south).or_default().push((west as i64, i64::MAX, key));
+                t.fills
+                    .entry(south)
+                    .or_default()
+                    .push((west as i64, i64::MAX, key));
             }
         }
         // Rows without segments of an area, inside it through the westmost column.
@@ -1084,7 +1318,10 @@ impl Tilewise {
                 let mut row = south.saturating_add(0x10000);
                 while row < end && row <= MAX_SOUTH {
                     if !last_in_row.contains_key(&(row, *key)) {
-                        t.fills.entry(row).or_default().push((i64::MIN, i64::MAX, *key));
+                        t.fills
+                            .entry(row)
+                            .or_default()
+                            .push((i64::MIN, i64::MAX, *key));
                     }
                     row += 0x10000;
                 }
@@ -1101,7 +1338,12 @@ impl Tilewise {
     fn filled(&self, tile: u32) -> impl Iterator<Item = &TKey> {
         let (south, west) = tile_sw(tile);
         let w = west as i64;
-        self.fills.get(&south).into_iter().flatten().filter(move |(lo, hi, _)| *lo < w && w < *hi).map(|(_, _, k)| k)
+        self.fills
+            .get(&south)
+            .into_iter()
+            .flatten()
+            .filter(move |(lo, hi, _)| *lo < w && w < *hi)
+            .map(|(_, _, k)| k)
     }
 
     fn in_tile(tile: u32, lat: u32, lon: i32) -> bool {
@@ -1115,11 +1357,19 @@ impl Tilewise {
         if self.filled(tile).next().is_some() && Self::in_tile(tile, lat, lon) {
             return RelPos::Inside;
         }
-        let Some(entries) = self.tiles.get(&tile) else { return RelPos::Outside };
+        let Some(entries) = self.tiles.get(&tile) else {
+            return RelPos::Outside;
+        };
         Self::point_in(tile, entries, lat, lon, accept_border)
     }
 
-    fn point_in(tile: u32, entries: &BTreeMap<TKey, TBlock>, lat: u32, lon: i32, accept_border: bool) -> RelPos {
+    fn point_in(
+        tile: u32,
+        entries: &BTreeMap<TKey, TBlock>,
+        lat: u32,
+        lon: i32,
+        accept_border: bool,
+    ) -> RelPos {
         if !Self::in_tile(tile, lat, lon) {
             return RelPos::Outside;
         }
@@ -1137,12 +1387,20 @@ impl Tilewise {
     /// Whether a way lies inside the union (C++ `ways_contained_in`).
     pub fn way(&self, geom: &[IC]) -> bool {
         let mut per_tile: BTreeMap<u32, Vec<TSeg>> = BTreeMap::new();
-        make_entries(geom, &mut |tile, seg| per_tile.entry(tile).or_default().push(seg));
+        make_entries(geom, &mut |tile, seg| {
+            per_tile.entry(tile).or_default().push(seg)
+        });
         for (tile, segs) in per_tile {
-            if self.filled(tile).next().is_some() && segs.iter().any(|s| Self::in_tile(tile, s.lat_w, s.lon_w) || Self::in_tile(tile, s.lat_e, s.lon_e)) {
+            if self.filled(tile).next().is_some()
+                && segs.iter().any(|s| {
+                    Self::in_tile(tile, s.lat_w, s.lon_w) || Self::in_tile(tile, s.lat_e, s.lon_e)
+                })
+            {
                 return true;
             }
-            let Some(entries) = self.tiles.get(&tile) else { continue };
+            let Some(entries) = self.tiles.get(&tile) else {
+                continue;
+            };
             for s in &segs {
                 if Self::point_in(tile, entries, s.lat_w, s.lon_w, false) == RelPos::Inside {
                     return true;
@@ -1163,10 +1421,21 @@ impl Tilewise {
     /// Ids of the area ways containing a point (border included).
     pub fn covering(&self, lat: u32, lon: i32) -> Vec<u64> {
         let tile = node_tile(lat, lon);
-        let mut out: Vec<u64> = if Self::in_tile(tile, lat, lon) { self.filled(tile).map(|k| k.0).collect() } else { Vec::new() };
-        let Some(entries) = self.tiles.get(&tile) else { return out };
+        let mut out: Vec<u64> = if Self::in_tile(tile, lat, lon) {
+            self.filled(tile).map(|k| k.0).collect()
+        } else {
+            Vec::new()
+        };
+        let Some(entries) = self.tiles.get(&tile) else {
+            return out;
+        };
         let (south, west) = tile_sw(tile);
-        out.extend(entries.iter().filter(|(_, b)| rel_pos(lat, lon, b, south, west) != RelPos::Outside).map(|(k, _)| k.0));
+        out.extend(
+            entries
+                .iter()
+                .filter(|(_, b)| rel_pos(lat, lon, b, south, west) != RelPos::Outside)
+                .map(|(k, _)| k.0),
+        );
         out
     }
 }
@@ -1197,9 +1466,15 @@ mod tests {
         (0..n)
             .map(|_| {
                 if rng.below(3) == 0 {
-                    (lat0 + rng.below(0x100000) as u32, lon0 + rng.below(0x100000) as i32)
+                    (
+                        lat0 + rng.below(0x100000) as u32,
+                        lon0 + rng.below(0x100000) as i32,
+                    )
                 } else {
-                    (lat0 + 0x10000 * rng.below(16) as u32, lon0 + 0x10000 * rng.below(16) as i32)
+                    (
+                        lat0 + 0x10000 * rng.below(16) as u32,
+                        lon0 + 0x10000 * rng.below(16) as i32,
+                    )
                 }
             })
             .collect()
@@ -1214,12 +1489,20 @@ mod tests {
             let block = Block::new(b.clone());
             for _ in 0..40 {
                 let p = polyline(&mut rng, 1)[0];
-                assert_eq!(block.check(p.0, p.1), check_area_block(&b, p.0, p.1), "check {b:?} {p:?}");
+                assert_eq!(
+                    block.check(p.0, p.1),
+                    check_area_block(&b, p.0, p.1),
+                    "check {b:?} {p:?}"
+                );
                 let n = 2 + rng.below(6) as usize;
                 let piece = polyline(&mut rng, n);
                 let local_piece: Vec<(u32, u32)> = piece.iter().map(local).collect();
                 let mut scratch = Vec::new();
-                assert_eq!(block.intersects_inner(&local_piece, &mut scratch), intersects_inner(&piece, &b), "intersects {piece:?} {b:?}");
+                assert_eq!(
+                    block.intersects_inner(&local_piece, &mut scratch),
+                    intersects_inner(&piece, &b),
+                    "intersects {piece:?} {b:?}"
+                );
                 let mut x = rng.below(16) as u8;
                 let mut y = x;
                 block.has_inner_points(&local_piece, &mut x);
@@ -1229,7 +1512,10 @@ mod tests {
             // Points on the block's own vertices and segment ends.
             for &(la, lo) in &b {
                 assert_eq!(block.check(la, lo), check_area_block(&b, la, lo));
-                assert_eq!(block.check(la.wrapping_add(1), lo), check_area_block(&b, la.wrapping_add(1), lo));
+                assert_eq!(
+                    block.check(la.wrapping_add(1), lo),
+                    check_area_block(&b, la.wrapping_add(1), lo)
+                );
             }
         }
     }
@@ -1240,11 +1526,19 @@ mod tests {
 
     #[test]
     fn square_db_area() {
-        let ring = vec![ic(10.0, 20.0), ic(10.0, 20.5), ic(10.5, 20.5), ic(10.5, 20.0), ic(10.0, 20.0)];
+        let ring = vec![
+            ic(10.0, 20.0),
+            ic(10.0, 20.5),
+            ic(10.5, 20.5),
+            ic(10.5, 20.0),
+            ic(10.0, 20.0),
+        ];
         let blocks = build_area(&[ring]).unwrap();
         let inside = |p: IC| {
             let t = block_tile(p.0, p.1);
-            let Some(bs) = blocks.get(&t) else { return false };
+            let Some(bs) = blocks.get(&t) else {
+                return false;
+            };
             let mut st = 0u8;
             for b in bs {
                 let c = check_area_block(b, p.0, p.1);
@@ -1263,7 +1557,13 @@ mod tests {
 
     #[test]
     fn square_implicit_area() {
-        let ring = vec![ic(51.25, 7.15), ic(51.25, 7.16), ic(51.26, 7.16), ic(51.26, 7.15), ic(51.25, 7.15)];
+        let ring = vec![
+            ic(51.25, 7.15),
+            ic(51.25, 7.16),
+            ic(51.26, 7.16),
+            ic(51.26, 7.15),
+            ic(51.25, 7.15),
+        ];
         let t = Tilewise::build(&[(1, ring)]);
         assert_eq!(t.point(ilat(51.255), ilon(7.155), false), RelPos::Inside);
         assert_eq!(t.point(ilat(51.27), ilon(7.155), true), RelPos::Outside);

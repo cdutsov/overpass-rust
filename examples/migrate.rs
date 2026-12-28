@@ -26,15 +26,31 @@ const COMMIT_BYTES: usize = 1 << 30;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [old, new] = args.as_slice() else { bail!("usage: migrate <old directory> <new directory>") };
+    let [old, new] = args.as_slice() else {
+        bail!("usage: migrate <old directory> <new directory>")
+    };
     migrate(old.as_ref(), new.as_ref())
 }
 
 pub fn migrate(from: &Path, to: &Path) -> Result<()> {
-    ensure!(from.join("data.mdb").exists(), "no database at {}", from.display());
-    ensure!(!to.join("data.mdb").exists(), "there is a database at {} already", to.display());
+    ensure!(
+        from.join("data.mdb").exists(),
+        "no database at {}",
+        from.display()
+    );
+    ensure!(
+        !to.join("data.mdb").exists(),
+        "there is a database at {} already",
+        to.display()
+    );
     // SAFETY: both files are changed through LMDB only, with its locks.
-    let open = |path: &Path| unsafe { EnvOpenOptions::new().map_size(1 << 40).max_dbs(48).max_readers(1022).open(path) };
+    let open = |path: &Path| unsafe {
+        EnvOpenOptions::new()
+            .map_size(1 << 40)
+            .max_dbs(48)
+            .max_readers(1022)
+            .open(path)
+    };
     let old = open(from)?;
     old.clear_stale_readers()?;
     // Before the snapshot: this opens the tables in a transaction of its own, and beside
@@ -42,7 +58,10 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
     let used = old.non_free_pages_size()?;
 
     let read = old.read_txn()?;
-    let table = |name: &str| old.open_database::<Bytes, Bytes>(&read, Some(name))?.with_context(|| format!("no table {name}"));
+    let table = |name: &str| {
+        old.open_database::<Bytes, Bytes>(&read, Some(name))?
+            .with_context(|| format!("no table {name}"))
+    };
     let info = table("info")?;
     let format: &[u8] = match info.get(&read, b"format")? {
         Some(b"2") => b"7",
@@ -50,7 +69,11 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
         _ => bail!("{} is not a database of version 0.4", from.display()),
     };
     let running = IMPORT_RUNNING.as_bytes();
-    ensure!(info.get(&read, running)?.is_none(), "the import into {} did not finish", from.display());
+    ensure!(
+        info.get(&read, running)?.is_none(),
+        "the import into {} did not finish",
+        from.display()
+    );
 
     // Only now: a database that cannot be converted leaves nothing behind.
     std::fs::create_dir_all(to)?;
@@ -64,18 +87,25 @@ pub fn migrate(from: &Path, to: &Path) -> Result<()> {
     write.commit()?;
 
     let start = std::time::Instant::now();
-    let names = old.open_database::<Bytes, Bytes>(&read, None)?.context("no tables")?;
+    let names = old
+        .open_database::<Bytes, Bytes>(&read, None)?
+        .context("no tables")?;
     for item in names.iter(&read)? {
         let name = std::str::from_utf8(item?.0)?;
         if name != "info" {
-            copy(name, table(name)?.iter(&read)?, &new).with_context(|| format!("copying the table {name}"))?;
+            copy(name, table(name)?.iter(&read)?, &new)
+                .with_context(|| format!("copying the table {name}"))?;
             eprintln!("{name} done ({:.0?})", start.elapsed());
         }
     }
     let mut write = new.write_txn()?;
     for item in info.iter(&read)? {
         let (key, value) = item?;
-        target.put(&mut write, key, if key == b"format" { format } else { value })?;
+        target.put(
+            &mut write,
+            key,
+            if key == b"format" { format } else { value },
+        )?;
     }
     target.delete(&mut write, running)?;
     Ok(write.commit()?)
@@ -90,7 +120,12 @@ fn free_space(dir: &Path) -> Result<u64> {
 /// The copy is not larger than what the old database uses of its file.
 pub fn enough_space(needed: u64, free: u64) -> Result<()> {
     let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
-    ensure!(free >= needed, "the copy needs up to {:.1} GiB, {:.1} GiB are free", gib(needed), gib(free));
+    ensure!(
+        free >= needed,
+        "the copy needs up to {:.1} GiB, {:.1} GiB are free",
+        gib(needed),
+        gib(free)
+    );
     Ok(())
 }
 
@@ -111,7 +146,10 @@ fn copy(name: &str, mut items: RoIter<Bytes, Bytes>, new: &heed::Env) -> Result<
         if batch.is_empty() {
             break;
         }
-        let values: Vec<Cow<[u8]>> = batch.par_iter().map(|(key, value)| convert(value).with_context(|| format!("the entry {key:x?}"))).collect::<Result<_>>()?;
+        let values: Vec<Cow<[u8]>> = batch
+            .par_iter()
+            .map(|(key, value)| convert(value).with_context(|| format!("the entry {key:x?}")))
+            .collect::<Result<_>>()?;
         for ((key, _), value) in batch.iter().zip(&values) {
             target.put_with_flags(&mut write, PutFlags::APPEND, key, value)?;
             written += key.len() + value.len();
@@ -135,7 +173,12 @@ struct Cut<'a> {
 
 impl<'a> Cut<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Cut { data, r: Reader::new(data), copied: 0, out: Writer::new() }
+        Cut {
+            data,
+            r: Reader::new(data),
+            copied: 0,
+            out: Writer::new(),
+        }
     }
 
     fn copy_read(&mut self) {

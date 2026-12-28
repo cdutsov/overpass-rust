@@ -54,7 +54,10 @@ fn agent(timeout: Duration) -> ureq::Agent {
 static PROGRESS: AtomicI64 = AtomicI64::new(0);
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -102,7 +105,10 @@ fn watchdog(limit: Duration) {
         loop {
             std::thread::sleep(limit.min(Duration::from_secs(30)));
             if stalled(last_beat(), now_secs(), limit) {
-                eprintln!("replicate: no progress for {} s; exiting, the replication starts again", limit.as_secs());
+                eprintln!(
+                    "replicate: no progress for {} s; exiting, the replication starts again",
+                    limit.as_secs()
+                );
                 std::process::exit(75);
             }
         }
@@ -110,7 +116,13 @@ fn watchdog(limit: Duration) {
 }
 
 fn seq_path(url: &str, seq: u64, ext: &str) -> String {
-    format!("{}/{:03}/{:03}/{:03}.{ext}", url.trim_end_matches('/'), seq / 1_000_000, seq / 1000 % 1000, seq % 1000)
+    format!(
+        "{}/{:03}/{:03}/{:03}.{ext}",
+        url.trim_end_matches('/'),
+        seq / 1_000_000,
+        seq / 1000 % 1000,
+        seq % 1000
+    )
 }
 
 /// Parse a replication `state.txt`.
@@ -118,7 +130,9 @@ pub fn parse_state(text: &str) -> Result<State> {
     let mut seq = None;
     let mut ts = None;
     for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         let v = v.trim().replace("\\:", ":");
         match k.trim() {
             "sequenceNumber" => seq = v.parse().ok(),
@@ -127,7 +141,10 @@ pub fn parse_state(text: &str) -> Result<State> {
         }
     }
     match (seq, ts) {
-        (Some(sequence), Some(timestamp)) => Ok(State { sequence, timestamp }),
+        (Some(sequence), Some(timestamp)) => Ok(State {
+            sequence,
+            timestamp,
+        }),
         _ => bail!("not a replication state file"),
     }
 }
@@ -140,7 +157,9 @@ pub fn fetch_state(agent: &ureq::Agent, url: &str, seq: Option<u64>) -> Result<O
         None => format!("{}/state.txt", url.trim_end_matches('/')),
     };
     match agent.get(&u).call() {
-        Ok(r) => Ok(Some(parse_state(&r.into_string()?).with_context(|| u.clone())?)),
+        Ok(r) => Ok(Some(
+            parse_state(&r.into_string()?).with_context(|| u.clone())?,
+        )),
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(e) => Err(anyhow::Error::new(e).context(u)),
     }
@@ -150,14 +169,17 @@ fn fetch_diff(agent: &ureq::Agent, url: &str, seq: u64) -> Result<Vec<u8>> {
     let u = seq_path(url, seq, "osc.gz");
     let r = agent.get(&u).call().with_context(|| u.clone())?;
     let mut buf = Vec::new();
-    Beating(r.into_reader()).read_to_end(&mut buf).with_context(|| u.clone())?;
+    Beating(r.into_reader())
+        .read_to_end(&mut buf)
+        .with_context(|| u.clone())?;
     Ok(buf)
 }
 
 /// Largest sequence whose state is not newer than `ts` (searching back from
 /// the latest state).
 pub fn sequence_for(agent: &ureq::Agent, url: &str, ts: i64) -> Result<u64> {
-    let latest = fetch_state(agent, url, None)?.context("the replication server does not have a state.txt")?;
+    let latest = fetch_state(agent, url, None)?
+        .context("the replication server does not have a state.txt")?;
     if latest.timestamp <= ts {
         return Ok(latest.sequence);
     }
@@ -192,32 +214,53 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
         let snap = db.snapshot()?;
         let url = match &opts.url {
             Some(u) => u.clone(),
-            None => snap.info("replication_url")?.context("no replication URL: pass --url (it is taken from the header of .osm.pbf imports)")?,
+            None => snap.info("replication_url")?.context(
+                "no replication URL: pass --url (it is taken from the header of .osm.pbf imports)",
+            )?,
         };
         // A sequence number belongs to its feed: with another URL (an
         // extract imported with the Geofabrik header, then the planet
         // minutely feed) the recorded number would select diffs years old.
         let recorded_url = snap.info("replication_url")?;
-        let same_feed = recorded_url.as_deref().is_none_or(|r| r.trim_end_matches('/') == url.trim_end_matches('/'));
+        let same_feed = recorded_url
+            .as_deref()
+            .is_none_or(|r| r.trim_end_matches('/') == url.trim_end_matches('/'));
         if !same_feed {
-            eprintln!("replicate: {url} is not the recorded feed {}; finding the start from the data timestamp", recorded_url.as_deref().unwrap_or(""));
+            eprintln!(
+                "replicate: {url} is not the recorded feed {}; finding the start from the data timestamp",
+                recorded_url.as_deref().unwrap_or("")
+            );
         }
-        let current = match snap.info("replication_sequence")?.and_then(|s| s.parse::<u64>().ok()).filter(|_| same_feed) {
+        let current = match snap
+            .info("replication_sequence")?
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|_| same_feed)
+        {
             Some(s) => s,
             None => {
-                let base = snap.info("osm_base")?.and_then(|t| parse_timestamp(&t)).context("unknown data timestamp: pass --sequence")?;
+                let base = snap
+                    .info("osm_base")?
+                    .and_then(|t| parse_timestamp(&t))
+                    .context("unknown data timestamp: pass --sequence")?;
                 // An hour of overlap: replaying older changes is harmless.
                 let s = sequence_for(&agent, &url, base - 3600)?;
-                eprintln!("replicate: starting after sequence {s} (data timestamp {})", format_timestamp(base));
+                eprintln!(
+                    "replicate: starting after sequence {s} (data timestamp {})",
+                    format_timestamp(base)
+                );
                 s
             }
         };
         (url, current)
     };
     areas::make_areas_if_outdated(db)?;
-    let latest = fetch_state(&agent, &url, None)?.context("the replication server does not have a state.txt")?;
+    let latest = fetch_state(&agent, &url, None)?
+        .context("the replication server does not have a state.txt")?;
     if latest.sequence < current {
-        bail!("{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one", latest.sequence);
+        bail!(
+            "{url} is at sequence {}, behind the database ({current}): another feed, or a reset of this one",
+            latest.sequence
+        );
     }
     if latest.sequence == current {
         return Ok(0);
@@ -241,26 +284,48 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     // Only the timestamp of the last diff is stored. Without its state file
     // (a gap in the feed), the newest element timestamp of the diffs stands
     // for it, so that a missing state file does not hold up the updates.
-    let state = if last == latest.sequence { Some(latest) } else { fetch_state(&agent, &url, Some(last))? };
+    let state = if last == latest.sequence {
+        Some(latest)
+    } else {
+        fetch_state(&agent, &url, Some(last))?
+    };
     let mut report = ImportReport::default();
     let mut skipped = Vec::new();
     let mut txn = db.write()?;
     for (i, gz) in diffs.iter().enumerate() {
         let seq = current + 1 + i as u64;
-        apply_reader(&mut txn, BufReader::new(Beating(flate2::read::MultiGzDecoder::new(&gz[..]))), &mut report).with_context(|| format!("sequence {seq}"))?;
+        apply_reader(
+            &mut txn,
+            BufReader::new(Beating(flate2::read::MultiGzDecoder::new(&gz[..]))),
+            &mut report,
+        )
+        .with_context(|| format!("sequence {seq}"))?;
         beat();
-        skipped.extend(report.skipped.drain(..).map(|s| format!("sequence {seq}: {s}")));
+        skipped.extend(
+            report
+                .skipped
+                .drain(..)
+                .map(|s| format!("sequence {seq}: {s}")),
+        );
     }
     let ts = match state {
         Some(st) => format_timestamp(st.timestamp),
         None => {
-            eprintln!("replicate: {url} does not have a state of sequence {last}; data timestamp from the newest element");
-            let base = txn.info("osm_base")?.and_then(|t| parse_timestamp(&t)).unwrap_or(0);
+            eprintln!(
+                "replicate: {url} does not have a state of sequence {last}; data timestamp from the newest element"
+            );
+            let base = txn
+                .info("osm_base")?
+                .and_then(|t| parse_timestamp(&t))
+                .unwrap_or(0);
             format_timestamp(report.max_timestamp.max(base))
         }
     };
     if !skipped.is_empty() {
-        let n: u64 = txn.info("replicate_skipped")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        let n: u64 = txn
+            .info("replicate_skipped")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         txn.set_info("replicate_skipped", &(n + skipped.len() as u64).to_string())?;
         txn.set_info("replicate_last_skipped", skipped.last().unwrap())?;
     }
@@ -273,18 +338,28 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
     for s in &skipped {
         eprintln!("replicate: left out {s}");
     }
-    eprintln!("replicate: applied sequences {}..={} ({} elements) in {:.1?}, data now at {ts}", current + 1, last, report.elements, start.elapsed());
+    eprintln!(
+        "replicate: applied sequences {}..={} ({} elements) in {:.1?}, data now at {ts}",
+        current + 1,
+        last,
+        report.elements,
+        start.elapsed()
+    );
     Ok(diffs.len())
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
 }
 
 /// `f` with a panic turned into an error: a panic in a step must not end
 /// the replication process (and with it the container and its queries).
 pub fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| Err(anyhow::anyhow!("panic: {}", panic_text(&*p))))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|p| Err(anyhow::anyhow!("panic: {}", panic_text(&*p))))
 }
 
 /// File in the database directory with the state of the replication, for
@@ -293,8 +368,16 @@ pub fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 pub const STATUS_FILE: &str = "replicate.status";
 
 fn write_status(db: &Db, failures: u32, error: &str) {
-    let info = |k: &str| db.snapshot().ok().and_then(|s| s.info(k).ok().flatten()).unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let info = |k: &str| {
+        db.snapshot()
+            .ok()
+            .and_then(|s| s.info(k).ok().flatten())
+            .unwrap_or_default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let text = format!(
         "time={}\nsequence={}\ndata_timestamp={}\nfailures={failures}\nerror={}\nskipped={}\n",
         format_timestamp(now),
@@ -313,7 +396,9 @@ fn write_status(db: &Db, failures: u32, error: &str) {
 /// Wait after the `failures`-th failed attempt in a row: the interval,
 /// doubled with each failure, at most 10 minutes.
 pub fn backoff(interval: Duration, failures: u32) -> Duration {
-    (interval * 2u32.pow(failures.clamp(1, 6) - 1)).min(Duration::from_secs(600)).max(interval)
+    (interval * 2u32.pow(failures.clamp(1, 6) - 1))
+        .min(Duration::from_secs(600))
+        .max(interval)
 }
 
 /// Apply diffs, then keep waiting for new ones (unless `once`).
@@ -337,7 +422,10 @@ pub fn run(db: &Db, opts: &ReplicateOptions) -> Result<()> {
     loop {
         beat();
         let batch = if single > 0 { 1 } else { opts.batch.max(1) };
-        let o = ReplicateOptions { batch, ..opts.clone() };
+        let o = ReplicateOptions {
+            batch,
+            ..opts.clone()
+        };
         let wait = match guarded(|| step(db, &o)) {
             Ok(n) => {
                 if failures > 0 {

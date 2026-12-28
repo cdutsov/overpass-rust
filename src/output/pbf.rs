@@ -33,8 +33,18 @@ fn unfit(o: &OutOpts) -> Option<(&'static str, &'static str)> {
         return Some(("out noids", "the elements of a PBF file need their ids"));
     }
     match o.mode {
-        OutMode::Ids => return Some(("out ids", "the nodes of a PBF file need their coordinates, as with \"out skel\"")),
-        OutMode::Tags => return Some(("out tags", "the nodes of a PBF file need their coordinates, as with \"out body\"")),
+        OutMode::Ids => {
+            return Some((
+                "out ids",
+                "the nodes of a PBF file need their coordinates, as with \"out skel\"",
+            ));
+        }
+        OutMode::Tags => {
+            return Some((
+                "out tags",
+                "the nodes of a PBF file need their coordinates, as with \"out body\"",
+            ));
+        }
         OutMode::Skel | OutMode::Body | OutMode::Meta => {}
     }
     let geom = match o.geom {
@@ -43,7 +53,10 @@ fn unfit(o: &OutOpts) -> Option<(&'static str, &'static str)> {
         GeomMode::Bb => "out bb",
         GeomMode::Center => "out center",
     };
-    Some((geom, "a PBF file has the coordinates in its nodes; add them with \"(._;>;);\""))
+    Some((
+        geom,
+        "a PBF file has the coordinates in its nodes; add them with \"(._;>;);\"",
+    ))
 }
 
 fn message((what, why): (&str, &str)) -> String {
@@ -66,12 +79,22 @@ pub fn check(stmts: &[Stmt]) -> Result<(), (usize, String)> {
                 check(std::slice::from_ref(a))?;
                 check(std::slice::from_ref(b))?;
             }
-            StmtKind::Foreach { body, .. } | StmtKind::For { body, .. } | StmtKind::Complete { body, .. } | StmtKind::Retro { body, .. } | StmtKind::Compare { body, .. } => check(body)?,
+            StmtKind::Foreach { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::Complete { body, .. }
+            | StmtKind::Retro { body, .. }
+            | StmtKind::Compare { body, .. } => check(body)?,
             StmtKind::If { then, els, .. } => {
                 check(then)?;
                 check(els)?;
             }
-            StmtKind::Query { .. } | StmtKind::Recurse { .. } | StmtKind::Item { .. } | StmtKind::IsIn { .. } | StmtKind::MapToArea { .. } | StmtKind::Timeline { .. } | StmtKind::Unsupported(_) => {}
+            StmtKind::Query { .. }
+            | StmtKind::Recurse { .. }
+            | StmtKind::Item { .. }
+            | StmtKind::IsIn { .. }
+            | StmtKind::MapToArea { .. }
+            | StmtKind::Timeline { .. }
+            | StmtKind::Unsupported(_) => {}
         }
     }
     Ok(())
@@ -113,7 +136,10 @@ fn blob(out: &mut Vec<u8>, kind: &str, raw: &[&[u8]]) -> io::Result<()> {
     }
     let z = z.finish()?;
     if size.max(z.len() + 64) >= BLOB_MAX {
-        return Err(io::Error::other(format!("an element takes {} MiB, more than a block of a PBF file can hold", size >> 20)));
+        return Err(io::Error::other(format!(
+            "an element takes {} MiB, more than a block of a PBF file can hold",
+            size >> 20
+        )));
     }
     let mut msg = Vec::with_capacity(16);
     number(&mut msg, 2, size as u64); // raw_size
@@ -139,7 +165,10 @@ impl Default for Strings {
     fn default() -> Strings {
         let mut table = Vec::new();
         data(&mut table, 1, b"");
-        Strings { table, known: FxHashMap::default() }
+        Strings {
+            table,
+            known: FxHashMap::default(),
+        }
     }
 }
 
@@ -211,7 +240,13 @@ impl Dense {
         data(&mut b, 1, &self.id.b);
         if meta {
             let mut info = Vec::new();
-            for (field, v) in [(1, &self.version), (2, &self.time.b), (3, &self.changeset.b), (4, &self.uid.b), (5, &self.user.b)] {
+            for (field, v) in [
+                (1, &self.version),
+                (2, &self.time.b),
+                (3, &self.changeset.b),
+                (4, &self.uid.b),
+                (5, &self.user.b),
+            ] {
                 data(&mut info, field, v);
             }
             data(&mut b, 5, &info);
@@ -253,7 +288,9 @@ fn most_bytes(item: &Item, meta: Option<&MetaOut>) -> usize {
         + match item {
             Item::Node(n) => tags(&n.tags),
             Item::Way(w) => tags(&w.tags) + 10 * w.nodes.len(),
-            Item::Relation(r) => tags(&r.tags) + r.members.iter().map(|m| 22 + m.role.len()).sum::<usize>(),
+            Item::Relation(r) => {
+                tags(&r.tags) + r.members.iter().map(|m| 22 + m.role.len()).sum::<usize>()
+            }
             Item::Derived { .. } => 0,
         }
 }
@@ -264,13 +301,18 @@ impl Block {
         self.len += 1;
         match item {
             Item::Node(n) => {
-                self.open_group(Group::Nodes { meta: meta.is_some() });
+                self.open_group(Group::Nodes {
+                    meta: meta.is_some(),
+                });
                 self.nodes.add(n, fl, meta, &mut self.strings);
             }
             Item::Way(w) => {
                 self.open_group(Group::Ways);
                 self.begin(w.id, &w.tags, fl, meta);
-                let mut refs = Deltas { b: std::mem::take(&mut self.array), last: 0 };
+                let mut refs = Deltas {
+                    b: std::mem::take(&mut self.array),
+                    last: 0,
+                };
                 w.nodes.iter().for_each(|&n| refs.push(n as i64));
                 self.array = refs.b;
                 self.end_array(8);
@@ -284,7 +326,10 @@ impl Block {
                     varint(&mut self.array, role);
                 }
                 self.end_array(8);
-                let mut ids = Deltas { b: std::mem::take(&mut self.array), last: 0 };
+                let mut ids = Deltas {
+                    b: std::mem::take(&mut self.array),
+                    last: 0,
+                };
                 r.members.iter().for_each(|m| ids.push(m.id as i64));
                 self.array = ids.b;
                 self.end_array(9);
@@ -293,7 +338,9 @@ impl Block {
                         ElemType::Node => 0,
                         ElemType::Way => 1,
                         ElemType::Relation => 2,
-                        ElemType::Area | ElemType::Derived => return Err(io::Error::other(no_place_for("areas"))),
+                        ElemType::Area | ElemType::Derived => {
+                            return Err(io::Error::other(no_place_for("areas")));
+                        }
                     });
                 }
                 self.end_array(10);
@@ -320,7 +367,12 @@ impl Block {
             self.end_array(3);
         }
         if let Some(m) = meta {
-            for (field, v) in [(1, m.meta.version as u64), (2, m.meta.timestamp as u64), (3, m.meta.changeset), (4, m.meta.uid as u64)] {
+            for (field, v) in [
+                (1, m.meta.version as u64),
+                (2, m.meta.timestamp as u64),
+                (3, m.meta.changeset),
+                (4, m.meta.uid as u64),
+            ] {
                 number(&mut self.array, field, v);
             }
             if let Some(u) = m.user {
@@ -413,7 +465,13 @@ impl File {
         std::mem::take(&mut self.block).finish(out)
     }
 
-    pub fn add(&mut self, item: &Item, fl: u32, meta: Option<&MetaOut>, out: &mut Vec<u8>) -> io::Result<()> {
+    pub fn add(
+        &mut self,
+        item: &Item,
+        fl: u32,
+        meta: Option<&MetaOut>,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
         self.begin(out)?;
         let bytes = most_bytes(item, meta);
         if self.block.len == BLOCK || self.bytes + bytes > BLOCK_BYTES {
@@ -425,7 +483,12 @@ impl File {
 
     /// Encodes whole blocks in parallel. Returns the number of elements taken;
     /// the rest fits into one block.
-    pub fn add_blocks(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32, mut sink: impl FnMut(Vec<u8>) -> io::Result<()>) -> io::Result<usize> {
+    pub fn add_blocks(
+        &mut self,
+        list: &[(Item, GeomOut, Option<MetaOut>)],
+        fl: u32,
+        mut sink: impl FnMut(Vec<u8>) -> io::Result<()>,
+    ) -> io::Result<usize> {
         let mut out = Vec::new();
         self.begin(&mut out)?;
         self.end_block(&mut out)?;
@@ -445,18 +508,23 @@ impl File {
         }
         let limits = &self.limits;
         for section in blocks.chunks(SECTION) {
-            crate::exec::par_run(section, 2, |elems| {
-                if limits.expired() {
-                    return Err(io::Error::other(Interrupted));
-                }
-                let mut b = Block::default();
-                for (item, _, meta) in *elems {
-                    b.add(item, fl, meta.as_ref())?;
-                }
-                let mut out = Vec::new();
-                b.finish(&mut out)?;
-                Ok(out)
-            }, &mut sink)?;
+            crate::exec::par_run(
+                section,
+                2,
+                |elems| {
+                    if limits.expired() {
+                        return Err(io::Error::other(Interrupted));
+                    }
+                    let mut b = Block::default();
+                    for (item, _, meta) in *elems {
+                        b.add(item, fl, meta.as_ref())?;
+                    }
+                    let mut out = Vec::new();
+                    b.finish(&mut out)?;
+                    Ok(out)
+                },
+                &mut sink,
+            )?;
         }
         Ok(start)
     }
@@ -485,21 +553,55 @@ mod tests {
     type One = (Elem, Option<(Meta, Option<&'static str>)>);
 
     fn node(id: Id, lat: f64, lon: f64, tags: &[(&str, &str)]) -> Elem {
-        Elem::Node(Node { id, pos: Pt::from_ll(lat, lon), tags: Tags::from_pairs(tags.iter().copied()), expires: NOW })
+        Elem::Node(Node {
+            id,
+            pos: Pt::from_ll(lat, lon),
+            tags: Tags::from_pairs(tags.iter().copied()),
+            expires: NOW,
+        })
     }
 
     fn way(id: Id, nodes: Vec<Id>, tags: &[(&str, &str)]) -> Elem {
-        Elem::Way(Way { id, nodes, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, missing: false, expires: NOW })
+        Elem::Way(Way {
+            id,
+            nodes,
+            tags: Tags::from_pairs(tags.iter().copied()),
+            bbox: Rect::EMPTY,
+            missing: false,
+            expires: NOW,
+        })
     }
 
     fn relation(id: Id, members: Vec<(ElemType, Id, String)>, tags: &[(&str, &str)]) -> Elem {
-        let members = members.into_iter().map(|(mtype, id, role)| Member { mtype, id, role: role.into() }).collect();
-        Elem::Relation(Relation { id, members, tags: Tags::from_pairs(tags.iter().copied()), bbox: Rect::EMPTY, spatial: false, expires: NOW })
+        let members = members
+            .into_iter()
+            .map(|(mtype, id, role)| Member {
+                mtype,
+                id,
+                role: role.into(),
+            })
+            .collect();
+        Elem::Relation(Relation {
+            id,
+            members,
+            tags: Tags::from_pairs(tags.iter().copied()),
+            bbox: Rect::EMPTY,
+            spatial: false,
+            expires: NOW,
+        })
     }
 
     fn meta(n: u64) -> Option<(Meta, Option<&'static str>)> {
         let user = ["anna", "böb <\"&>", "用户", "a\nb"][n as usize % 4];
-        Some((Meta { version: 1 + n as u32 % 90, timestamp: 1_100_000_000 + n as i64 * 7919, changeset: n * n % 170_000_000, uid: (n * 31 % 20_000_000) as u32 }, Some(user)))
+        Some((
+            Meta {
+                version: 1 + n as u32 % 90,
+                timestamp: 1_100_000_000 + n as i64 * 7919,
+                changeset: n * n % 170_000_000,
+                uid: (n * 31 % 20_000_000) as u32,
+            },
+            Some(user),
+        ))
     }
 
     fn item(e: &Elem) -> Item<'_> {
@@ -514,7 +616,19 @@ mod tests {
     fn write(elems: &[One], fl: u32, batch: usize) -> io::Result<Vec<u8>> {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
-        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems.iter().map(|(e, m)| (item(e), GeomOut::default(), m.as_ref().map(|(meta, user)| MetaOut { meta: *meta, user: *user }))).collect();
+        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems
+            .iter()
+            .map(|(e, m)| {
+                (
+                    item(e),
+                    GeomOut::default(),
+                    m.as_ref().map(|(meta, user)| MetaOut {
+                        meta: *meta,
+                        user: *user,
+                    }),
+                )
+            })
+            .collect();
         if batch == 0 {
             for (i, g, m) in &list {
                 p.item(i, fl, g, m.as_ref())?;
@@ -530,7 +644,11 @@ mod tests {
 
     fn temp(bytes: &[u8]) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let f = std::env::temp_dir().join(format!("pbf-output-{}-{}.osm.pbf", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let f = std::env::temp_dir().join(format!(
+            "pbf-output-{}-{}.osm.pbf",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::write(&f, bytes).unwrap();
         f
     }
@@ -565,7 +683,12 @@ mod tests {
             assert_eq!(debug(&g.elem), debug(e));
             assert!(!g.delete);
             assert_eq!(g.meta, m.map(|m| m.0), "{}", debug(e));
-            assert_eq!(g.user.as_deref().unwrap_or(""), m.and_then(|m| m.1).unwrap_or(""), "{}", debug(e));
+            assert_eq!(
+                g.user.as_deref().unwrap_or(""),
+                m.and_then(|m| m.1).unwrap_or(""),
+                "{}",
+                debug(e)
+            );
         }
     }
 
@@ -573,10 +696,11 @@ mod tests {
     fn blocks(bytes: &[u8]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut at = 0;
-        let mut elements = BlobReader::new(bytes).filter_map(|b| match b.unwrap().decode().unwrap() {
-            BlobDecode::OsmData(d) => Some(d.elements().count()),
-            _ => None,
-        });
+        let mut elements =
+            BlobReader::new(bytes).filter_map(|b| match b.unwrap().decode().unwrap() {
+                BlobDecode::OsmData(d) => Some(d.elements().count()),
+                _ => None,
+            });
         while at < bytes.len() {
             let field = |b: &[u8], want: u64| {
                 let (mut i, mut found) = (0, 0);
@@ -621,24 +745,91 @@ mod tests {
     fn elements_come_back_as_written() {
         let long = "ü".repeat(255);
         let elems: Vec<One> = vec![
-            (node(1, 47.3769, 8.5417, &[("amenity", "cafe"), ("name", "Café \"Zürich\"\n<&>"), ("empty", "")]), meta(1)),
+            (
+                node(
+                    1,
+                    47.3769,
+                    8.5417,
+                    &[
+                        ("amenity", "cafe"),
+                        ("name", "Café \"Zürich\"\n<&>"),
+                        ("empty", ""),
+                    ],
+                ),
+                meta(1),
+            ),
             (node(12_345_678_901, -45.1234567, -12.7654321, &[]), meta(2)),
             (node(5, 90.0, 180.0, &[("k", "k")]), meta(3)),
             (node(6, -90.0, -180.0, &[("k\t", "\u{1}\u{7f}🚲")]), meta(4)),
             (node(7, 0.0, 179.9999999, &[(&long, &long)]), meta(5)),
-            (node(8, -1e-7, -1e-7, &[("", "no key"), ("both", "")]), meta(6)),
-            (node(i64::MAX as u64, 89.9999999, -179.9999999, &[]), meta(7)),
+            (
+                node(8, -1e-7, -1e-7, &[("", "no key"), ("both", "")]),
+                meta(6),
+            ),
+            (
+                node(i64::MAX as u64, 89.9999999, -179.9999999, &[]),
+                meta(7),
+            ),
             (node(1, 47.3769, 8.5417, &[]), meta(8)),
             (node(2, 1.0, 2.0, &[("a", "b")]), None),
             (node(3, 1.0, 2.0, &[("a", "b")]), meta(9)),
-            (node(4, 1.0, 2.0, &[]), Some((Meta { version: 3, timestamp: 1_200_000_000, changeset: 0, uid: 0 }, None))),
-            (way(1, vec![5, 6, 5, 1, i64::MAX as u64, 1], &[("highway", "path"), ("name", "a=b,c")]), meta(10)),
+            (
+                node(4, 1.0, 2.0, &[]),
+                Some((
+                    Meta {
+                        version: 3,
+                        timestamp: 1_200_000_000,
+                        changeset: 0,
+                        uid: 0,
+                    },
+                    None,
+                )),
+            ),
+            (
+                way(
+                    1,
+                    vec![5, 6, 5, 1, i64::MAX as u64, 1],
+                    &[("highway", "path"), ("name", "a=b,c")],
+                ),
+                meta(10),
+            ),
             (way(2, vec![], &[]), None),
             (way(i64::MAX as u64, vec![1], &[]), meta(u32::MAX as u64)),
             (node(9, 1.0, 2.0, &[]), None),
-            (relation(1, vec![(ElemType::Way, 1, "outer".into()), (ElemType::Node, i64::MAX as u64, "".into()), (ElemType::Relation, 1, "ïnner ".into()), (ElemType::Way, 1, "outer".into())], &[("type", "multipolygon")]), meta(11)),
+            (
+                relation(
+                    1,
+                    vec![
+                        (ElemType::Way, 1, "outer".into()),
+                        (ElemType::Node, i64::MAX as u64, "".into()),
+                        (ElemType::Relation, 1, "ïnner ".into()),
+                        (ElemType::Way, 1, "outer".into()),
+                    ],
+                    &[("type", "multipolygon")],
+                ),
+                meta(11),
+            ),
             (relation(2, vec![], &[]), None),
-            (relation(3, (0..40_000).map(|i| (if i % 3 == 0 { ElemType::Node } else { ElemType::Way }, 1_000_000 - i * 17, format!("role {}", i % 5_000))).collect(), &[("route", "bus")]), meta(12)),
+            (
+                relation(
+                    3,
+                    (0..40_000)
+                        .map(|i| {
+                            (
+                                if i % 3 == 0 {
+                                    ElemType::Node
+                                } else {
+                                    ElemType::Way
+                                },
+                                1_000_000 - i * 17,
+                                format!("role {}", i % 5_000),
+                            )
+                        })
+                        .collect(),
+                    &[("route", "bus")],
+                ),
+                meta(12),
+            ),
         ];
         for batch in [0, 1, 4, 100] {
             assert_same(&write(&elems, ALL, batch).unwrap(), &elems);
@@ -668,7 +859,15 @@ mod tests {
         let make = |i: u64| -> One {
             let name = format!("name {}", i * 7 % 5000);
             let tags = [("name", name.as_str()), ("n", "1")];
-            (node(i * 3 + 1, (i % 1800) as f64 / 10.0 - 90.0, (i % 3600) as f64 / 10.0 - 180.0, &tags[..i as usize % 3]), if i % 5000 == 4999 { None } else { meta(i) })
+            (
+                node(
+                    i * 3 + 1,
+                    (i % 1800) as f64 / 10.0 - 90.0,
+                    (i % 3600) as f64 / 10.0 - 180.0,
+                    &tags[..i as usize % 3],
+                ),
+                if i % 5000 == 4999 { None } else { meta(i) },
+            )
         };
         let elems: Vec<One> = (0..41_000).map(make).collect();
         let sizes = |b: &[u8]| blocks(b).iter().map(|b| b.0).collect::<Vec<_>>();
@@ -689,22 +888,81 @@ mod tests {
 
     #[test]
     fn blocks_end_by_size() {
-        let ways: Vec<One> = (1..=18_000).map(|i| (way(i, (0..if i % 1000 == 0 { 2_000 } else { 300 }).map(|k| (i * 7_919_777 + k * 104_729_131) % 12_000_000_000).collect(), &[]), None)).collect();
-        let roles: Vec<One> = (1..=12).map(|i| (relation(i, (0..3000).map(|k| (ElemType::Way, (k * 7_919_777_777) % 12_000_000_000, format!("{i}/{k}/{}", "r".repeat(1000)))).collect(), &[]), None)).collect();
-        for (elems, batch) in [(&ways, 64_000), (&ways, 1_000), (&roles, 64_000), (&roles, 1)] {
+        let ways: Vec<One> = (1..=18_000)
+            .map(|i| {
+                (
+                    way(
+                        i,
+                        (0..if i % 1000 == 0 { 2_000 } else { 300 })
+                            .map(|k| (i * 7_919_777 + k * 104_729_131) % 12_000_000_000)
+                            .collect(),
+                        &[],
+                    ),
+                    None,
+                )
+            })
+            .collect();
+        let roles: Vec<One> = (1..=12)
+            .map(|i| {
+                (
+                    relation(
+                        i,
+                        (0..3000)
+                            .map(|k| {
+                                (
+                                    ElemType::Way,
+                                    (k * 7_919_777_777) % 12_000_000_000,
+                                    format!("{i}/{k}/{}", "r".repeat(1000)),
+                                )
+                            })
+                            .collect(),
+                        &[],
+                    ),
+                    None,
+                )
+            })
+            .collect();
+        for (elems, batch) in [
+            (&ways, 64_000),
+            (&ways, 1_000),
+            (&roles, 64_000),
+            (&roles, 1),
+        ] {
             let b = write(elems, BODY, batch).unwrap();
             let sizes = blocks(&b);
             assert!(sizes.len() > elems.len() / BLOCK + 1, "{sizes:?}");
-            assert!(sizes.iter().all(|&(n, raw)| n <= BLOCK && raw <= BLOCK_BYTES), "{sizes:?}");
+            assert!(
+                sizes
+                    .iter()
+                    .all(|&(n, raw)| n <= BLOCK && raw <= BLOCK_BYTES),
+                "{sizes:?}"
+            );
             assert_same(&b, elems);
         }
-        let huge = |members: u64| -> One { (relation(77, (0..members).map(|k| (ElemType::Node, k, format!("{k}{}", "x".repeat(1000)))).collect(), &[]), None) };
+        let huge = |members: u64| -> One {
+            (
+                relation(
+                    77,
+                    (0..members)
+                        .map(|k| (ElemType::Node, k, format!("{k}{}", "x".repeat(1000))))
+                        .collect(),
+                    &[],
+                ),
+                None,
+            )
+        };
         let elems = [ways[0].clone(), huge(15_000), ways[1].clone()];
         let b = write(&elems, BODY, 3).unwrap();
-        assert_eq!(blocks(&b).iter().map(|b| b.0).collect::<Vec<_>>(), [1, 1, 1]);
+        assert_eq!(
+            blocks(&b).iter().map(|b| b.0).collect::<Vec<_>>(),
+            [1, 1, 1]
+        );
         assert_same(&b, &elems);
         let err = write(&[huge(34_000)], BODY, 1).unwrap_err().to_string();
-        assert!(err.contains("more than a block of a PBF file can hold"), "{err}");
+        assert!(
+            err.contains("more than a block of a PBF file can hold"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -717,18 +975,34 @@ mod tests {
             }
             p.footer().unwrap();
             let mut blobs = BlobReader::new(&p.w[..]);
-            let BlobDecode::OsmHeader(h) = blobs.next().unwrap().unwrap().decode().unwrap() else { panic!("not a header") };
-            assert!(blobs.next().is_none(), "a query without results has the header only");
+            let BlobDecode::OsmHeader(h) = blobs.next().unwrap().unwrap().decode().unwrap() else {
+                panic!("not a header")
+            };
+            assert!(
+                blobs.next().is_none(),
+                "a query without results has the header only"
+            );
             h
         };
-        let h = header("2026-12-22T08:00:00Z", Some((-47.13, -9.51, 47.1500001, 180.0)));
+        let h = header(
+            "2026-12-22T08:00:00Z",
+            Some((-47.13, -9.51, 47.1500001, 180.0)),
+        );
         assert_eq!(h.required_features(), ["OsmSchema-V0.6", "DenseNodes"]);
-        assert!(h.optional_features().is_empty(), "the elements are not sorted");
+        assert!(
+            h.optional_features().is_empty(),
+            "the elements are not sorted"
+        );
         assert_eq!(h.writing_program(), Some(GENERATOR));
         assert_eq!(h.source(), Some(COPYRIGHT));
         assert_eq!(h.osmosis_replication_timestamp(), Some(1_797_926_400));
         let b = h.bbox().unwrap();
-        for (got, want) in [(b.bottom, -47.13), (b.left, -9.51), (b.top, 47.1500001), (b.right, 180.0)] {
+        for (got, want) in [
+            (b.bottom, -47.13),
+            (b.left, -9.51),
+            (b.top, 47.1500001),
+            (b.right, 180.0),
+        ] {
             assert!((got - want).abs() < 1e-9, "{got} {want}");
         }
         let h = header("mock-up-init", Some((-20.0, 170.0, -10.0, -170.0)));
@@ -739,7 +1013,13 @@ mod tests {
     fn remark_leaves_the_file_out() {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
-        p.item(&item(&node(1, 1.0, 2.0, &[])), BODY, &GeomOut::default(), None).unwrap();
+        p.item(
+            &item(&node(1, 1.0, 2.0, &[])),
+            BODY,
+            &GeomOut::default(),
+            None,
+        )
+        .unwrap();
         p.remark("runtime error: first");
         p.remark("runtime error: second");
         p.footer().unwrap();
@@ -749,10 +1029,18 @@ mod tests {
 
     #[test]
     fn limits_stop_large_sets() {
-        let elems: Vec<One> = (1..=20_000).map(|i| (node(i, 1.0, 2.0, &[]), None)).collect();
-        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems.iter().map(|(e, _)| (item(e), GeomOut::default(), None)).collect();
+        let elems: Vec<One> = (1..=20_000)
+            .map(|i| (node(i, 1.0, 2.0, &[]), None))
+            .collect();
+        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems
+            .iter()
+            .map(|(e, _)| (item(e), GeomOut::default(), None))
+            .collect();
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
-        p.set_limits(&Limits { deadline: Some(std::time::Instant::now()), ..Default::default() });
+        p.set_limits(&Limits {
+            deadline: Some(std::time::Instant::now()),
+            ..Default::default()
+        });
         std::thread::sleep(std::time::Duration::from_millis(2));
         let e = p.items(&list, BODY).unwrap_err();
         assert!(crate::exec::fetch::is_interrupted(&e.into()));
@@ -780,17 +1068,36 @@ mod tests {
             ("if (1) { out; } else {\nout ids; }", "out ids"),
             ("retro (\"2020-01-01T00:00:00Z\") {\nout ids;}", "out ids"),
         ] {
-            let want = format!("line 2: static error: The selected output format does not support \"{name}\": ");
+            let want = format!(
+                "line 2: static error: The selected output format does not support \"{name}\": "
+            );
             let got = ask(&format!("[out:pbf];{stmt}")).unwrap_err();
             assert!(got.starts_with(&want), "{stmt}: {got}");
             assert_eq!(ask(&format!("[out:json];{stmt}")), Ok(()), "{stmt}");
         }
         for diff in ["diff", "adiff"] {
-            assert_eq!(ask(&format!("[out:pbf][{diff}:\"2020-01-01T00:00:00Z\"];node(1);out;")).unwrap_err(), "line 1: static error: The selected output format does not support the diff or adiff mode.");
+            assert_eq!(
+                ask(&format!(
+                    "[out:pbf][{diff}:\"2020-01-01T00:00:00Z\"];node(1);out;"
+                ))
+                .unwrap_err(),
+                "line 1: static error: The selected output format does not support the diff or adiff mode."
+            );
         }
-        assert_eq!(ask("[out:pbf(lz4)];node(1);out;").unwrap_err(), "line 1: parse error: ']' expected - '(' found.");
+        assert_eq!(
+            ask("[out:pbf(lz4)];node(1);out;").unwrap_err(),
+            "line 1: parse error: ']' expected - '(' found."
+        );
         assert!(ask("<osm-script output=\"pbf\"><id-query type=\"node\" ref=\"1\"/><print mode=\"ids_only\"/></osm-script>").unwrap_err().contains("\"out ids\""));
-        for q in ["out;", "out skel;", "out body qt 10;", "out meta asc;", "out;out skel;", "timeline(node,1);for(t[\"created\"]){retro(_.val){node(1);out meta;}}", "is_in(1,2);way(pivot);out;"] {
+        for q in [
+            "out;",
+            "out skel;",
+            "out body qt 10;",
+            "out meta asc;",
+            "out;out skel;",
+            "timeline(node,1);for(t[\"created\"]){retro(_.val){node(1);out meta;}}",
+            "is_in(1,2);way(pivot);out;",
+        ] {
             assert_eq!(ask(&format!("[out:pbf];node(1);{q}")), Ok(()), "{q}");
         }
     }

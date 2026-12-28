@@ -1,12 +1,14 @@
 //! The `out` statement (docs/spec/output.md §5–§7, §11).
 
-use super::{Abort, Engine};
 use super::geom::{way_vertices, way_vertices_by_state};
 use super::set::{HasId, Set, sort_by_place};
+use super::{Abort, Engine};
 use crate::geo::{BBox, Pt, Rect, ilon_of_x, lat_of, lon_of};
 use crate::model::*;
 use crate::output::flags::*;
-use crate::output::{GeomOut, Item, TagList, LatLon, MemberGeom, MetaOut, calc_bounds, combine_bounds, pbf};
+use crate::output::{
+    GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds, pbf,
+};
 use crate::ql::ast::{GeomMode, Order, OutFormat, OutMode, OutOpts};
 use anyhow::Result;
 use rustc_hash::FxHashMap as HashMap;
@@ -58,7 +60,13 @@ pub fn inside_clip(p: Pt, b: &BBox) -> bool {
     use crate::geo::{ilat, ilon};
     let (s, n, w, e) = (ilat(b.south), ilat(b.north), ilon(b.west), ilon(b.east));
     let lo = p.ilon();
-    s <= p.y && p.y <= n && if w <= e { w <= lo && lo <= e } else { lo >= w || lo <= e }
+    s <= p.y
+        && p.y <= n
+        && if w <= e {
+            w <= lo && lo <= e
+        } else {
+            lo >= w || lo <= e
+        }
 }
 
 /// Way positions inside a bbox, with the neighbours of segments that cross it.
@@ -67,8 +75,13 @@ pub fn clip_way(v: &[Option<Pt>], b: &BBox) -> Vec<Option<Pt>> {
     (0..n)
         .map(|i| {
             let p = v[i]?;
-            let seg = |a: Option<Pt>, c: Pt| a.is_some_and(|a| crate::geo::bbox_intersects(b, ll(a), ll(c)));
-            let keep = inside_clip(p, b) || (i > 0 && seg(v[i - 1], p)) || (i + 1 < n && v[i + 1].is_some_and(|nx| crate::geo::bbox_intersects(b, ll(p), ll(nx))));
+            let seg = |a: Option<Pt>, c: Pt| {
+                a.is_some_and(|a| crate::geo::bbox_intersects(b, ll(a), ll(c)))
+            };
+            let keep = inside_clip(p, b)
+                || (i > 0 && seg(v[i - 1], p))
+                || (i + 1 < n
+                    && v[i + 1].is_some_and(|nx| crate::geo::bbox_intersects(b, ll(p), ll(nx))));
             keep.then_some(p)
         })
         .collect()
@@ -82,7 +95,13 @@ pub fn clip_member_way(v: &[Option<Pt>], b: &BBox) -> Vec<Option<Pt>> {
     if !v.iter().any(|p| inside(*p)) {
         return Vec::new();
     }
-    (0..n).map(|i| (inside(v[i]) || (i > 0 && inside(v[i - 1])) || (i + 1 < n && inside(v[i + 1]))).then_some(v[i]).flatten()).collect()
+    (0..n)
+        .map(|i| {
+            (inside(v[i]) || (i > 0 && inside(v[i - 1])) || (i + 1 < n && inside(v[i + 1])))
+                .then_some(v[i])
+                .flatten()
+        })
+        .collect()
 }
 
 /// Geometry of a way for printing. `bb` and `center` are those of the nodes
@@ -131,7 +150,12 @@ fn box_geom(b: &Rect, fl: u32) -> GeomOut {
     if b.is_empty() {
         return g;
     }
-    let b = (lat_of(b.y0), lon_of(ilon_of_x(b.x0)), lat_of(b.y1), lon_of(ilon_of_x(b.x1)));
+    let b = (
+        lat_of(b.y0),
+        lon_of(ilon_of_x(b.x0)),
+        lat_of(b.y1),
+        lon_of(ilon_of_x(b.x1)),
+    );
     if fl & BOUNDS != 0 {
         g.bounds = Some(b);
     }
@@ -166,9 +190,16 @@ fn meta_window(metas: &[Option<Meta>], i: usize, len: usize, window: usize) -> &
 }
 
 /// What is printed for element `k` of a window: its meta data and user name.
-fn meta_out<'a>(mw: &[Option<Meta>], k: usize, users: &'a HashMap<u32, String>) -> Option<MetaOut<'a>> {
+fn meta_out<'a>(
+    mw: &[Option<Meta>],
+    k: usize,
+    users: &'a HashMap<u32, String>,
+) -> Option<MetaOut<'a>> {
     let m = (*mw.get(k)?)?;
-    Some(MetaOut { meta: m, user: users.get(&m.uid).map(|s| s.as_str()) })
+    Some(MetaOut {
+        meta: m,
+        user: users.get(&m.uid).map(|s| s.as_str()),
+    })
 }
 
 /// Options shared by all groups of one out statement.
@@ -215,13 +246,19 @@ impl Print<'_> {
         if BOXES_OFF.get() {
             return Geometry::Read;
         }
-        if self.fl & GEOMETRY == 0 && expires == NOW { Geometry::Box } else { Geometry::Read }
+        if self.fl & GEOMETRY == 0 && expires == NOW {
+            Geometry::Box
+        } else {
+            Geometry::Read
+        }
     }
 
     fn relation_geometry(&self, r: &Relation) -> Geometry {
         match self.geometry(r.expires) {
             // rel_geom treats a wider box as one across the antimeridian.
-            Geometry::Box if !r.bbox.is_empty() && r.bbox.x1 - r.bbox.x0 >= 1_790_000_000 => Geometry::Read,
+            Geometry::Box if !r.bbox.is_empty() && r.bbox.x1 - r.bbox.x0 >= 1_790_000_000 => {
+                Geometry::Read
+            }
             source => source,
         }
     }
@@ -255,7 +292,10 @@ fn window_size(format: &OutFormat, s: &Set, remaining: u64) -> Result<usize> {
         return Ok(WINDOW);
     }
     if ((s.nodes.len() + s.ways.len() + s.rels.len()) as u64) < remaining {
-        for (found, what) in [(!s.areas.is_empty(), "areas"), (!s.derived.is_empty(), "derived elements")] {
+        for (found, what) in [
+            (!s.areas.is_empty(), "areas"),
+            (!s.derived.is_empty(), "derived elements"),
+        ] {
             if found {
                 return Err(Abort(pbf::no_place_for(what)).into());
             }
@@ -275,7 +315,8 @@ impl<'s, W: Write> Engine<'s, W> {
             return self.print_count(s, fl);
         }
         let mut out = Print {
-            fl, remaining,
+            fl,
+            remaining,
             window: window_size(self.p.format(), s, remaining)?,
             qt: o.order == Order::Quadtile,
             clip: o.geom_bbox.as_ref(),
@@ -300,12 +341,26 @@ impl<'s, W: Write> Engine<'s, W> {
             total += s.areas.len();
         }
         tags.push(("total".to_string(), total.to_string()));
-        self.p.item(&Item::Derived { tname: "count", id: 0, tags: TagList::Pairs(&tags) }, fl, &GeomOut::default(), None)?;
+        self.p.item(
+            &Item::Derived {
+                tname: "count",
+                id: 0,
+                tags: TagList::Pairs(&tags),
+            },
+            fl,
+            &GeomOut::default(),
+            None,
+        )?;
         Ok(())
     }
 
     fn window_meta<'a, T: crate::update::Stored>(
-        &self, out: &Print, all: &[&T], i: usize, len: usize, metas: &'a mut Vec<Option<Meta>>,
+        &self,
+        out: &Print,
+        all: &[&T],
+        i: usize,
+        len: usize,
+        metas: &'a mut Vec<Option<Meta>>,
     ) -> Result<(&'a [Option<Meta>], HashMap<u32, String>)> {
         if out.fl & META != 0 && i % meta_windows(out.window) == 0 {
             *metas = self.print_meta(meta_span(all, i, out.window))?;
@@ -314,8 +369,17 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok((mw, self.users_for(mw.iter().flatten())?))
     }
 
-    fn write_window<'a>(&mut self, items: impl Iterator<Item = (Item<'a>, GeomOut)>, fl: u32, mw: &[Option<Meta>], users: &HashMap<u32, String>) -> Result<()> {
-        let list: Vec<_> = items.enumerate().map(|(k, (item, geom))| (item, geom, meta_out(mw, k, users))).collect();
+    fn write_window<'a>(
+        &mut self,
+        items: impl Iterator<Item = (Item<'a>, GeomOut)>,
+        fl: u32,
+        mw: &[Option<Meta>],
+        users: &HashMap<u32, String>,
+    ) -> Result<()> {
+        let list: Vec<_> = items
+            .enumerate()
+            .map(|(k, (item, geom))| (item, geom, meta_out(mw, k, users)))
+            .collect();
         self.p.items(&list, fl)?;
         self.check()
     }
@@ -342,7 +406,10 @@ impl<'s, W: Write> Engine<'s, W> {
                 let g = match out.geometry(w.expires) {
                     Geometry::Skip => GeomOut::default(),
                     Geometry::Box => box_geom(&w.bbox, out.fl),
-                    Geometry::Read => points.take(w).map(|v| way_geom(&v, out.fl, out.clip)).unwrap_or_default(),
+                    Geometry::Read => points
+                        .take(w)
+                        .map(|v| way_geom(&v, out.fl, out.clip))
+                        .unwrap_or_default(),
                 };
                 (Item::Way(w), g)
             });
@@ -352,7 +419,11 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn print_way_points(&self, win: &[&Way], out: &Print) -> Result<WayPoints> {
-        let open: Vec<_> = win.iter().copied().filter(|w| out.geometry(w.expires) == Geometry::Read).collect();
+        let open: Vec<_> = win
+            .iter()
+            .copied()
+            .filter(|w| out.geometry(w.expires) == Geometry::Read)
+            .collect();
         if open.is_empty() {
             return Ok(WayPoints::ById(HashMap::default()));
         }
@@ -368,8 +439,16 @@ impl<'s, W: Write> Engine<'s, W> {
         for (i, win) in rels.chunks(out.window).enumerate() {
             let _scope = self.f.limits.mem_scope();
             let (mw, users) = self.window_meta(out, &rels, i, win.len(), &mut metas)?;
-            let open: Vec<_> = win.iter().copied().filter(|r| out.relation_geometry(r) == Geometry::Read).collect();
-            let (npos, wverts) = if open.is_empty() { Default::default() } else { self.member_geometry(&open)? };
+            let open: Vec<_> = win
+                .iter()
+                .copied()
+                .filter(|r| out.relation_geometry(r) == Geometry::Read)
+                .collect();
+            let (npos, wverts) = if open.is_empty() {
+                Default::default()
+            } else {
+                self.member_geometry(&open)?
+            };
             let items = win.iter().map(|r| {
                 let g = match out.relation_geometry(r) {
                     Geometry::Skip => GeomOut::default(),
@@ -392,7 +471,16 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             out.limit(&mut areas);
             for a in areas {
-                self.p.item(&Item::Derived { tname: "area", id: a.id, tags: TagList::Sorted(&a.tags) }, fl, &GeomOut::default(), None)?;
+                self.p.item(
+                    &Item::Derived {
+                        tname: "area",
+                        id: a.id,
+                        tags: TagList::Sorted(&a.tags),
+                    },
+                    fl,
+                    &GeomOut::default(),
+                    None,
+                )?;
             }
         }
 
@@ -403,18 +491,36 @@ impl<'s, W: Write> Engine<'s, W> {
         derived.sort_by_key(|d| d.id);
         out.limit(&mut derived);
         for d in derived {
-            let g = GeomOut { derived: d.geom.clone(), ..Default::default() };
-            self.p.item(&Item::Derived { tname: &d.tname, id: d.id, tags: TagList::Pairs(&d.tags) }, fl, &g, None)?;
+            let g = GeomOut {
+                derived: d.geom.clone(),
+                ..Default::default()
+            };
+            self.p.item(
+                &Item::Derived {
+                    tname: &d.tname,
+                    id: d.id,
+                    tags: TagList::Pairs(&d.tags),
+                },
+                fl,
+                &g,
+                None,
+            )?;
         }
         Ok(())
     }
 
     fn print_meta<T: crate::update::Stored>(&self, elems: &[&T]) -> Result<Vec<Option<Meta>>> {
         if !self.f.has_read_history() || elems.iter().all(|e| e.expires() == NOW) {
-            return self.f.meta_in_order(T::KIND, &elems.iter().map(|e| (e.cell(), e.id())).collect::<Vec<_>>());
+            return self.f.meta_in_order(
+                T::KIND,
+                &elems.iter().map(|e| (e.cell(), e.id())).collect::<Vec<_>>(),
+            );
         }
         let metas = self.f.metas_of(elems)?;
-        Ok(elems.iter().map(|e| metas.get(&e.set_key()).copied()).collect())
+        Ok(elems
+            .iter()
+            .map(|e| metas.get(&e.set_key()).copied())
+            .collect())
     }
 
     fn users_for<'m>(&self, metas: impl Iterator<Item = &'m Meta>) -> Result<HashMap<u32, String>> {
@@ -430,7 +536,10 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     /// The positions of the member nodes and of the nodes of the member ways.
-    pub fn member_geometry(&self, rels: &[&Relation]) -> Result<(HashMap<Id, Pt>, HashMap<Id, Vec<Option<Pt>>>)> {
+    pub fn member_geometry(
+        &self,
+        rels: &[&Relation],
+    ) -> Result<(HashMap<Id, Pt>, HashMap<Id, Vec<Option<Pt>>>)> {
         let mut nids = Vec::new();
         let mut wids = Vec::new();
         for r in rels {
@@ -449,7 +558,13 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 }
 
-fn rel_geom(r: &Relation, fl: u32, clip: Option<&BBox>, npos: &HashMap<Id, Pt>, wverts: &HashMap<Id, Vec<Option<Pt>>>) -> GeomOut {
+fn rel_geom(
+    r: &Relation,
+    fl: u32,
+    clip: Option<&BBox>,
+    npos: &HashMap<Id, Pt>,
+    wverts: &HashMap<Id, Vec<Option<Pt>>>,
+) -> GeomOut {
     let mut g = GeomOut::default();
     // empty if the way is missing
     let way_pts = |id: Id| wverts.get(&id).map_or(&[][..], |v| v);
@@ -459,7 +574,10 @@ fn rel_geom(r: &Relation, fl: u32, clip: Option<&BBox>, npos: &HashMap<Id, Pt>, 
         for m in &r.members {
             match m.mtype {
                 ElemType::Node => {
-                    let p = npos.get(&m.id).copied().filter(|p| clip.is_none_or(|b| inside_clip(*p, b)));
+                    let p = npos
+                        .get(&m.id)
+                        .copied()
+                        .filter(|p| clip.is_none_or(|b| inside_clip(*p, b)));
                     if let Some(p) = p {
                         let q = ll(p);
                         parts.push((q.0, q.1, q.0, q.1));
@@ -470,7 +588,10 @@ fn rel_geom(r: &Relation, fl: u32, clip: Option<&BBox>, npos: &HashMap<Id, Pt>, 
                     let v = way_pts(m.id);
                     let pts: Vec<Option<LatLon>> = match clip {
                         None => v.iter().map(|p| p.map(ll)).collect(),
-                        Some(b) => clip_member_way(v, b).into_iter().map(|p| p.map(ll)).collect(),
+                        Some(b) => clip_member_way(v, b)
+                            .into_iter()
+                            .map(|p| p.map(ll))
+                            .collect(),
                     };
                     let valid: Vec<LatLon> = pts.iter().flatten().copied().collect();
                     if let Some(b) = calc_bounds(valid.iter()) {
@@ -494,7 +615,9 @@ fn rel_geom(r: &Relation, fl: u32, clip: Option<&BBox>, npos: &HashMap<Id, Pt>, 
             _ => {}
         }
     }
-    let Some(mut b) = plain_minmax(&pts) else { return g };
+    let Some(mut b) = plain_minmax(&pts) else {
+        return g;
+    };
     if b.3 - b.1 >= 180.0 {
         let mut minlon = 200.0f64;
         let mut maxlon = -200.0f64;

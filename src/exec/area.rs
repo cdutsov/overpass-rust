@@ -2,12 +2,17 @@
 //! `pivot` (docs/spec/areas.md).
 
 use super::Engine;
-use super::areageom::{self, Block, HIT, IC, INTERSECT, RelPos, TOGGLE_EAST, TOGGLE_WEST, Tilewise};
+use super::areageom::{
+    self, Block, HIT, IC, INTERSECT, RelPos, TOGGLE_EAST, TOGGLE_WEST, Tilewise,
+};
 use super::eval::{Cx, El, Evaluator};
+use super::fetch::{ranges_for, ranges_for_many};
 use super::query::Plan;
 use super::set::{Set, sort_dedup};
-use super::fetch::{ranges_for, ranges_for_many};
-use crate::geo::{Cell, CodeRange, MAX_LEVEL, Pt, Rect, cell_in_ranges, ilat, ilon, level_ranges, level_ranges_many, merge_ranges};
+use crate::geo::{
+    Cell, CodeRange, MAX_LEVEL, Pt, Rect, cell_in_ranges, ilat, ilon, level_ranges,
+    level_ranges_many, merge_ranges,
+};
 use crate::model::*;
 use crate::store::Kind;
 use anyhow::Result;
@@ -127,7 +132,12 @@ fn tile_rows(tiles: &[u32]) -> Vec<Rect> {
         let (ty, tx) = ((k >> 32) as u32, k as u32);
         let r = tile_rect(crate::geo::morton(ty, tx));
         if let (Some(l), Some((ly, lx))) = (out.last_mut(), last) {
-            if ly == ty && lx + 16 == tx && l.y0 == r.y0 && l.y1 == r.y1 && r.x0 == l.x1.wrapping_add(1) {
+            if ly == ty
+                && lx + 16 == tx
+                && l.y0 == r.y0
+                && l.y1 == r.y1
+                && r.x0 == l.x1.wrapping_add(1)
+            {
                 l.x1 = r.x1;
                 last = Some((ty, tx));
                 continue;
@@ -150,7 +160,10 @@ fn is_closed(w: &Way) -> bool {
 /// Whether the box holds one of the points, which are sorted by `y`.
 fn holds_any(b: &Rect, pts: &[Pt]) -> bool {
     let from = pts.partition_point(|p| p.y < b.y0);
-    pts[from..].iter().take_while(|p| p.y <= b.y1).any(|p| b.contains(*p))
+    pts[from..]
+        .iter()
+        .take_while(|p| p.y <= b.y1)
+        .any(|p| b.contains(*p))
 }
 
 #[cfg(test)]
@@ -168,7 +181,8 @@ fn bulge_rect(g: &[IC]) -> Rect {
     let mut r = Rect::point(pts[0]);
     for w in pts.windows(2) {
         r.extend(w[1]);
-        let (lo, hi) = crate::geo::Segment::new(w[0].lat(), w[0].lon(), w[1].lat(), w[1].lon()).lat_extent();
+        let (lo, hi) =
+            crate::geo::Segment::new(w[0].lat(), w[0].lon(), w[1].lat(), w[1].lon()).lat_extent();
         r.extend(Pt::from_ll((lo - 1e-4).max(-90.0), w[0].lon()));
         r.extend(Pt::from_ll((hi + 1e-4).min(90.0), w[0].lon()));
     }
@@ -203,13 +217,44 @@ fn ring_rects(g: &[IC]) -> Vec<Rect> {
     }
     let x = |ilon: i64| crate::geo::x_of_ilon(ilon as i32);
     if u != g[0].1 as i64 {
-        vec![Rect { y0: r.y0 & !0xffff, x0: 0, y1: u32::MAX, x1: u32::MAX }]
+        vec![Rect {
+            y0: r.y0 & !0xffff,
+            x0: 0,
+            y1: u32::MAX,
+            x1: u32::MAX,
+        }]
     } else if hi - lo >= 2 * HALF {
-        vec![Rect { x0: 0, x1: u32::MAX, ..r }]
+        vec![Rect {
+            x0: 0,
+            x1: u32::MAX,
+            ..r
+        }]
     } else if hi > HALF {
-        vec![Rect { x0: x(lo), x1: x(HALF), ..r }, Rect { x0: x(-HALF), x1: x(hi - 2 * HALF), ..r }]
+        vec![
+            Rect {
+                x0: x(lo),
+                x1: x(HALF),
+                ..r
+            },
+            Rect {
+                x0: x(-HALF),
+                x1: x(hi - 2 * HALF),
+                ..r
+            },
+        ]
     } else if lo < -HALF {
-        vec![Rect { x0: x(lo + 2 * HALF), x1: x(HALF), ..r }, Rect { x0: x(-HALF), x1: x(hi), ..r }]
+        vec![
+            Rect {
+                x0: x(lo + 2 * HALF),
+                x1: x(HALF),
+                ..r
+            },
+            Rect {
+                x0: x(-HALF),
+                x1: x(hi),
+                ..r
+            },
+        ]
     } else {
         vec![r]
     }
@@ -224,7 +269,12 @@ fn arc_bulge(width: u64) -> u32 {
 fn tile_rect(tile: u32) -> Rect {
     let (s, w) = areageom::tile_sw(tile);
     let p = Pt::from_ilat_ilon(s, w);
-    Rect { y0: p.y, x0: p.x, y1: p.y.saturating_add(0xfffff), x1: p.x.saturating_add(0xfffff) }
+    Rect {
+        y0: p.y,
+        x0: p.x,
+        y1: p.y.saturating_add(0xfffff),
+        x1: p.x.saturating_add(0xfffff),
+    }
 }
 
 /// Block tiles of the DB areas of a clause up to which its rectangles
@@ -265,7 +315,10 @@ impl AreaDb {
     /// north of that end, away from any segment: such an area keeps its
     /// block tiles (None, no inside tiles). `check` is called per block
     /// tile (deadline).
-    fn fine_rects(&self, check: impl Fn() -> Result<()>) -> Result<(Option<Vec<Rect>>, FxHashMap<u32, [u16; 16]>)> {
+    fn fine_rects(
+        &self,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<(Option<Vec<Rect>>, FxHashMap<u32, [u16; 16]>)> {
         let mut inside: FxHashMap<u32, [u16; 16]> = FxHashMap::default();
         if self.tiles.is_empty() || self.tiles.len() > FINE_TILES {
             return Ok((None, inside));
@@ -275,7 +328,9 @@ impl AreaDb {
         let mut kept = 0usize;
         for (tile, areas) in self.tiles.iter() {
             // every tile is read here: on-demand areas have more tiles
-            let Some(areas) = areas.get() else { return Ok((None, FxHashMap::default())) };
+            let Some(areas) = areas.get() else {
+                return Ok((None, FxHashMap::default()));
+            };
             check()?;
             let (south, west) = areageom::tile_sw(tile);
             let (south, west) = (south as i64, west as i64);
@@ -285,7 +340,11 @@ impl AreaDb {
                     if let (Some(&f), Some(&l)) = (b.pts.first(), b.pts.last()) {
                         for e in [f, l] {
                             let (la, lo) = (e.0 as i64, e.1 as i64);
-                            if la != south + 0xfffff && lo != west && lo != west + 0xfffff && e.1.unsigned_abs() != 1_800_000_000 {
+                            if la != south + 0xfffff
+                                && lo != west
+                                && lo != west + 0xfffff
+                                && e.1.unsigned_abs() != 1_800_000_000
+                            {
                                 ends.push(e);
                             }
                         }
@@ -302,7 +361,10 @@ impl AreaDb {
                     return false;
                 }
                 let sub = |v: i64, base: i64| ((v - base) >> 16).clamp(0, 15) as usize;
-                let (r0, r1) = (sub(lat0 - FINE_MARGIN, south), sub(lat1 + FINE_MARGIN, south));
+                let (r0, r1) = (
+                    sub(lat0 - FINE_MARGIN, south),
+                    sub(lat1 + FINE_MARGIN, south),
+                );
                 let (c0, c1) = (sub(lon0 - FINE_MARGIN, west), sub(lon1 + FINE_MARGIN, west));
                 let bits = (((1u32 << (c1 - c0 + 1)) - 1) << c0) as u16;
                 for row in &mut rows[r0..=r1] {
@@ -319,7 +381,12 @@ impl AreaDb {
                     }
                     for w in b.pts.windows(2) {
                         let (p, q) = (w[0], w[1]);
-                        if !mark(p.0.min(q.0) as i64, p.0.max(q.0) as i64, p.1.min(q.1) as i64, p.1.max(q.1) as i64) {
+                        if !mark(
+                            p.0.min(q.0) as i64,
+                            p.0.max(q.0) as i64,
+                            p.1.min(q.1) as i64,
+                            p.1.max(q.1) as i64,
+                        ) {
                             return Ok((None, FxHashMap::default()));
                         }
                     }
@@ -329,7 +396,10 @@ impl AreaDb {
             for (r, row) in rows.iter_mut().enumerate() {
                 for c in 0..16 {
                     if *row >> c & 1 == 0 {
-                        let centre = ((south + ((r as i64) << 16) + 0x8000) as u32, (west + ((c as i64) << 16) + 0x8000) as i32);
+                        let centre = (
+                            (south + ((r as i64) << 16) + 0x8000) as u32,
+                            (west + ((c as i64) << 16) + 0x8000) as i32,
+                        );
                         if self.point(centre, true) == Some(true) {
                             *row |= 1 << c;
                             whole[r] |= 1 << c;
@@ -366,7 +436,12 @@ impl AreaDb {
                             next.push(*o);
                         }
                         None => {
-                            out.push(Rect { y0: origin.y + ((r as u32) << 16), x0: origin.x + ((c0 as u32) << 16), y1: origin.y + ((r as u32) << 16) + 0xffff, x1: origin.x + ((c1 as u32) << 16) + 0xffff });
+                            out.push(Rect {
+                                y0: origin.y + ((r as u32) << 16),
+                                x0: origin.x + ((c0 as u32) << 16),
+                                y1: origin.y + ((r as u32) << 16) + 0xffff,
+                                x1: origin.x + ((c1 as u32) << 16) + 0xffff,
+                            });
                             next.push((c0, c1, at));
                         }
                     }
@@ -384,9 +459,24 @@ impl AreaDb {
 
     /// The areas with their rectangles and inside tiles; `rects`: the
     /// block tiles. Also tells whether the rectangles follow the node tiles.
-    fn build(tiles: BTreeMap<u32, TileBlocks>, rects: Vec<Rect>, check: impl Fn() -> Result<()>) -> Result<(AreaDb, bool)> {
-        let (keys, slots) = tiles.into_iter().map(|(t, blocks)| (t, std::sync::OnceLock::from(blocks))).unzip();
-        let mut db = AreaDb { tiles: Tiles { keys, slots }, pending: Vec::new(), by_tile: std::sync::OnceLock::from(rects.clone()), rects, inside: FxHashMap::default(), node_ranges: Default::default(), way_ranges: Default::default() };
+    fn build(
+        tiles: BTreeMap<u32, TileBlocks>,
+        rects: Vec<Rect>,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<(AreaDb, bool)> {
+        let (keys, slots) = tiles
+            .into_iter()
+            .map(|(t, blocks)| (t, std::sync::OnceLock::from(blocks)))
+            .unzip();
+        let mut db = AreaDb {
+            tiles: Tiles { keys, slots },
+            pending: Vec::new(),
+            by_tile: std::sync::OnceLock::from(rects.clone()),
+            rects,
+            inside: FxHashMap::default(),
+            node_ranges: Default::default(),
+            way_ranges: Default::default(),
+        };
         let (fine, inside) = db.fine_rects(check)?;
         db.inside = inside;
         let is_fine = fine.is_some();
@@ -403,13 +493,22 @@ impl AreaDb {
     fn on_demand(pending: Vec<(u32, u32)>, tiles: Vec<u32>) -> AreaDb {
         let rects = tile_rows(&tiles);
         let slots = tiles.iter().map(|_| std::sync::OnceLock::new()).collect();
-        AreaDb { tiles: Tiles { keys: tiles, slots }, pending, by_tile: Default::default(), rects, inside: FxHashMap::default(), node_ranges: Default::default(), way_ranges: Default::default() }
+        AreaDb {
+            tiles: Tiles { keys: tiles, slots },
+            pending,
+            by_tile: Default::default(),
+            rects,
+            inside: FxHashMap::default(),
+            node_ranges: Default::default(),
+            way_ranges: Default::default(),
+        }
     }
 
     /// The block tiles as rectangles, one per area and tile: what a clause
     /// with closed ways beside the DB areas takes for its candidates.
     fn tile_rects(&self) -> &[Rect] {
-        self.by_tile.get_or_init(|| self.pending.iter().map(|&(t, _)| tile_rect(t)).collect())
+        self.by_tile
+            .get_or_init(|| self.pending.iter().map(|&(t, _)| tile_rect(t)).collect())
     }
 
     /// Cell ranges where elements of the kind that may pass a test against
@@ -417,8 +516,20 @@ impl AreaDb {
     fn ranges(&self, kind: Kind) -> &[CodeRange] {
         match kind {
             // rows of tiles give the ranges of the tiles (`ranges_for_many`)
-            Kind::Node => self.node_ranges.get_or_init(|| if self.lazy() { ranges_for_many(Kind::Node, &self.rects) } else { ranges_for(Kind::Node, &self.rects) }),
-            _ => self.way_ranges.get_or_init(|| if self.lazy() { ranges_for_many(Kind::Way, &self.rects) } else { ranges_for(Kind::Way, &self.rects) }),
+            Kind::Node => self.node_ranges.get_or_init(|| {
+                if self.lazy() {
+                    ranges_for_many(Kind::Node, &self.rects)
+                } else {
+                    ranges_for(Kind::Node, &self.rects)
+                }
+            }),
+            _ => self.way_ranges.get_or_init(|| {
+                if self.lazy() {
+                    ranges_for_many(Kind::Way, &self.rects)
+                } else {
+                    ranges_for(Kind::Way, &self.rects)
+                }
+            }),
         }
     }
 
@@ -430,14 +541,20 @@ impl AreaDb {
     /// Reads the blocks of the given tiles that are not read yet. Only on
     /// the query thread (the transaction belongs to it); the tests on the
     /// pool see a tile as read or not (`blocks`).
-    fn load(&self, snap: &crate::store::Snapshot, tiles: impl IntoIterator<Item = u32>) -> Result<()> {
+    fn load(
+        &self,
+        snap: &crate::store::Snapshot,
+        tiles: impl IntoIterator<Item = u32>,
+    ) -> Result<()> {
         let mut last = None;
         for t in tiles {
             if last == Some(t) {
                 continue;
             }
             last = Some(t);
-            let Some(slot) = self.tiles.get(t) else { continue };
+            let Some(slot) = self.tiles.get(t) else {
+                continue;
+            };
             if slot.get().is_some() {
                 continue;
             }
@@ -458,7 +575,13 @@ impl AreaDb {
     /// Reads every tile not read yet.
     fn load_all(&self, snap: &crate::store::Snapshot) -> Result<()> {
         if self.lazy() {
-            self.load(snap, self.tiles.iter().filter(|(_, slot)| slot.get().is_none()).map(|(t, _)| t))?;
+            self.load(
+                snap,
+                self.tiles
+                    .iter()
+                    .filter(|(_, slot)| slot.get().is_none())
+                    .map(|(t, _)| t),
+            )?;
         }
         Ok(())
     }
@@ -501,7 +624,8 @@ impl AreaCtx {
     /// the input set and the rectangles. What keeping the clause for the
     /// statements after it costs (`Engine::shared_area_ctx`).
     pub fn kept_bytes(&self) -> u64 {
-        let rects = (self.rects.capacity() + self.implicit_rects.capacity()) * std::mem::size_of::<Rect>();
+        let rects =
+            (self.rects.capacity() + self.implicit_rects.capacity()) * std::mem::size_of::<Rect>();
         self.implicit.approx_bytes() + rects as u64
     }
 
@@ -517,7 +641,14 @@ impl AreaCtx {
         if (ty1 - ty0 + 1) as u64 * (tx1 - tx0 + 1) as u64 > 64 {
             return false;
         }
-        (ty0..=ty1).all(|ty| (tx0..=tx1).all(|tx| self.db.inside.get(&(crate::geo::morton(ty, tx) & 0xffff_ff00)).is_some_and(|rows| rows[(ty & 15) as usize] >> (tx & 15) & 1 == 1)))
+        (ty0..=ty1).all(|ty| {
+            (tx0..=tx1).all(|tx| {
+                self.db
+                    .inside
+                    .get(&(crate::geo::morton(ty, tx) & 0xffff_ff00))
+                    .is_some_and(|rows| rows[(ty & 15) as usize] >> (tx & 15) & 1 == 1)
+            })
+        })
     }
 
     /// Whether the clause holds closed ways (implicit areas), whose way test
@@ -544,7 +675,15 @@ impl AreaCtx {
         let mut out = ranges_for(Kind::Way, self.db.tile_rects());
         for level in 0..=MAX_LEVEL {
             let m = arc_bulge(1u64 << (32 - level as u32));
-            let grown: Vec<Rect> = self.implicit_rects.iter().map(|r| Rect { y0: r.y0.saturating_sub(m), y1: r.y1.saturating_add(m), ..*r }).collect();
+            let grown: Vec<Rect> = self
+                .implicit_rects
+                .iter()
+                .map(|r| Rect {
+                    y0: r.y0.saturating_sub(m),
+                    y1: r.y1.saturating_add(m),
+                    ..*r
+                })
+                .collect();
             out.extend(level_ranges_many(level, &grown, true));
         }
         std::borrow::Cow::Owned(merge_ranges(out))
@@ -613,11 +752,15 @@ impl AreaCtx {
         areageom::add_way_to_blocks(geom, &mut pieces);
         let mut verts: BTreeMap<u32, Vec<IC>> = BTreeMap::new();
         for p in geom {
-            verts.entry(areageom::block_tile(p.0, p.1)).or_default().push(*p);
+            verts
+                .entry(areageom::block_tile(p.0, p.1))
+                .or_default()
+                .push(*p);
         }
         // Only the way's own tiles can decide; the result is an OR, so the
         // order of the tiles does not matter.
-        let way_tiles: std::collections::BTreeSet<u32> = verts.keys().chain(pieces.keys()).copied().collect();
+        let way_tiles: std::collections::BTreeSet<u32> =
+            verts.keys().chain(pieces.keys()).copied().collect();
         for tile in &way_tiles {
             let areas = self.db.blocks(*tile)?;
             if areas.is_empty() {
@@ -704,7 +847,13 @@ impl<'s, W: Write> Engine<'s, W> {
         // The blocks and rectangles of the last set of areas are kept for
         // the query: a union of statements over one area builds them once.
         let key: Vec<Id> = areas.iter().map(|a| a.id).collect();
-        let kept = self.f.area_db.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, db)| db.clone());
+        let kept = self
+            .f
+            .area_db
+            .borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, db)| db.clone());
         let db = match kept {
             Some(db) => db,
             None => {
@@ -721,7 +870,10 @@ impl<'s, W: Write> Engine<'s, W> {
                 #[cfg(test)]
                 let on_demand = all.len() > ON_DEMAND_OVER.get().unwrap_or(FINE_TILES);
                 let db = if on_demand {
-                    let mut pending: Vec<(u32, u32)> = areas.iter().flat_map(|a| a.used.iter().map(|&t| (t, a.id as u32))).collect();
+                    let mut pending: Vec<(u32, u32)> = areas
+                        .iter()
+                        .flat_map(|a| a.used.iter().map(|&t| (t, a.id as u32)))
+                        .collect();
                     pending.sort_unstable();
                     pending.dedup();
                     AreaDb::on_demand(pending, all)
@@ -733,7 +885,10 @@ impl<'s, W: Write> Engine<'s, W> {
                             if let Some(b) = self.f.snap.area_blocks(t, a.id as u32)? {
                                 #[cfg(test)]
                                 TILES_READ.set(TILES_READ.get() + 1);
-                                tiles.entry(t).or_default().push((a.id as u32, b.into_iter().map(Block::new).collect()));
+                                tiles
+                                    .entry(t)
+                                    .or_default()
+                                    .push((a.id as u32, b.into_iter().map(Block::new).collect()));
                                 rects.push(tile_rect(t));
                             }
                         }
@@ -751,9 +906,18 @@ impl<'s, W: Write> Engine<'s, W> {
         // of the closed ways do not hold all their test passes (ways over
         // degrees), and the nodes found beyond them are those in the block
         // tiles of the DB areas, as before.
-        let db_rects = if implicit_rects.is_empty() { &db.rects[..] } else { db.tile_rects() };
+        let db_rects = if implicit_rects.is_empty() {
+            &db.rects[..]
+        } else {
+            db.tile_rects()
+        };
         let rects = db_rects.iter().chain(&implicit_rects).copied().collect();
-        Ok(AreaCtx { db, implicit, implicit_rects, rects })
+        Ok(AreaCtx {
+            db,
+            implicit,
+            implicit_rects,
+            rects,
+        })
     }
 
     /// The point test against the DB areas of the clause; the tile of the
@@ -763,7 +927,8 @@ impl<'s, W: Write> Engine<'s, W> {
             return Ok(inside);
         }
         ctx.db.load(self.f.snap, [areageom::block_tile(p.0, p.1)])?;
-        ctx.db_point_read(p, add_border).ok_or_else(|| anyhow::anyhow!("area tile not read"))
+        ctx.db_point_read(p, add_border)
+            .ok_or_else(|| anyhow::anyhow!("area tile not read"))
     }
 
     pub fn area_keep_nodes(&self, ctx: &AreaCtx, nodes: &[&Node]) -> Result<Vec<bool>> {
@@ -774,7 +939,11 @@ impl<'s, W: Write> Engine<'s, W> {
         for part in nodes.chunks(65_536) {
             self.check()?;
             if ctx.db.lazy() {
-                ctx.db.load(self.f.snap, part.iter().map(|n| areageom::block_tile(n.pos.y, n.pos.ilon())))?;
+                ctx.db.load(
+                    self.f.snap,
+                    part.iter()
+                        .map(|n| areageom::block_tile(n.pos.y, n.pos.ilon())),
+                )?;
             }
             for n in part {
                 let p = ic(n.pos);
@@ -805,24 +974,43 @@ impl<'s, W: Write> Engine<'s, W> {
             // pass and go the whole way.
             // Before that: a way whose stored box lies in node tiles
             // inside an area as a whole passes without any position.
-            let mut first_in: Vec<bool> = all.iter().map(|w| !w.missing && !w.nodes.is_empty() && ctx.covers(&w.bbox)).collect();
+            let mut first_in: Vec<bool> = all
+                .iter()
+                .map(|w| !w.missing && !w.nodes.is_empty() && ctx.covers(&w.bbox))
+                .collect();
             if !ctx.db.tiles.is_empty() {
-                let firsts: Vec<Id> = all.iter().zip(&first_in).filter(|(w, f)| !**f && !w.missing).filter_map(|(w, _)| w.nodes.first().copied()).collect();
+                let firsts: Vec<Id> = all
+                    .iter()
+                    .zip(&first_in)
+                    .filter(|(w, f)| !**f && !w.missing)
+                    .filter_map(|(w, _)| w.nodes.first().copied())
+                    .collect();
                 let pos = self.f.node_positions(&firsts)?;
                 for (w, f) in all.iter().zip(first_in.iter_mut()).filter(|(_, f)| !**f) {
-                    if let Some(p) = w.nodes.first().filter(|_| !w.missing).and_then(|n| pos.get(n)) {
+                    if let Some(p) = w
+                        .nodes
+                        .first()
+                        .filter(|_| !w.missing)
+                        .and_then(|n| pos.get(n))
+                    {
                         let v = ic(*p);
                         *f = match ctx.db_vertex_read(v) {
                             Some(inside) => inside,
                             None => {
                                 ctx.db.load(self.f.snap, [areageom::block_tile(v.0, v.1)])?;
-                                ctx.db_vertex_read(v).ok_or_else(|| anyhow::anyhow!("area tile not read"))?
+                                ctx.db_vertex_read(v)
+                                    .ok_or_else(|| anyhow::anyhow!("area tile not read"))?
                             }
                         };
                     }
                 }
             }
-            let part: Vec<&Way> = all.iter().zip(&first_in).filter(|(_, f)| !**f).map(|(w, _)| *w).collect();
+            let part: Vec<&Way> = all
+                .iter()
+                .zip(&first_in)
+                .filter(|(_, f)| !**f)
+                .map(|(w, _)| *w)
+                .collect();
             let ids: Vec<Id> = part.iter().flat_map(|w| w.nodes.iter().copied()).collect();
             let pos = self.f.node_positions(&ids)?;
             if ctx.db.lazy() {
@@ -841,7 +1029,12 @@ impl<'s, W: Write> Engine<'s, W> {
                             break;
                         };
                         b = Some(match b {
-                            Some(r) => Rect { y0: r.y0.min(p.y), x0: r.x0.min(p.x), y1: r.y1.max(p.y), x1: r.x1.max(p.x) },
+                            Some(r) => Rect {
+                                y0: r.y0.min(p.y),
+                                x0: r.x0.min(p.x),
+                                y1: r.y1.max(p.y),
+                                x1: r.x1.max(p.x),
+                            },
                             None => Rect::point(*p),
                         });
                     }
@@ -851,13 +1044,17 @@ impl<'s, W: Write> Engine<'s, W> {
                         continue;
                     }
                     for ty in ty0..=ty1 {
-                        ctx.db.load(self.f.snap, (tx0..=tx1).map(|tx| crate::geo::morton(ty << 4, tx << 4)))?;
+                        ctx.db.load(
+                            self.f.snap,
+                            (tx0..=tx1).map(|tx| crate::geo::morton(ty << 4, tx << 4)),
+                        )?;
                     }
                 }
             }
             // None: a tile of the way is not read
             let keep = |w: &&Way| -> Option<bool> {
-                let g: Option<Vec<IC>> = w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
+                let g: Option<Vec<IC>> =
+                    w.nodes.iter().map(|n| pos.get(n).map(|p| ic(*p))).collect();
                 match g {
                     Some(g) => {
                         if !ctx.implicit.is_empty() && ctx.implicit.way(&g) {
@@ -873,12 +1070,20 @@ impl<'s, W: Write> Engine<'s, W> {
                 // ways over many tiles, and whatever the boxes missed:
                 // with every tile read
                 ctx.db.load_all(self.f.snap)?;
-                for (w, t) in part.iter().zip(tested.iter_mut()).filter(|(_, t)| t.is_none()) {
+                for (w, t) in part
+                    .iter()
+                    .zip(tested.iter_mut())
+                    .filter(|(_, t)| t.is_none())
+                {
                     *t = keep(w);
                 }
             }
             let mut rest = tested.into_iter();
-            out.extend(first_in.iter().map(|f| *f || rest.next().flatten().unwrap_or(false)));
+            out.extend(
+                first_in
+                    .iter()
+                    .map(|f| *f || rest.next().flatten().unwrap_or(false)),
+            );
         }
         Ok(out)
     }
@@ -891,7 +1096,12 @@ impl<'s, W: Write> Engine<'s, W> {
     /// read.
     pub fn area_keep_rels(&self, ctx: &AreaCtx, all_rels: &[&Relation]) -> Result<Vec<bool>> {
         let members = |t: ElemType, rels: &[&Relation]| -> Vec<Id> {
-            let mut v: Vec<Id> = rels.iter().flat_map(|r| r.members.iter()).filter(|m| m.mtype == t).map(|m| m.id).collect();
+            let mut v: Vec<Id> = rels
+                .iter()
+                .flat_map(|r| r.members.iter())
+                .filter(|m| m.mtype == t)
+                .map(|m| m.id)
+                .collect();
             v.sort_unstable();
             v.dedup();
             v
@@ -901,24 +1111,51 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(test)]
         let keep = |c: Cell, ranges: &[CodeRange]| MEMBERS_ALL.get() || cell_in_ranges(c, ranges);
         let near = |kind: Kind, ids: &[Id], ranges: &[CodeRange]| -> Result<Vec<(Cell, Id)>> {
-            Ok(self.f.candidate_cells(kind, ids)?.into_iter().filter(|(_, c)| keep(*c, ranges)).map(|(id, c)| (c, id)).collect())
+            Ok(self
+                .f
+                .candidate_cells(kind, ids)?
+                .into_iter()
+                .filter(|(_, c)| keep(*c, ranges))
+                .map(|(id, c)| (c, id))
+                .collect())
         };
         // A relation with a member that has a place (`spatial`: a node, or a
         // way with all its nodes) whose stored box lies in node tiles inside
         // an area as a whole passes by that member, which is not read.
-        let whole: Vec<bool> = all_rels.iter().map(|r| r.spatial && ctx.covers(&r.bbox)).collect();
-        let rels: Vec<&Relation> = all_rels.iter().zip(&whole).filter(|(_, w)| !**w).map(|(r, _)| *r).collect();
+        let whole: Vec<bool> = all_rels
+            .iter()
+            .map(|r| r.spatial && ctx.covers(&r.bbox))
+            .collect();
+        let rels: Vec<&Relation> = all_rels
+            .iter()
+            .zip(&whole)
+            .filter(|(_, w)| !**w)
+            .map(|(r, _)| *r)
+            .collect();
         let rels = &rels[..];
         // A node passes only inside the rectangles of the areas.
-        let nids: Vec<Id> = near(Kind::Node, &members(ElemType::Node, rels), &ctx.cell_ranges(Kind::Node))?.into_iter().map(|(_, id)| id).collect();
+        let nids: Vec<Id> = near(
+            Kind::Node,
+            &members(ElemType::Node, rels),
+            &ctx.cell_ranges(Kind::Node),
+        )?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
         let mut nok: FxHashSet<Id> = FxHashSet::default();
         for (id, p) in self.f.node_positions(&nids)? {
             let q = ic(p);
-            if ctx.implicit.point(q.0, q.1, false) == RelPos::Inside || self.db_point(ctx, q, false)? {
+            if ctx.implicit.point(q.0, q.1, false) == RelPos::Inside
+                || self.db_point(ctx, q, false)?
+            {
                 nok.insert(id);
             }
         }
-        let by_node = |r: &Relation| r.members.iter().any(|m| m.mtype == ElemType::Node && nok.contains(&m.id));
+        let by_node = |r: &Relation| {
+            r.members
+                .iter()
+                .any(|m| m.mtype == ElemType::Node && nok.contains(&m.id))
+        };
         let mut ok: Vec<bool> = rels.iter().map(|r| by_node(r)).collect();
         let way_ranges = ctx.way_ranges();
         // The member ways in rounds: the first 8 of each relation, the next
@@ -943,14 +1180,24 @@ impl<'s, W: Write> Engine<'s, W> {
             ids.sort_unstable();
             ids.dedup();
             if !ids.is_empty() {
-                let ways = self.f.ways_untagged_at(near(Kind::Way, &ids, &way_ranges)?)?;
+                let ways = self
+                    .f
+                    .ways_untagged_at(near(Kind::Way, &ids, &way_ranges)?)?;
                 #[cfg(test)]
                 MEMBER_WAYS_READ.set(MEMBER_WAYS_READ.get() + ways.len());
                 let wrefs: Vec<&Way> = ways.iter().collect();
-                let wok: FxHashSet<Id> = ways.iter().zip(self.area_keep_ways(ctx, &wrefs)?).filter(|(_, ok)| *ok).map(|(w, _)| w.id).collect();
+                let wok: FxHashSet<Id> = ways
+                    .iter()
+                    .zip(self.area_keep_ways(ctx, &wrefs)?)
+                    .filter(|(_, ok)| *ok)
+                    .map(|(w, _)| w.id)
+                    .collect();
                 if !wok.is_empty() {
                     for (r, done) in rels.iter().zip(ok.iter_mut()).filter(|(_, done)| !**done) {
-                        *done = way_members(r).skip(from).take(size).any(|m| wok.contains(&m.id));
+                        *done = way_members(r)
+                            .skip(from)
+                            .take(size)
+                            .any(|m| wok.contains(&m.id));
                     }
                 }
             }
@@ -960,7 +1207,10 @@ impl<'s, W: Write> Engine<'s, W> {
             (from, size) = (upto, if upto >= 168 { usize::MAX } else { size * 4 });
         }
         let mut ok = ok.into_iter();
-        Ok(whole.iter().map(|w| *w || ok.next().unwrap_or(false)).collect())
+        Ok(whole
+            .iter()
+            .map(|w| *w || ok.next().unwrap_or(false))
+            .collect())
     }
 
     /// DB areas of an `area` query (spatial clauses never filter areas).
@@ -974,11 +1224,16 @@ impl<'s, W: Write> Engine<'s, W> {
             || !plan.touched_users.is_empty()
             || !plan.touched_uids.is_empty()
             || !plan.pivots.is_empty()
-            || !plan.recurse_ops.is_empty() {
+            || !plan.recurse_ops.is_empty()
+        {
             return Ok(Vec::new());
         }
         let mut cands: Vec<Area> = if let Some(ids) = &plan.ids {
-            let ids: Vec<Id> = ids.iter().copied().filter(|i| *i <= u32::MAX as u64).collect();
+            let ids: Vec<Id> = ids
+                .iter()
+                .copied()
+                .filter(|i| *i <= u32::MAX as u64)
+                .collect();
             self.f.by_ids::<Area>(&ids)?
         } else if let Some(first) = plan.inputs.first() {
             self.get(first).areas.clone()
@@ -986,7 +1241,12 @@ impl<'s, W: Write> Engine<'s, W> {
             #[cfg(test)]
             AREA_SOURCE.set(Some(read[0].clone()));
             self.at_tagged::<Area>(plan, pairs, &read)?
-        } else if let Some(t) = plan.tags.iter().find(|t| super::query::anchored(t)).or_else(|| plan.tags.iter().find(|t| t.is_positive())) {
+        } else if let Some(t) = plan
+            .tags
+            .iter()
+            .find(|t| super::query::anchored(t))
+            .or_else(|| plan.tags.iter().find(|t| t.is_positive()))
+        {
             #[cfg(test)]
             AREA_SOURCE.set(Some(t.clone()));
             let pairs = self.f.tag_candidates(Kind::Area, t, None)?;
@@ -1007,7 +1267,14 @@ impl<'s, W: Write> Engine<'s, W> {
                 for a in &cands {
                     let mut ok = true;
                     for e in &plan.ifs {
-                        if !super::eval::num::truthy(&ev.s(e, Cx { el: Some(El::A(a)), pos: None, key: None })?) {
+                        if !super::eval::num::truthy(&ev.s(
+                            e,
+                            Cx {
+                                el: Some(El::A(a)),
+                                pos: None,
+                                key: None,
+                            },
+                        )?) {
                             ok = false;
                             break;
                         }
@@ -1042,7 +1309,10 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut found: FxHashSet<u32> = FxHashSet::default();
         let mut by_tile: BTreeMap<u32, Vec<IC>> = BTreeMap::new();
         for p in &points {
-            by_tile.entry(areageom::block_tile(p.0, p.1)).or_default().push(*p);
+            by_tile
+                .entry(areageom::block_tile(p.0, p.1))
+                .or_default()
+                .push(*p);
         }
         for (tile, pts) in &by_tile {
             self.check()?;
@@ -1084,7 +1354,10 @@ impl<'s, W: Write> Engine<'s, W> {
         // Most closed ways near a point are buildings beside it: only the
         // vertices of ways whose box holds a point are looked up. A box that
         // may cross the antimeridian does not tell.
-        let mut pts: Vec<Pt> = points.iter().map(|p| Pt::from_ilat_ilon(p.0, p.1)).collect();
+        let mut pts: Vec<Pt> = points
+            .iter()
+            .map(|p| Pt::from_ilat_ilon(p.0, p.1))
+            .collect();
         pts.sort_unstable_by_key(|p| (p.y, p.x));
         pts.dedup();
         #[cfg(not(test))]
@@ -1092,7 +1365,10 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(test)]
         let all = IS_IN_ALL.get();
         self.check()?;
-        let cands = self.f.in_ranges::<Way>(&ranges, |w| is_closed(w) && (all || w.bbox.may_cross() || holds_any(&w.bbox.arc_box().grow(1_000), &pts)))?;
+        let cands = self.f.in_ranges::<Way>(&ranges, |w| {
+            is_closed(w)
+                && (all || w.bbox.may_cross() || holds_any(&w.bbox.arc_box().grow(1_000), &pts))
+        })?;
         self.check()?;
         #[cfg(test)]
         IS_IN_WAYS.set(cands.len());
@@ -1110,9 +1386,20 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     pub fn map_to_area(&mut self, s: &Set) -> Result<Set> {
-        let mut ids: Vec<Id> = s.ways.iter().map(|w| (w.id as u32).wrapping_add(2_400_000_000) as Id).collect();
-        ids.extend(s.rels.iter().map(|r| (r.id as u32).wrapping_add(3_600_000_000) as Id));
-        let mut out = Set { areas: self.f.by_ids::<Area>(&ids)?, ..Default::default() };
+        let mut ids: Vec<Id> = s
+            .ways
+            .iter()
+            .map(|w| (w.id as u32).wrapping_add(2_400_000_000) as Id)
+            .collect();
+        ids.extend(
+            s.rels
+                .iter()
+                .map(|r| (r.id as u32).wrapping_add(3_600_000_000) as Id),
+        );
+        let mut out = Set {
+            areas: self.f.by_ids::<Area>(&ids)?,
+            ..Default::default()
+        };
         out.ways = s.ways.iter().filter(|w| is_closed(w)).cloned().collect();
         Ok(out)
     }
@@ -1140,7 +1427,12 @@ impl<'s, W: Write> Engine<'s, W> {
                 rids.push(a.id - 3_600_000_000);
             }
         }
-        Ok(Set { nodes: self.f.by_ids::<Node>(&nids)?, ways: self.f.by_ids::<Way>(&wids)?, rels: self.f.by_ids::<Relation>(&rids)?, ..Default::default() })
+        Ok(Set {
+            nodes: self.f.by_ids::<Node>(&nids)?,
+            ways: self.f.by_ids::<Way>(&wids)?,
+            rels: self.f.by_ids::<Relation>(&rids)?,
+            ..Default::default()
+        })
     }
 }
 
@@ -1164,7 +1456,12 @@ mod tests {
         // `rects`: the block tiles; the test asks for the fine ones itself
         let (mut db, _) = AreaDb::build(tiles, rects.clone(), || Ok(())).unwrap();
         FINE.with(|f| *f.borrow_mut() = Some(std::mem::replace(&mut db.rects, rects.clone())));
-        AreaCtx { db: Arc::new(db), implicit: Tilewise::default(), implicit_rects: Vec::new(), rects }
+        AreaCtx {
+            db: Arc::new(db),
+            implicit: Tilewise::default(),
+            implicit_rects: Vec::new(),
+            rects,
+        }
     }
 
     /// Block tiles joined along their rows give the cell ranges of the
@@ -1184,12 +1481,21 @@ mod tests {
             for _ in 0..1 + rnd(6) {
                 // a blob of block tiles (node tile coordinates in steps of 16)
                 let (cy, cx) = (rnd(4096) as u32, rnd(4096) as u32);
-                let (h, w) = (1 + rnd(if round % 4 == 0 { 2 } else { 60 }) as u32, 1 + rnd(90) as u32);
+                let (h, w) = (
+                    1 + rnd(if round % 4 == 0 { 2 } else { 60 }) as u32,
+                    1 + rnd(90) as u32,
+                );
                 for dy in 0..h {
-                    let (from, to) = (rnd(w as u64 / 2 + 1) as u32, w - rnd(w as u64 / 2 + 1) as u32);
+                    let (from, to) = (
+                        rnd(w as u64 / 2 + 1) as u32,
+                        w - rnd(w as u64 / 2 + 1) as u32,
+                    );
                     for dx in from..to {
                         if rnd(40) > 0 {
-                            tiles.push(crate::geo::morton(((cy + dy) % 4096) << 4, ((cx + dx) % 4096) << 4));
+                            tiles.push(crate::geo::morton(
+                                ((cy + dy) % 4096) << 4,
+                                ((cx + dx) % 4096) << 4,
+                            ));
                         }
                     }
                 }
@@ -1200,13 +1506,26 @@ mod tests {
             let rows = tile_rows(&tiles);
             assert!(rows.len() <= tiles.len());
             for kind in [Kind::Node, Kind::Way] {
-                assert_eq!(ranges_for_many(kind, &rows), ranges_for_many(kind, &one_by_one), "round {round}, {} tiles in {} rows", tiles.len(), rows.len());
+                assert_eq!(
+                    ranges_for_many(kind, &rows),
+                    ranges_for_many(kind, &one_by_one),
+                    "round {round}, {} tiles in {} rows",
+                    tiles.len(),
+                    rows.len()
+                );
             }
-            let holds = |rects: &[Rect], y: u32, x: u32| rects.iter().any(|r| r.y0 <= y && y <= r.y1 && r.x0 <= x && x <= r.x1);
+            let holds = |rects: &[Rect], y: u32, x: u32| {
+                rects
+                    .iter()
+                    .any(|r| r.y0 <= y && y <= r.y1 && r.x0 <= x && x <= r.x1)
+            };
             for _ in 0..2000 {
                 let r = one_by_one[rnd(one_by_one.len() as u64) as usize];
                 // in a tile, and around its corners
-                let (y, x) = (r.y0.wrapping_add(rnd(0x10_0004) as u32).wrapping_sub(2), r.x0.wrapping_add(rnd(0x10_0004) as u32).wrapping_sub(2));
+                let (y, x) = (
+                    r.y0.wrapping_add(rnd(0x10_0004) as u32).wrapping_sub(2),
+                    r.x0.wrapping_add(rnd(0x10_0004) as u32).wrapping_sub(2),
+                );
                 assert_eq!(holds(&rows, y, x), holds(&one_by_one, y, x), "{y} {x}");
             }
         }
@@ -1242,7 +1561,14 @@ mod tests {
         // rings: an L of 3 x 4 degrees (some 900 block tiles), a square
         // that overlaps it, a small one apart, and a closed way
         let rings: [&[(f64, f64)]; 4] = [
-            &[(10.0, 20.0), (10.0, 24.0), (11.2, 24.0), (11.2, 21.5), (13.0, 21.5), (13.0, 20.0)],
+            &[
+                (10.0, 20.0),
+                (10.0, 24.0),
+                (11.2, 24.0),
+                (11.2, 21.5),
+                (13.0, 21.5),
+                (13.0, 20.0),
+            ],
             &[(10.6, 23.2), (10.6, 25.1), (12.1, 25.1), (12.1, 23.2)],
             &[(12.3, 25.6), (12.3, 26.2), (12.9, 26.2), (12.9, 25.6)],
             &[(12.0, 22.0), (12.0, 23.0), (12.8, 23.0), (12.8, 22.0)],
@@ -1266,7 +1592,10 @@ mod tests {
         let mut base = 0;
         let mut pts: Vec<(f64, f64)> = Vec::new();
         for i in 0..first_free {
-            let (lat, lon) = (9.5 + rnd(40_000) as f64 / 10_000.0, 19.5 + rnd(72_000) as f64 / 10_000.0);
+            let (lat, lon) = (
+                9.5 + rnd(40_000) as f64 / 10_000.0,
+                19.5 + rnd(72_000) as f64 / 10_000.0,
+            );
             pts.push((lat, lon));
             let tag = format!("<tag k=\"k\" v=\"n{}\"/>", if i == 77 { 99 } else { i % 5 });
             let id = node(&mut osm, lat, lon, &tag);
@@ -1286,7 +1615,12 @@ mod tests {
             };
             let mut nds = Vec::new();
             for _ in 0..2 + rnd(5) {
-                nds.push(node(&mut osm, lat.clamp(9.0, 14.0), lon.clamp(19.0, 27.0), ""));
+                nds.push(node(
+                    &mut osm,
+                    lat.clamp(9.0, 14.0),
+                    lon.clamp(19.0, 27.0),
+                    "",
+                ));
                 lat += (rnd(2001) as f64 / 1000.0 - 1.0) * step;
                 lon += (rnd(2001) as f64 / 1000.0 - 1.0) * step;
             }
@@ -1298,7 +1632,11 @@ mod tests {
                 nds.push(nds[0]);
             }
             let nds: String = nds.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
-            ways += &format!("<way id=\"{}\">{nds}<tag k=\"k\" v=\"w{}\"/></way>\n", w + 1, w % 3);
+            ways += &format!(
+                "<way id=\"{}\">{nds}<tag k=\"k\" v=\"w{}\"/></way>\n",
+                w + 1,
+                w % 3
+            );
             way_ids.push(w + 1);
         }
         for (k, ids) in ring_nodes.iter().enumerate() {
@@ -1309,15 +1647,26 @@ mod tests {
         for r in 0..300u64 {
             let mut ms = String::new();
             for _ in 0..rnd(4) {
-                ms += &format!("<member type=\"node\" ref=\"{}\" role=\"\"/>", base + 1 + rnd(first_free));
+                ms += &format!(
+                    "<member type=\"node\" ref=\"{}\" role=\"\"/>",
+                    base + 1 + rnd(first_free)
+                );
             }
             for _ in 0..rnd(12) {
                 ms += &format!("<member type=\"way\" ref=\"{}\" role=\"\"/>", 1 + rnd(1500));
             }
-            rels += &format!("<relation id=\"{}\">{ms}<tag k=\"k\" v=\"r{}\"/></relation>\n", r + 1, r % 2);
+            rels += &format!(
+                "<relation id=\"{}\">{ms}<tag k=\"k\" v=\"r{}\"/></relation>\n",
+                r + 1,
+                r % 2
+            );
         }
         for (k, name) in ["L", "Square", "Apart"].iter().enumerate() {
-            rels += &format!("<relation id=\"{}\"><member type=\"way\" ref=\"{}\" role=\"outer\"/><tag k=\"type\" v=\"boundary\"/><tag k=\"boundary\" v=\"administrative\"/><tag k=\"admin_level\" v=\"4\"/><tag k=\"name\" v=\"{name}\"/></relation>\n", 500 + k, 9000 + k);
+            rels += &format!(
+                "<relation id=\"{}\"><member type=\"way\" ref=\"{}\" role=\"outer\"/><tag k=\"type\" v=\"boundary\"/><tag k=\"boundary\" v=\"administrative\"/><tag k=\"admin_level\" v=\"4\"/><tag k=\"name\" v=\"{name}\"/></relation>\n",
+                500 + k,
+                9000 + k
+            );
         }
         let file = dir.join("in.osm");
         std::fs::write(&file, osm + &ways + &rels + "</osm>\n").unwrap();
@@ -1328,7 +1677,10 @@ mod tests {
         crate::update::areas::make_areas(&db).unwrap();
         let output = |q: &str| -> (String, usize) {
             TILES_READ.set(0);
-            let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
+            let opts = crate::exec::RunOptions {
+                cli: true,
+                ..Default::default()
+            };
             let out = match crate::exec::run(&db, q, Vec::new(), &opts) {
                 Ok(p) => p.w,
                 Err((Some(p), _)) => p.w,
@@ -1365,15 +1717,24 @@ mod tests {
                 let (lazy, read_lazy) = output(&q);
                 ON_DEMAND_OVER.set(None);
                 assert_eq!(lazy, whole, "{q}");
-                assert!(read_lazy <= read_whole, "{q}: {read_lazy} tiles on demand, {read_whole} at once");
+                assert!(
+                    read_lazy <= read_whole,
+                    "{q}: {read_lazy} tiles on demand, {read_whole} at once"
+                );
                 lines += whole.lines().count();
                 fewer += (read_lazy * 4 < read_whole) as usize;
                 if st.contains("n99") && !set.contains("9003") {
-                    assert!(read_whole > 100 && read_lazy <= 3, "{q}: {read_lazy} tiles on demand, {read_whole} at once");
+                    assert!(
+                        read_whole > 100 && read_lazy <= 3,
+                        "{q}: {read_lazy} tiles on demand, {read_whole} at once"
+                    );
                 }
             }
         }
-        assert!(lines > 3000 && fewer >= 5, "{lines} lines, {fewer} queries with a quarter of the tiles");
+        assert!(
+            lines > 3000 && fewer >= 5,
+            "{lines} lines, {fewer} queries with a quarter of the tiles"
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1402,15 +1763,33 @@ mod tests {
         let mut nid = 0u64;
         let mut node = |osm: &mut String, lat: f64, lon: f64, tag: &str| {
             nid += 1;
-            *osm += &format!("<node id=\"{nid}\" lat=\"{lat:.7}\" lon=\"{:.7}\">{tag}</node>\n", wrap(lon));
+            *osm += &format!(
+                "<node id=\"{nid}\" lat=\"{lat:.7}\" lon=\"{:.7}\">{tag}</node>\n",
+                wrap(lon)
+            );
             nid
         };
         // corners in unwrapped longitude
         let rings: [&[(f64, f64)]; 4] = [
-            &[(-17.0, 178.0), (-17.0, 181.0), (-15.0, 181.0), (-15.0, 178.0)],
-            &[(-80.0, -180.0), (-80.0, -60.0), (-79.0, 60.0), (-80.0, 179.99)],
+            &[
+                (-17.0, 178.0),
+                (-17.0, 181.0),
+                (-15.0, 181.0),
+                (-15.0, 178.0),
+            ],
+            &[
+                (-80.0, -180.0),
+                (-80.0, -60.0),
+                (-79.0, 60.0),
+                (-80.0, 179.99),
+            ],
             &[(80.0, 10.0), (80.0, 30.0), (84.0, 30.0), (84.0, 10.0)],
-            &[(-16.5, 179.5), (-16.5, 180.5), (-16.0, 180.5), (-16.0, 179.5)],
+            &[
+                (-16.5, 179.5),
+                (-16.5, 180.5),
+                (-16.0, 180.5),
+                (-16.0, 179.5),
+            ],
         ];
         let mut ring_nodes: Vec<Vec<u64>> = Vec::new();
         for (r, ring) in rings.iter().enumerate() {
@@ -1422,7 +1801,9 @@ mod tests {
                     continue;
                 }
                 let (lb, lob) = ring[(k + 1) % ring.len()];
-                let steps = (((lb - la).abs() + (lob - lo).abs()) / 0.05).ceil().max(1.0) as u64;
+                let steps = (((lb - la).abs() + (lob - lo).abs()) / 0.05)
+                    .ceil()
+                    .max(1.0) as u64;
                 for i in 0..steps {
                     let t = i as f64 / steps as f64;
                     ids.push(node(&mut osm, la + (lb - la) * t, lo + (lob - lo) * t, ""));
@@ -1435,9 +1816,18 @@ mod tests {
         let mut pts: Vec<(f64, f64)> = Vec::new();
         for i in 0..4000u64 {
             let (lat, lon) = match i % 3 {
-                0 => (-18.0 + rnd(50_000) as f64 / 10_000.0, 176.0 + rnd(80_000) as f64 / 10_000.0),
-                1 => (-89.9 + rnd(130_000) as f64 / 10_000.0, -180.0 + rnd(3_600_000) as f64 / 10_000.0),
-                _ => (79.0 + rnd(60_000) as f64 / 10_000.0, 5.0 + rnd(300_000) as f64 / 10_000.0),
+                0 => (
+                    -18.0 + rnd(50_000) as f64 / 10_000.0,
+                    176.0 + rnd(80_000) as f64 / 10_000.0,
+                ),
+                1 => (
+                    -89.9 + rnd(130_000) as f64 / 10_000.0,
+                    -180.0 + rnd(3_600_000) as f64 / 10_000.0,
+                ),
+                _ => (
+                    79.0 + rnd(60_000) as f64 / 10_000.0,
+                    5.0 + rnd(300_000) as f64 / 10_000.0,
+                ),
             };
             pts.push((lat, lon));
             let tag = format!("<tag k=\"k\" v=\"n{}\"/>", i % 5);
@@ -1461,7 +1851,11 @@ mod tests {
                 nds.push(nds[0]);
             }
             let nds: String = nds.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
-            ways += &format!("<way id=\"{}\">{nds}<tag k=\"k\" v=\"w{}\"/></way>\n", w + 1, w % 3);
+            ways += &format!(
+                "<way id=\"{}\">{nds}<tag k=\"k\" v=\"w{}\"/></way>\n",
+                w + 1,
+                w % 3
+            );
         }
         for (k, ids) in ring_nodes.iter().enumerate() {
             let nds: String = ids.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
@@ -1476,10 +1870,18 @@ mod tests {
             for _ in 0..rnd(8) {
                 ms += &format!("<member type=\"way\" ref=\"{}\" role=\"\"/>", 1 + rnd(1500));
             }
-            rels += &format!("<relation id=\"{}\">{ms}<tag k=\"k\" v=\"r{}\"/></relation>\n", r + 1, r % 2);
+            rels += &format!(
+                "<relation id=\"{}\">{ms}<tag k=\"k\" v=\"r{}\"/></relation>\n",
+                r + 1,
+                r % 2
+            );
         }
         for (k, name) in ["Dateline", "Polar", "North"].iter().enumerate() {
-            rels += &format!("<relation id=\"{}\"><member type=\"way\" ref=\"{}\" role=\"outer\"/><tag k=\"type\" v=\"boundary\"/><tag k=\"boundary\" v=\"administrative\"/><tag k=\"admin_level\" v=\"4\"/><tag k=\"name\" v=\"{name}\"/></relation>\n", 500 + k, 9000 + k);
+            rels += &format!(
+                "<relation id=\"{}\"><member type=\"way\" ref=\"{}\" role=\"outer\"/><tag k=\"type\" v=\"boundary\"/><tag k=\"boundary\" v=\"administrative\"/><tag k=\"admin_level\" v=\"4\"/><tag k=\"name\" v=\"{name}\"/></relation>\n",
+                500 + k,
+                9000 + k
+            );
         }
         let file = dir.join("in.osm");
         std::fs::write(&file, osm + &ways + &rels + "</osm>\n").unwrap();
@@ -1489,7 +1891,10 @@ mod tests {
         crate::import::set_base_timestamp(&db, Some("test"), &report).unwrap();
         crate::update::areas::make_areas(&db).unwrap();
         let output = |q: &str| -> String {
-            let opts = crate::exec::RunOptions { cli: true, ..Default::default() };
+            let opts = crate::exec::RunOptions {
+                cli: true,
+                ..Default::default()
+            };
             let out = match crate::exec::run(&db, q, Vec::new(), &opts) {
                 Ok(p) => p.w,
                 Err((Some(p), _)) => p.w,
@@ -1498,7 +1903,9 @@ mod tests {
             String::from_utf8(out).unwrap()
         };
         let c = "[out:csv(::type,::id;false)];";
-        let n_areas = output(&format!("{c}area[admin_level=4];out ids;")).lines().count();
+        let n_areas = output(&format!("{c}area[admin_level=4];out ids;"))
+            .lines()
+            .count();
         let sets = [
             "area[name=Dateline]->.a;",
             "area[name=Polar]->.a;",
@@ -1507,7 +1914,14 @@ mod tests {
             "(area[name=Dateline];way(9003);)->.a;",
             "(area[name=Polar];way(9003);)->.a;",
         ];
-        let statements = ["node(area.a);", "way(area.a);", "rel(area.a);", "nwr(area.a)[k=n1];", "way(area.a)[k=w2];", "(node(area.a)[k=n2];way(area.a)[k=w1];rel(area.a)[k=r0];);"];
+        let statements = [
+            "node(area.a);",
+            "way(area.a);",
+            "rel(area.a);",
+            "nwr(area.a)[k=n1];",
+            "way(area.a)[k=w2];",
+            "(node(area.a)[k=n2];way(area.a)[k=w1];rel(area.a)[k=r0];);",
+        ];
         let mut lines = 0;
         for set in sets {
             for st in statements {
@@ -1522,7 +1936,10 @@ mod tests {
             }
         }
         eprintln!("review_on_demand_at_the_antimeridian_and_poles: {n_areas} areas, {lines} lines");
-        assert!(lines > 1000 && n_areas == 3, "{n_areas} areas, {lines} lines");
+        assert!(
+            lines > 1000 && n_areas == 3,
+            "{n_areas} areas, {lines} lines"
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1552,23 +1969,49 @@ mod tests {
             v.push(v[0]);
             v
         };
-        for rings in [vec![ring(0.22, 0.09, 26)], vec![ring(0.2, 0.17, 40), ring(0.05, 0.04, 12)], vec![ring(0.012, 0.01, 8)]] {
+        for rings in [
+            vec![ring(0.22, 0.09, 26)],
+            vec![ring(0.2, 0.17, 40), ring(0.05, 0.04, 12)],
+            vec![ring(0.012, 0.01, 8)],
+        ] {
             let ctx = ctx_of(&rings);
             let coarse = ctx.rects.clone();
-            let fine = FINE.with(|f| f.borrow_mut().take()).filter(|f| *f != coarse).expect("fine rectangles");
-            let inside = |rs: &[Rect], p: Pt| rs.iter().any(|r| r.y0 <= p.y && p.y <= r.y1 && r.x0 <= p.x && p.x <= r.x1);
-            let grow = |r: &Rect| Rect { y0: r.y0 - 1, x0: r.x0 - 1, y1: r.y1 + 1, x1: r.x1 + 1 };
-            let span = (2.6 * rings[0].iter().map(|p| (crate::geo::lat_of(p.0) - clat).abs()).fold(0.0, f64::max)).max(0.12);
+            let fine = FINE
+                .with(|f| f.borrow_mut().take())
+                .filter(|f| *f != coarse)
+                .expect("fine rectangles");
+            let inside = |rs: &[Rect], p: Pt| {
+                rs.iter()
+                    .any(|r| r.y0 <= p.y && p.y <= r.y1 && r.x0 <= p.x && p.x <= r.x1)
+            };
+            let grow = |r: &Rect| Rect {
+                y0: r.y0 - 1,
+                x0: r.x0 - 1,
+                y1: r.y1 + 1,
+                x1: r.x1 + 1,
+            };
+            let span = (2.6
+                * rings[0]
+                    .iter()
+                    .map(|p| (crate::geo::lat_of(p.0) - clat).abs())
+                    .fold(0.0, f64::max))
+            .max(0.12);
             let (mut passed, mut in_fine, mut in_coarse, mut ways_passed) = (0, 0, 0, 0);
             for _ in 0..60_000 {
-                let p = (ilat(clat + (rnd() - 0.5) * span), ilon(clon + (rnd() - 0.5) * 1.4 * span));
+                let p = (
+                    ilat(clat + (rnd() - 0.5) * span),
+                    ilon(clon + (rnd() - 0.5) * 1.4 * span),
+                );
                 let pt = Pt::from_ilat_ilon(p.0, p.1);
                 in_fine += inside(&fine, pt) as usize;
                 in_coarse += inside(&coarse, pt) as usize;
                 for border in [true, false] {
                     if ctx.db_point(p, border) {
                         passed += 1;
-                        assert!(inside(&fine, pt), "point {p:?} passes outside the rectangles");
+                        assert!(
+                            inside(&fine, pt),
+                            "point {p:?} passes outside the rectangles"
+                        );
                     }
                 }
                 // a way of two to four vertices from this point, short or long
@@ -1576,7 +2019,10 @@ mod tests {
                 let mut g = vec![p];
                 for _ in 0..1 + (rnd() * 3.0) as usize {
                     let last = *g.last().unwrap();
-                    g.push((ilat(crate::geo::lat_of(last.0) + (rnd() - 0.5) * len), last.1 + ((rnd() - 0.5) * len * 1e7) as i32));
+                    g.push((
+                        ilat(crate::geo::lat_of(last.0) + (rnd() - 0.5) * len),
+                        last.1 + ((rnd() - 0.5) * len * 1e7) as i32,
+                    ));
                 }
                 if ctx.db_way(&g) {
                     ways_passed += 1;
@@ -1584,27 +2030,51 @@ mod tests {
                     for q in &g {
                         b.extend(Pt::from_ilat_ilon(q.0, q.1));
                     }
-                    assert!(fine.iter().any(|r| grow(r).intersects(&b)), "way {g:?} passes apart from the rectangles");
+                    assert!(
+                        fine.iter().any(|r| grow(r).intersects(&b)),
+                        "way {g:?} passes apart from the rectangles"
+                    );
                 }
             }
             // boxes in node tiles inside as a whole: their corners and ways across them pass
             let mut covered = 0;
             for _ in 0..40_000 {
-                let p = (ilat(clat + (rnd() - 0.5) * span), ilon(clon + (rnd() - 0.5) * 1.4 * span));
-                let q = (p.0 + (rnd() * 150_000.0) as u32, p.1 + (rnd() * 150_000.0) as i32);
+                let p = (
+                    ilat(clat + (rnd() - 0.5) * span),
+                    ilon(clon + (rnd() - 0.5) * 1.4 * span),
+                );
+                let q = (
+                    p.0 + (rnd() * 150_000.0) as u32,
+                    p.1 + (rnd() * 150_000.0) as i32,
+                );
                 let mut b = Rect::point(Pt::from_ilat_ilon(p.0, p.1));
                 b.extend(Pt::from_ilat_ilon(q.0, q.1));
                 if ctx.covers(&b) {
                     covered += 1;
                     for c in [p, q, (p.0, q.1), (q.0, p.1)] {
-                        assert!(ctx.db_point(c, false) && ctx.db_vertex(c), "corner {c:?} of a covered box is outside");
+                        assert!(
+                            ctx.db_point(c, false) && ctx.db_vertex(c),
+                            "corner {c:?} of a covered box is outside"
+                        );
                     }
-                    assert!(ctx.db_way(&[p, q]) && ctx.db_way(&[(p.0, q.1), (q.0, p.1), p]), "way in a covered box fails");
+                    assert!(
+                        ctx.db_way(&[p, q]) && ctx.db_way(&[(p.0, q.1), (q.0, p.1), p]),
+                        "way in a covered box fails"
+                    );
                 }
             }
-            assert!(rings[0].len() < 12 || covered > 300, "{covered} boxes covered");
-            assert!(passed > 1_000 && ways_passed > 500, "{passed} points, {ways_passed} ways passed");
-            assert!(in_fine * 10 < in_coarse * 9, "{in_fine} of {in_coarse} points in the rectangles");
+            assert!(
+                rings[0].len() < 12 || covered > 300,
+                "{covered} boxes covered"
+            );
+            assert!(
+                passed > 1_000 && ways_passed > 500,
+                "{passed} points, {ways_passed} ways passed"
+            );
+            assert!(
+                in_fine * 10 < in_coarse * 9,
+                "{in_fine} of {in_coarse} points in the rectangles"
+            );
         }
     }
 }
@@ -1659,7 +2129,11 @@ mod review_tests {
     /// A coordinate moved onto a node tile or block tile border (or next to one).
     fn snap(rng: &mut Rng, c: IC) -> IC {
         let (mut y, mut x) = (c.0, x_of_ilon(c.1));
-        let mask = if rng.chance(0.5) { 0xffffu32 } else { 0xfffffu32 };
+        let mask = if rng.chance(0.5) {
+            0xffffu32
+        } else {
+            0xfffffu32
+        };
         let d = [0i64, 0, 1, -1, 2][rng.n(5) as usize];
         if rng.chance(0.6) {
             y = (((y & !mask) as i64) + d).clamp(10_000_000, 1_810_000_000) as u32;
@@ -1670,7 +2144,15 @@ mod review_tests {
         (y, (x ^ 0x8000_0000) as i32)
     }
 
-    fn star(rng: &mut Rng, clat: f64, clon: f64, r: f64, nmin: usize, nspread: u64, snapping: f64) -> Vec<IC> {
+    fn star(
+        rng: &mut Rng,
+        clat: f64,
+        clon: f64,
+        r: f64,
+        nmin: usize,
+        nspread: u64,
+        snapping: f64,
+    ) -> Vec<IC> {
         let n = nmin + rng.n(nspread) as usize;
         let k = 1.0 / clat.to_radians().cos().max(0.2);
         let mut v: Vec<IC> = (0..n)
@@ -1678,7 +2160,11 @@ mod review_tests {
                 let a = i as f64 / n as f64 * std::f64::consts::TAU;
                 let rr = r * rng.r(0.3, 1.0);
                 let c = icd(clat + rr * a.sin(), clon + k * rr * a.cos());
-                if rng.chance(snapping) { snap(rng, c) } else { c }
+                if rng.chance(snapping) {
+                    snap(rng, c)
+                } else {
+                    c
+                }
             })
             .collect();
         v.dedup();
@@ -1687,7 +2173,13 @@ mod review_tests {
     }
 
     fn rect_ring(lat0: f64, lon0: f64, lat1: f64, lon1: f64) -> Vec<IC> {
-        vec![icd(lat0, lon0), icd(lat0, lon1), icd(lat1, lon1), icd(lat1, lon0), icd(lat0, lon0)]
+        vec![
+            icd(lat0, lon0),
+            icd(lat0, lon1),
+            icd(lat1, lon1),
+            icd(lat1, lon0),
+            icd(lat0, lon0),
+        ]
     }
 
     struct Shape {
@@ -1700,30 +2192,72 @@ mod review_tests {
 
     fn shape(rng: &mut Rng, kind: usize) -> Shape {
         let (clat, clon) = (rng.r(-60.0, 70.0), rng.r(-179.0, 179.0));
-        let sn = if rng.chance(0.5) { 0.0 } else { rng.r(0.05, 0.5) };
+        let sn = if rng.chance(0.5) {
+            0.0
+        } else {
+            rng.r(0.05, 0.5)
+        };
         match kind {
             0 => {
                 let r = rng.r(0.01, 0.3);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 3, 60, sn)]], clat, clon, spread: r * 1.6, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 3, 60, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 1.6,
+                    kind,
+                }
             }
             1 => {
                 let r = rng.r(0.0002, 0.004);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 3, 12, sn)]], clat, clon, spread: r * 3.0, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 3, 12, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 3.0,
+                    kind,
+                }
             }
             2 => {
                 let r = rng.r(0.5, 2.2);
                 let clat = rng.r(-50.0, 50.0);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 8, 200, sn)]], clat, clon, spread: r * 1.4, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 8, 200, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 1.4,
+                    kind,
+                }
             }
             3 => {
-                let clon = if rng.chance(0.5) { rng.r(179.8, 180.0) } else { rng.r(-180.0, -179.8) };
+                let clon = if rng.chance(0.5) {
+                    rng.r(179.8, 180.0)
+                } else {
+                    rng.r(-180.0, -179.8)
+                };
                 let r = rng.r(0.02, 0.6);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 3, 40, sn)]], clat, clon, spread: r * 1.6, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 3, 40, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 1.6,
+                    kind,
+                }
             }
             4 | 5 => {
-                let clat = if kind == 4 { rng.r(89.4, 90.0) } else { rng.r(-90.0, -89.4) };
+                let clat = if kind == 4 {
+                    rng.r(89.4, 90.0)
+                } else {
+                    rng.r(-90.0, -89.4)
+                };
                 let r = rng.r(0.05, 0.6);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 3, 40, sn)]], clat, clon, spread: r * 1.6, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 3, 40, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 1.6,
+                    kind,
+                }
             }
             6 => {
                 let r = rng.r(0.05, 0.4);
@@ -1733,7 +2267,13 @@ mod review_tests {
                     let rr = r * rng.r(0.05, 0.25);
                     rings.push(star(rng, clat + dl, clon + dn, rr, 3, 20, sn));
                 }
-                Shape { areas: vec![rings], clat, clon, spread: r * 1.6, kind }
+                Shape {
+                    areas: vec![rings],
+                    clat,
+                    clon,
+                    spread: r * 1.6,
+                    kind,
+                }
             }
             7 => {
                 // axis-parallel rings with corners on tile borders, one with a hole
@@ -1746,9 +2286,24 @@ mod review_tests {
                 }
                 let n = outer.len();
                 outer[n - 1] = outer[0];
-                let inner = rect_ring(clat + h * 0.3, clon + w * 0.3, clat + h * 0.6, clon + w * 0.6);
-                let rings = if rng.chance(0.5) { vec![outer, inner] } else { vec![outer] };
-                Shape { areas: vec![rings], clat: clat + h / 2.0, clon: clon + w / 2.0, spread: (w + h), kind }
+                let inner = rect_ring(
+                    clat + h * 0.3,
+                    clon + w * 0.3,
+                    clat + h * 0.6,
+                    clon + w * 0.6,
+                );
+                let rings = if rng.chance(0.5) {
+                    vec![outer, inner]
+                } else {
+                    vec![outer]
+                };
+                Shape {
+                    areas: vec![rings],
+                    clat: clat + h / 2.0,
+                    clon: clon + w / 2.0,
+                    spread: (w + h),
+                    kind,
+                }
             }
             8 => {
                 let r = rng.r(0.02, 0.3);
@@ -1758,14 +2313,26 @@ mod review_tests {
                     let rr = r * rng.r(0.3, 1.0);
                     areas.push(vec![star(rng, clat + dl, clon + dn, rr, 3, 30, sn)]);
                 }
-                Shape { areas, clat, clon, spread: r * 2.5, kind }
+                Shape {
+                    areas,
+                    clat,
+                    clon,
+                    spread: r * 2.5,
+                    kind,
+                }
             }
             9 => {
                 // across the antimeridian, high north
                 let clat = rng.r(60.0, 75.0);
                 let clon = if rng.chance(0.5) { 179.95 } else { -179.95 };
                 let r = rng.r(0.05, 0.5);
-                Shape { areas: vec![vec![star(rng, clat, clon, r, 5, 60, sn)]], clat, clon, spread: r * 3.0, kind }
+                Shape {
+                    areas: vec![vec![star(rng, clat, clon, r, 5, 60, sn)]],
+                    clat,
+                    clon,
+                    spread: r * 3.0,
+                    kind,
+                }
             }
             _ => {
                 // split at the antimeridian as in the data: two rings ending at exactly 180 and -180
@@ -1780,8 +2347,18 @@ mod review_tests {
                 let (ne, nw) = (east.len(), west.len());
                 east[ne - 1] = east[0];
                 west[nw - 1] = west[0];
-                let areas = if rng.chance(0.5) { vec![vec![east, west]] } else { vec![vec![east], vec![west]] };
-                Shape { areas, clat: clat + h / 2.0, clon: 180.0, spread: h + w, kind }
+                let areas = if rng.chance(0.5) {
+                    vec![vec![east, west]]
+                } else {
+                    vec![vec![east], vec![west]]
+                };
+                Shape {
+                    areas,
+                    clat: clat + h / 2.0,
+                    clon: 180.0,
+                    spread: h + w,
+                    kind,
+                }
             }
         }
     }
@@ -1794,13 +2371,21 @@ mod review_tests {
         for (k, rings) in areas.iter().enumerate() {
             let blocks = areageom::build_area(rings)?;
             for (t, bs) in blocks {
-                tiles.entry(t).or_default().push((k as u32 + 1, bs.into_iter().map(Block::new).collect()));
+                tiles
+                    .entry(t)
+                    .or_default()
+                    .push((k as u32 + 1, bs.into_iter().map(Block::new).collect()));
                 rects.push(tile_rect(t));
             }
         }
         let (db, is_fine) = AreaDb::build(tiles, rects, || Ok(())).unwrap();
         let rects = db.rects.clone();
-        let ctx = AreaCtx { db: Arc::new(db), implicit: Tilewise::default(), implicit_rects: Vec::new(), rects };
+        let ctx = AreaCtx {
+            db: Arc::new(db),
+            implicit: Tilewise::default(),
+            implicit_rects: Vec::new(),
+            rects,
+        };
         Some((ctx, is_fine))
     }
 
@@ -1817,14 +2402,22 @@ mod review_tests {
     }
 
     fn grow(r: &Rect) -> Rect {
-        Rect { y0: r.y0.saturating_sub(1), x0: r.x0.saturating_sub(1), y1: r.y1.saturating_add(1), x1: r.x1.saturating_add(1) }
+        Rect {
+            y0: r.y0.saturating_sub(1),
+            x0: r.x0.saturating_sub(1),
+            y1: r.y1.saturating_add(1),
+            x1: r.x1.saturating_add(1),
+        }
     }
 
     /// A point of the shape: anywhere around it, next to a segment, on a
     /// tile border, at the antimeridian or a pole.
     fn sample_point(rng: &mut Rng, s: &Shape) -> IC {
         let k = 1.0 / s.clat.to_radians().cos().max(0.2);
-        let mut c = icd(s.clat + rng.r(-1.0, 1.0) * s.spread, s.clon + k * rng.r(-1.0, 1.0) * s.spread);
+        let mut c = icd(
+            s.clat + rng.r(-1.0, 1.0) * s.spread,
+            s.clon + k * rng.r(-1.0, 1.0) * s.spread,
+        );
         match rng.n(8) {
             0 | 1 => {
                 // next to a segment of a ring
@@ -1838,11 +2431,20 @@ mod review_tests {
                     let e = [0i64, 1, -1, 3, -5][rng.n(5) as usize];
                     let y = (a.0 as f64 + t * (b.0 as f64 - a.0 as f64)) as i64 + d;
                     let x = (a.1 as f64 + t * (b.1 as f64 - a.1 as f64)) as i64 + e;
-                    c = (y.clamp(10_000_000, 1_810_000_000) as u32, x.clamp(-1_800_000_000, 1_800_000_000) as i32);
+                    c = (
+                        y.clamp(10_000_000, 1_810_000_000) as u32,
+                        x.clamp(-1_800_000_000, 1_800_000_000) as i32,
+                    );
                 }
             }
             2 => c = snap(rng, c),
-            3 if s.kind == 3 || s.kind == 9 || s.kind == 10 => c.1 = if rng.chance(0.5) { 1_800_000_000 } else { -1_800_000_000 },
+            3 if s.kind == 3 || s.kind == 9 || s.kind == 10 => {
+                c.1 = if rng.chance(0.5) {
+                    1_800_000_000
+                } else {
+                    -1_800_000_000
+                }
+            }
             3 if s.kind == 4 => c.0 = 1_810_000_000,
             3 if s.kind == 5 => c.0 = 10_000_000,
             _ => {}
@@ -1858,7 +2460,10 @@ mod review_tests {
             let c = if rng.chance(0.3) {
                 sample_point(rng, s)
             } else {
-                icd(lat_of_ic(last) + rng.r(-1.0, 1.0) * len, lon_of_ic(last) + rng.r(-1.0, 1.0) * len)
+                icd(
+                    lat_of_ic(last) + rng.r(-1.0, 1.0) * len,
+                    lon_of_ic(last) + rng.r(-1.0, 1.0) * len,
+                )
             };
             g.push(if rng.chance(0.1) { snap(rng, c) } else { c });
         }
@@ -1878,24 +2483,37 @@ mod review_tests {
     #[test]
     #[ignore]
     fn review_area_invariants() {
-        let secs: u64 = std::env::var("REVIEW_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
-        let seed: u64 = std::env::var("REVIEW_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x1234_5678_9abc_def1);
+        let secs: u64 = std::env::var("REVIEW_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(120);
+        let seed: u64 = std::env::var("REVIEW_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0x1234_5678_9abc_def1);
         let t0 = std::time::Instant::now();
         let mut rng = Rng(seed);
-        let (mut shapes, mut fine_n, mut pts_in, mut ways_in, mut covered, mut first_in) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut shapes, mut fine_n, mut pts_in, mut ways_in, mut covered, mut first_in) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let mut by_kind = [0usize; 11];
         let mut fails: Vec<String> = Vec::new();
         while t0.elapsed().as_secs() < secs && fails.len() < 20 {
             let kind = shapes % 11;
             shapes += 1;
             let s = shape(&mut rng, kind);
-            let Some((ctx, is_fine)) = ctx_for(&s.areas) else { continue };
+            let Some((ctx, is_fine)) = ctx_for(&s.areas) else {
+                continue;
+            };
             fine_n += is_fine as usize;
             by_kind[kind] += is_fine as usize;
             let node_ranges = ranges_for(Kind::Node, &ctx.rects);
             let way_ranges = ranges_for(Kind::Way, &ctx.rects);
             let member_ranges = ctx.way_ranges();
-            let inside = |p: Pt| ctx.rects.iter().any(|r| r.y0 <= p.y && p.y <= r.y1 && r.x0 <= p.x && p.x <= r.x1);
+            let inside = |p: Pt| {
+                ctx.rects
+                    .iter()
+                    .any(|r| r.y0 <= p.y && p.y <= r.y1 && r.x0 <= p.x && p.x <= r.x1)
+            };
             for _ in 0..3000 {
                 let p = sample_point(&mut rng, &s);
                 if ctx.db_point(p, true) || ctx.db_point(p, false) {
@@ -1912,23 +2530,34 @@ mod review_tests {
                 if passes {
                     ways_in += 1;
                     let cell = anchor_cell(&sb);
-                    if (!sb.may_cross() && !ctx.rects.iter().any(|r| grow(r).intersects(&sb))) || !cell_in_ranges(cell, &way_ranges) || !cell_in_ranges(cell, &member_ranges) {
+                    if (!sb.may_cross() && !ctx.rects.iter().any(|r| grow(r).intersects(&sb)))
+                        || !cell_in_ranges(cell, &way_ranges)
+                        || !cell_in_ranges(cell, &member_ranges)
+                    {
                         fails.push(format!("kind {kind} shape {shapes}: way {g:?} passes apart from the rectangles; areas {:?}", s.areas));
                     }
                 }
                 if ctx.db_vertex(g[0]) {
                     first_in += 1;
                     if !passes {
-                        fails.push(format!("kind {kind}: first vertex inside, way fails: {g:?}"));
+                        fails.push(format!(
+                            "kind {kind}: first vertex inside, way fails: {g:?}"
+                        ));
                     }
                 }
                 if ctx.covers(&sb) && !passes {
-                    fails.push(format!("kind {kind} shape {shapes}: covered way fails: {g:?}; areas {:?}", s.areas));
+                    fails.push(format!(
+                        "kind {kind} shape {shapes}: covered way fails: {g:?}; areas {:?}",
+                        s.areas
+                    ));
                 }
             }
             for _ in 0..1500 {
                 let p = sample_point(&mut rng, &s);
-                let q = (p.0.saturating_add(rng.n(200_000) as u32).min(1_810_000_000), (p.1 as i64 + rng.n(200_000) as i64).min(1_800_000_000) as i32);
+                let q = (
+                    p.0.saturating_add(rng.n(200_000) as u32).min(1_810_000_000),
+                    (p.1 as i64 + rng.n(200_000) as i64).min(1_800_000_000) as i32,
+                );
                 let b = bbox(&[p, q]);
                 if !ctx.covers(&b) {
                     continue;
@@ -1936,7 +2565,10 @@ mod review_tests {
                 covered += 1;
                 let mut probes = vec![p, q, (p.0, q.1), (q.0, p.1)];
                 for _ in 0..6 {
-                    probes.push((p.0 + rng.n((q.0 - p.0) as u64 + 1) as u32, (p.1 as i64 + rng.n((q.1 as i64 - p.1 as i64) as u64 + 1) as i64) as i32));
+                    probes.push((
+                        p.0 + rng.n((q.0 - p.0) as u64 + 1) as u32,
+                        (p.1 as i64 + rng.n((q.1 as i64 - p.1 as i64) as u64 + 1) as i64) as i32,
+                    ));
                 }
                 for c in &probes {
                     if !(ctx.db_point(*c, false) && ctx.db_point(*c, true) && ctx.db_vertex(*c)) {
@@ -1944,14 +2576,22 @@ mod review_tests {
                     }
                 }
                 let n = probes.len();
-                for w in [vec![probes[0], probes[1]], vec![probes[2], probes[3], probes[4]], vec![probes[n - 1], probes[n - 2], probes[n - 3], probes[n - 1]]] {
+                for w in [
+                    vec![probes[0], probes[1]],
+                    vec![probes[2], probes[3], probes[4]],
+                    vec![probes[n - 1], probes[n - 2], probes[n - 3], probes[n - 1]],
+                ] {
                     if !ctx.db_way(&w) {
                         fails.push(format!("kind {kind} shape {shapes}: way {w:?} in covered box fails; areas {:?}", s.areas));
                     }
                 }
             }
         }
-        eprintln!("review_area_invariants: {shapes} shapes ({fine_n} with fine rectangles, by kind {by_kind:?}), {pts_in} points and {ways_in} ways passed, {first_in} first vertices inside, {covered} covered boxes, {} failures, {:?}", fails.len(), t0.elapsed());
+        eprintln!(
+            "review_area_invariants: {shapes} shapes ({fine_n} with fine rectangles, by kind {by_kind:?}), {pts_in} points and {ways_in} ways passed, {first_in} first vertices inside, {covered} covered boxes, {} failures, {:?}",
+            fails.len(),
+            t0.elapsed()
+        );
         for f in fails.iter().take(5) {
             eprintln!("FAIL {}", &f[..f.len().min(3000)]);
         }
@@ -1974,17 +2614,32 @@ mod review_tests {
             // the ring as three ways; the second is left out
             let n = ring.len();
             let ways = vec![ring[..n / 3 + 1].to_vec(), ring[2 * n / 3..].to_vec()];
-            let Some((ctx, true)) = ctx_for(&[ways]) else { continue };
-            let s = Shape { areas: vec![vec![ring.clone()]], clat, clon, spread: 0.5, kind: 0 };
+            let Some((ctx, true)) = ctx_for(&[ways]) else {
+                continue;
+            };
+            let s = Shape {
+                areas: vec![vec![ring.clone()]],
+                clat,
+                clon,
+                spread: 0.5,
+                kind: 0,
+            };
             for _ in 0..4000 {
                 let p = sample_point(&mut rng, &s);
                 let pp = pt(p);
-                if ctx.db_point(p, true) && !ctx.rects.iter().any(|r| r.y0 <= pp.y && pp.y <= r.y1 && r.x0 <= pp.x && pp.x <= r.x1) {
+                if ctx.db_point(p, true)
+                    && !ctx
+                        .rects
+                        .iter()
+                        .any(|r| r.y0 <= pp.y && pp.y <= r.y1 && r.x0 <= pp.x && pp.x <= r.x1)
+                {
                     lost += 1;
                     example.get_or_insert((p, crate::geo::lat_of(p.0), crate::geo::lon_of(p.1)));
                 }
             }
         }
-        eprintln!("review_open_ring: {lost} points pass the point test outside the fine rectangles; first {example:?}");
+        eprintln!(
+            "review_open_ring: {lost} points pass the point test outside the fine rectangles; first {example:?}"
+        );
     }
 }

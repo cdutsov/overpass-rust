@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 
 /// Changes applied at a time (`OVERPASS_BATCH` for tests of batch borders).
 fn batch_size() -> usize {
-    std::env::var("OVERPASS_BATCH").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000)
+    std::env::var("OVERPASS_BATCH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1_000_000)
 }
 
 #[derive(Default, Debug)]
@@ -39,7 +42,10 @@ impl ImportReport {
     }
 
     fn set_replication(&mut self, header: Option<PbfHeader>) {
-        if header.as_ref().is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some()) {
+        if header
+            .as_ref()
+            .is_some_and(|h| h.timestamp.is_some() || h.sequence.is_some())
+        {
             self.replication = header;
         }
     }
@@ -65,7 +71,14 @@ pub struct ImportOptions {
 
 impl Default for ImportOptions {
     fn default() -> Self {
-        ImportOptions { tmp: None, memory: 1 << 30, meta: true, attic: false, history: false, since: None }
+        ImportOptions {
+            tmp: None,
+            memory: 1 << 30,
+            meta: true,
+            attic: false,
+            history: false,
+            since: None,
+        }
     }
 }
 
@@ -73,13 +86,22 @@ impl Default for ImportOptions {
 pub fn open_input(path: &Path) -> Result<Box<dyn BufRead>> {
     let name = path.to_string_lossy();
     if name == "-" {
-        return Ok(Box::new(BufReader::with_capacity(1 << 20, std::io::stdin())));
+        return Ok(Box::new(BufReader::with_capacity(
+            1 << 20,
+            std::io::stdin(),
+        )));
     }
     let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let r: Box<dyn Read> = if name.ends_with(".gz") {
-        Box::new(flate2::read::MultiGzDecoder::new(BufReader::with_capacity(1 << 20, f)))
+        Box::new(flate2::read::MultiGzDecoder::new(BufReader::with_capacity(
+            1 << 20,
+            f,
+        )))
     } else if name.ends_with(".bz2") {
-        Box::new(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(1 << 20, f)))
+        Box::new(bzip2::read::MultiBzDecoder::new(BufReader::with_capacity(
+            1 << 20,
+            f,
+        )))
     } else {
         Box::new(f)
     };
@@ -91,12 +113,17 @@ fn is_change_file(path: &Path) -> bool {
 }
 
 fn is_history_file(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n.to_string_lossy().contains(".osh"))
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().contains(".osh"))
 }
 
 /// Stream the changes of an `.osm`, `.osc` (optionally `.gz`/`.bz2`) or
 /// `.osm.pbf` file; returns the replication state of a PBF header.
-fn read_changes(path: &Path, history: bool, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
+fn read_changes(
+    path: &Path,
+    history: bool,
+    sink: &mut dyn FnMut(Change) -> Result<()>,
+) -> Result<Option<PbfHeader>> {
     if path.to_string_lossy().ends_with(".pbf") {
         return update::pbf::read(path, history, sink).map(Some);
     }
@@ -113,7 +140,11 @@ fn keeps_meta(txn: &crate::store::WriteTxn) -> Result<bool> {
     Ok(txn.info("meta")?.as_deref() != Some("no"))
 }
 
-fn apply_batch(txn: &mut crate::store::WriteTxn, batch: &mut Vec<Change>, report: &mut ImportReport) -> Result<()> {
+fn apply_batch(
+    txn: &mut crate::store::WriteTxn,
+    batch: &mut Vec<Change>,
+    report: &mut ImportReport,
+) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -129,14 +160,20 @@ fn apply_batch(txn: &mut crate::store::WriteTxn, batch: &mut Vec<Change>, report
     }
     report.elements += batch.len();
     report.batches += 1;
-    report.touched_relations.extend(update::apply(txn, std::mem::take(batch))?.touched_relations);
+    report
+        .touched_relations
+        .extend(update::apply(txn, std::mem::take(batch))?.touched_relations);
     txn.flush_indexes()
 }
 
 /// Apply a replication diff read from `input` within `txn` (in batches).
 /// The input must be a complete OsmChange document; elements that cannot
 /// be read are left out and listed in `report.skipped`.
-pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, report: &mut ImportReport) -> Result<()> {
+pub fn apply_reader(
+    txn: &mut crate::store::WriteTxn,
+    input: impl BufRead,
+    report: &mut ImportReport,
+) -> Result<()> {
     let size = batch_size();
     let mut batch: Vec<Change> = Vec::new();
     let mut skipped = Vec::new();
@@ -161,7 +198,12 @@ pub fn apply_reader(txn: &mut crate::store::WriteTxn, input: impl BufRead, repor
 /// Apply OsmChange (or OSM) files and the new data timestamp as one
 /// transaction: readers see all of it or nothing, also after a crash. The
 /// areas of the relations they touch are built again.
-pub fn update_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, report: &mut ImportReport) -> Result<()> {
+pub fn update_files(
+    db: &Db,
+    files: &[PathBuf],
+    timestamp: Option<&str>,
+    report: &mut ImportReport,
+) -> Result<()> {
     update::areas::make_areas_if_outdated(db)?;
     let mut txn = db.write()?;
     let size = batch_size();
@@ -196,14 +238,27 @@ fn base_timestamp(value: Option<&str>, report: &ImportReport) -> Option<String> 
 
 /// Import files, set the data timestamp and build all areas, unless the
 /// database had current ones: `import_file_with` then built those that changed.
-pub fn import_files(db: &Db, files: &[PathBuf], timestamp: Option<&str>, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+pub fn import_files(
+    db: &Db,
+    files: &[PathBuf],
+    timestamp: Option<&str>,
+    opts: &ImportOptions,
+    report: &mut ImportReport,
+) -> Result<()> {
     let start = std::time::Instant::now();
     for f in files {
         import_file_with(db, f, opts, report)?;
     }
     set_base_timestamp(db, timestamp, report)?;
-    crate::say!("applied {} elements in {:.2?}", report.elements, start.elapsed());
-    let tmp = opts.tmp.clone().unwrap_or_else(|| update::areas::default_tmp(db));
+    crate::say!(
+        "applied {} elements in {:.2?}",
+        report.elements,
+        start.elapsed()
+    );
+    let tmp = opts
+        .tmp
+        .clone()
+        .unwrap_or_else(|| update::areas::default_tmp(db));
     update::areas::make_areas_if_outdated_with(db, &tmp, opts.memory).context("the data is imported, but its areas are not built; `overpass update` without files builds them, with temporary files in the database directory")
 }
 
@@ -217,7 +272,12 @@ pub fn import_file(db: &Db, path: &Path, report: &mut ImportReport) -> Result<()
 /// Import a file. Into an empty database, OSM data files go through the bulk
 /// loader (any size up to the planet); otherwise the content is applied as
 /// changes in one transaction.
-pub fn import_file_with(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+pub fn import_file_with(
+    db: &Db,
+    path: &Path,
+    opts: &ImportOptions,
+    report: &mut ImportReport,
+) -> Result<()> {
     let opts = options_for(path, opts)?;
     let empty = db.is_empty()?;
     if empty && !opts.history && !is_change_file(path) {
@@ -237,16 +297,36 @@ fn options_for(path: &Path, opts: &ImportOptions) -> Result<ImportOptions> {
     if attic && !opts.meta {
         anyhow::bail!("attic data needs meta data: --attic and --meta no exclude each other");
     }
-    Ok(ImportOptions { attic, history, ..opts.clone() })
+    Ok(ImportOptions {
+        attic,
+        history,
+        ..opts.clone()
+    })
 }
 
-fn read_file(path: &Path, opts: &ImportOptions, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
-    if opts.history { read_history(path, opts.since, sink) } else { read_changes(path, false, sink) }
+fn read_file(
+    path: &Path,
+    opts: &ImportOptions,
+    sink: &mut dyn FnMut(Change) -> Result<()>,
+) -> Result<Option<PbfHeader>> {
+    if opts.history {
+        read_history(path, opts.since, sink)
+    } else {
+        read_changes(path, false, sink)
+    }
 }
 
 fn bulk_options(db: &Db, opts: &ImportOptions) -> BulkOptions {
-    let tmp = opts.tmp.clone().unwrap_or_else(|| bulk::default_tmp(db.path()));
-    BulkOptions { tmp, memory: opts.memory, meta: opts.meta, attic: opts.attic }
+    let tmp = opts
+        .tmp
+        .clone()
+        .unwrap_or_else(|| bulk::default_tmp(db.path()));
+    BulkOptions {
+        tmp,
+        memory: opts.memory,
+        meta: opts.meta,
+        attic: opts.attic,
+    }
 }
 
 fn load_data(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
@@ -261,7 +341,12 @@ fn load_data(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportRepo
     Ok(())
 }
 
-fn load_history(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportReport) -> Result<()> {
+fn load_history(
+    db: &Db,
+    path: &Path,
+    opts: &ImportOptions,
+    report: &mut ImportReport,
+) -> Result<()> {
     let bulk = bulk_options(db, opts);
     let tmp = bulk.tmp.clone();
     let mut loader = HistoryLoader::new(db, bulk)?;
@@ -275,7 +360,13 @@ fn load_history(db: &Db, path: &Path, opts: &ImportOptions, report: &mut ImportR
 }
 
 /// Apply the content of a file as changes.
-fn apply_file(db: &Db, path: &Path, opts: &ImportOptions, empty: bool, report: &mut ImportReport) -> Result<()> {
+fn apply_file(
+    db: &Db,
+    path: &Path,
+    opts: &ImportOptions,
+    empty: bool,
+    report: &mut ImportReport,
+) -> Result<()> {
     // A history file loaded into an empty database commits every
     // OVERPASS_COMMIT_CHANGES changes (default 10 million): in one transaction
     // LMDB spills the dirty pages of a large import to the file and reads them
@@ -283,7 +374,13 @@ fn apply_file(db: &Db, path: &Path, opts: &ImportOptions, empty: bool, report: &
     // unfinished import, which readers and later imports refuse.
     let steps = opts.history && empty;
     let txn = begin(db, opts, empty, steps)?;
-    let mut batches = Batches::new(db, txn, opts.history, if steps { commit_size() } else { 0 }, report);
+    let mut batches = Batches::new(
+        db,
+        txn,
+        opts.history,
+        if steps { commit_size() } else { 0 },
+        report,
+    );
     let header = read_file(path, opts, &mut |c| batches.add(c))?;
     let mut txn = batches.finish()?;
     // Taken, so that the next file does not build these areas again.
@@ -299,7 +396,12 @@ fn apply_file(db: &Db, path: &Path, opts: &ImportOptions, empty: bool, report: &
 }
 
 /// The first transaction, with the settings of the database.
-fn begin<'d>(db: &'d Db, opts: &ImportOptions, empty: bool, steps: bool) -> Result<crate::store::WriteTxn<'d>> {
+fn begin<'d>(
+    db: &'d Db,
+    opts: &ImportOptions,
+    empty: bool,
+    steps: bool,
+) -> Result<crate::store::WriteTxn<'d>> {
     let mut txn = db.write()?;
     if !opts.meta {
         txn.set_info("meta", "no")?;
@@ -315,13 +417,19 @@ fn begin<'d>(db: &'d Db, opts: &ImportOptions, empty: bool, steps: bool) -> Resu
 
 fn keep_attic(db: &Db, txn: &mut crate::store::WriteTxn, empty: bool) -> Result<()> {
     if !empty && !txn.has_attic()? {
-        anyhow::bail!("the database at {} does not keep attic data; import into an empty database", db.path().display());
+        anyhow::bail!(
+            "the database at {} does not keep attic data; import into an empty database",
+            db.path().display()
+        );
     }
     txn.enable_attic()
 }
 
 fn commit_size() -> usize {
-    std::env::var("OVERPASS_COMMIT_CHANGES").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000_000)
+    std::env::var("OVERPASS_COMMIT_CHANGES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000_000)
 }
 
 /// Applies the changes of a file in batches.
@@ -340,9 +448,25 @@ struct Batches<'d, 'r> {
 }
 
 impl<'d, 'r> Batches<'d, 'r> {
-    fn new(db: &'d Db, txn: crate::store::WriteTxn<'d>, history: bool, commit_every: usize, report: &'r mut ImportReport) -> Self {
+    fn new(
+        db: &'d Db,
+        txn: crate::store::WriteTxn<'d>,
+        history: bool,
+        commit_every: usize,
+        report: &'r mut ImportReport,
+    ) -> Self {
         let size = batch_size();
-        Batches { db, txn: Some(txn), history, size, batch: Vec::with_capacity(size.min(1 << 20)), commit_every, since_commit: 0, start: std::time::Instant::now(), report }
+        Batches {
+            db,
+            txn: Some(txn),
+            history,
+            size,
+            batch: Vec::with_capacity(size.min(1 << 20)),
+            commit_every,
+            since_commit: 0,
+            start: std::time::Instant::now(),
+            report,
+        }
     }
 
     fn add(&mut self, c: Change) -> Result<()> {
@@ -362,14 +486,22 @@ impl<'d, 'r> Batches<'d, 'r> {
     }
 
     fn apply(&mut self) -> Result<()> {
-        apply_batch(self.txn.as_mut().expect("open transaction"), &mut self.batch, self.report)
+        apply_batch(
+            self.txn.as_mut().expect("open transaction"),
+            &mut self.batch,
+            self.report,
+        )
     }
 
     fn commit(&mut self) -> Result<()> {
         self.txn.take().expect("open transaction").commit()?;
         self.txn = Some(self.db.write()?);
         self.since_commit = 0;
-        crate::say!("import: {} versions applied ({:.0?})", self.report.elements, self.start.elapsed());
+        crate::say!(
+            "import: {} versions applied ({:.0?})",
+            self.report.elements,
+            self.start.elapsed()
+        );
         Ok(())
     }
 
@@ -388,27 +520,34 @@ fn same_element(a: &Change, b: &Change) -> bool {
 /// element from the version in effect at that time on (none if it was
 /// deleted then). The versions are cleaned as the attic paths clean them
 /// (`update::attic::push_version`), so that "in effect" means the same.
-fn read_history(path: &Path, since: Option<i64>, sink: &mut dyn FnMut(Change) -> Result<()>) -> Result<Option<PbfHeader>> {
-    let Some(since) = since else { return read_changes(path, true, sink) };
+fn read_history(
+    path: &Path,
+    since: Option<i64>,
+    sink: &mut dyn FnMut(Change) -> Result<()>,
+) -> Result<Option<PbfHeader>> {
+    let Some(since) = since else {
+        return read_changes(path, true, sink);
+    };
     let at = stamp_of(since);
     let mut elem: Vec<Change> = Vec::new();
-    let flush = |elem: &mut Vec<Change>, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
-        let mut raw = std::mem::take(elem);
-        raw.sort_by_key(|c| c.meta.map_or(0, |m| m.version));
-        let mut v = Vec::with_capacity(raw.len());
-        for c in raw {
-            update::attic::push_version(&mut v, c);
-        }
-        let start = match v.iter().rposition(|c| update::attic::time_of(c) <= at) {
-            None => 0,
-            Some(k) if v[k].delete => k + 1,
-            Some(k) => k,
+    let flush =
+        |elem: &mut Vec<Change>, sink: &mut dyn FnMut(Change) -> Result<()>| -> Result<()> {
+            let mut raw = std::mem::take(elem);
+            raw.sort_by_key(|c| c.meta.map_or(0, |m| m.version));
+            let mut v = Vec::with_capacity(raw.len());
+            for c in raw {
+                update::attic::push_version(&mut v, c);
+            }
+            let start = match v.iter().rposition(|c| update::attic::time_of(c) <= at) {
+                None => 0,
+                Some(k) if v[k].delete => k + 1,
+                Some(k) => k,
+            };
+            for c in v.drain(start..) {
+                sink(c)?;
+            }
+            Ok(())
         };
-        for c in v.drain(start..) {
-            sink(c)?;
-        }
-        Ok(())
-    };
     let header = read_changes(path, true, &mut |c| {
         if elem.last().is_some_and(|l| !same_element(l, &c)) {
             flush(&mut elem, sink)?;

@@ -51,7 +51,9 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         ServerConfig {
-            max_concurrent: 2 * std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+            max_concurrent: 2 * std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4),
             max_timeout: Some(1800),
             max_maxsize: Some(4 << 30),
             max_space: None,
@@ -86,11 +88,25 @@ pub fn router(db: Arc<Db>, cfg: ServerConfig) -> Router {
         (Arc::new(Semaphore::new(units as usize)), units)
     });
     let spooled = Budget::new(cfg.spool_max);
-    let state = Arc::new(AppState { db, slots: Arc::new(Semaphore::new(cfg.max_concurrent)), space, cfg, started: Instant::now(), served: AtomicU64::new(0), spooled });
+    let state = Arc::new(AppState {
+        db,
+        slots: Arc::new(Semaphore::new(cfg.max_concurrent)),
+        space,
+        cfg,
+        started: Instant::now(),
+        served: AtomicU64::new(0),
+        spooled,
+    });
     // Bodies are checked against max_query_len ourselves to return the C++ error page.
     let body_limit = 4 * state.cfg.max_query_len + 4096;
     Router::new()
-        .route("/api/interpreter", get(interpreter).post(interpreter).head(interpreter).options(interpreter))
+        .route(
+            "/api/interpreter",
+            get(interpreter)
+                .post(interpreter)
+                .head(interpreter)
+                .options(interpreter),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .route("/api/status", get(status))
         .route("/api/timestamp", get(timestamp))
@@ -123,7 +139,9 @@ pub async fn serve(db: Arc<Db>, addr: &str, cfg: ServerConfig) -> anyhow::Result
         }
         eprintln!("shutting down: waiting for running queries");
     };
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
 }
 
@@ -149,10 +167,18 @@ fn error_page(status: StatusCode, messages: &[String]) -> Response {
     for m in messages {
         let mut e = Vec::new();
         escape_xml(m, &mut e);
-        body.push_str(&format!("<p><strong style=\"color:#FF0000\">Error</strong>: {} </p>\n", String::from_utf8_lossy(&e)));
+        body.push_str(&format!(
+            "<p><strong style=\"color:#FF0000\">Error</strong>: {} </p>\n",
+            String::from_utf8_lossy(&e)
+        ));
     }
     body.push_str("\n</body>\n</html>\n");
-    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 
 /// Writer that hands output chunks to the spool of the response. It waits for
@@ -175,7 +201,8 @@ impl Write for ChannelWriter {
         const PIECE: usize = 1 << 16;
         if data.len() >= PIECE / 2 {
             self.flush()?;
-            data.chunks(READ_CHUNK).try_for_each(|c| self.push(Bytes::copy_from_slice(c)))?;
+            data.chunks(READ_CHUNK)
+                .try_for_each(|c| self.push(Bytes::copy_from_slice(c)))?;
             return Ok(data.len());
         }
         if self.buf.capacity() == 0 {
@@ -201,12 +228,17 @@ impl ChannelWriter {
         if let Some((ready, content_type)) = self.ready.take() {
             let _ = ready.send(Ready::Ok(content_type));
         }
-        let Err(e) = self.spool.push(chunk, self.deadline) else { return Ok(()) };
+        let Err(e) = self.spool.push(chunk, self.deadline) else {
+            return Ok(());
+        };
         // The rest of the answer is not written: the client must not take
         // what it has for all of it.
         self.spool.give_up(&e.to_string());
         self.cancel.store(true, Ordering::Relaxed);
-        Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "client went away",
+        ))
     }
 
     /// An error page if nothing was sent yet, else a transfer that breaks off.
@@ -225,7 +257,10 @@ impl Drop for ChannelWriter {
     fn drop(&mut self) {
         // Dropped by a panic of the query thread: the answer is cut.
         if std::thread::panicking() {
-            self.fail(StatusCode::INTERNAL_SERVER_ERROR, "runtime error: the query failed");
+            self.fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "runtime error: the query failed",
+            );
         }
         self.spool.finish();
     }
@@ -239,15 +274,22 @@ fn substitute_bbox(q: &str, bbox: Option<&String>) -> String {
         return q.to_string();
     }
     let (w, s, e, n) = (parts[0], parts[1], parts[2], parts[3]);
-    q.replace("(bbox)", &format!("({s},{w},{n},{e})")).replace("[bbox]", &format!("[bbox:{s},{w},{n},{e}]"))
+    q.replace("(bbox)", &format!("({s},{w},{n},{e})"))
+        .replace("[bbox]", &format!("[bbox:{s},{w},{n},{e}]"))
 }
 
 /// Request parameters like the C++ CGI: the query string wins, except for
 /// a POST with a body (C++ reads the query string of GET, HEAD and OPTIONS
 /// only); otherwise a form-encoded body, or the raw body when it does not have a
 /// `data` field.
-fn request_params(method: &Method, query_string: Option<&str>, body: &[u8]) -> HashMap<String, String> {
-    if let Some(q) = query_string.filter(|q| !q.is_empty() && (*method != Method::POST || body.is_empty())) {
+fn request_params(
+    method: &Method,
+    query_string: Option<&str>,
+    body: &[u8],
+) -> HashMap<String, String> {
+    if let Some(q) =
+        query_string.filter(|q| !q.is_empty() && (*method != Method::POST || body.is_empty()))
+    {
         return form_urlencoded::parse(q.as_bytes()).into_owned().collect();
     }
     let mut params: HashMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
@@ -257,7 +299,13 @@ fn request_params(method: &Method, query_string: Option<&str>, body: &[u8]) -> H
     params
 }
 
-async fn interpreter(State(st): State<Arc<AppState>>, method: Method, headers: HeaderMap, uri: axum::http::Uri, body: Bytes) -> Response {
+async fn interpreter(
+    State(st): State<Arc<AppState>>,
+    method: Method,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Response {
     let params = request_params(&method, uri.query(), &body);
     let mut query = params.get("data").cloned().unwrap_or_default();
     if method == Method::OPTIONS && query.is_empty() {
@@ -271,7 +319,10 @@ async fn interpreter(State(st): State<Arc<AppState>>, method: Method, headers: H
     let mut resp = run_request(st, method.clone(), query, params.get("jsonp").cloned()).await;
     cors(&headers, &mut resp);
     if method == Method::OPTIONS {
-        resp.headers_mut().insert("access-control-allow-methods", HeaderValue::from_static("GET, POST, OPTIONS"));
+        resp.headers_mut().insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
     }
     resp
 }
@@ -283,21 +334,37 @@ fn busy_page() -> Response {
     )
 }
 
-async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Option<String>) -> Response {
+async fn run_request(
+    st: Arc<AppState>,
+    method: Method,
+    query: String,
+    jsonp: Option<String>,
+) -> Response {
     if query.len() > st.cfg.max_query_len {
-        return error_page(StatusCode::BAD_REQUEST, &[format!("encoding error: Input Input too long (length: {}). The maximum query length is {} MB.", query.len(), st.cfg.max_query_len >> 20)]);
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            &[format!(
+                "encoding error: Input Input too long (length: {}). The maximum query length is {} MB.",
+                query.len(),
+                st.cfg.max_query_len >> 20
+            )],
+        );
     }
     if let Some(j) = &jsonp {
-        if !j.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+        if !j
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        {
             return error_page(StatusCode::BAD_REQUEST, &["encoding error: Parameter \"jsonp\" must contain only letters, digits, or the underscore.".into()]);
         }
     }
     // Parsing and execution both run on blocking threads behind a slot, so
     // hostile queries cannot stall the async workers.
-    let permit = match tokio::time::timeout(st.cfg.queue_timeout, st.slots.clone().acquire_owned()).await {
-        Ok(Ok(p)) => p,
-        _ => return busy_page(),
-    };
+    let permit =
+        match tokio::time::timeout(st.cfg.queue_timeout, st.slots.clone().acquire_owned()).await {
+            Ok(Ok(p)) => p,
+            _ => return busy_page(),
+        };
     let head_only = method == Method::HEAD || method == Method::OPTIONS;
     let queue_deadline = tokio::time::Instant::now() + st.cfg.queue_timeout;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Ready>();
@@ -305,7 +372,12 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
     let spool2 = spool.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     let db = st.db.clone();
-    let opts = RunOptions { max_timeout: st.cfg.max_timeout, max_maxsize: st.cfg.max_maxsize, cancel: Some(cancel.clone()), cli: false };
+    let opts = RunOptions {
+        max_timeout: st.cfg.max_timeout,
+        max_maxsize: st.cfg.max_maxsize,
+        cancel: Some(cancel.clone()),
+        cli: false,
+    };
     let max_timeout = st.cfg.max_timeout;
     let rt = tokio::runtime::Handle::current();
     let st2 = st.clone();
@@ -332,7 +404,10 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
                 let requested = script.settings.maxsize.unwrap_or(512 << 20);
                 let maxsize = st2.cfg.max_maxsize.map_or(requested, |m| requested.min(m));
                 let units = maxsize.div_ceil(SPACE_UNIT).clamp(1, *total as u64) as u32;
-                match rt.block_on(tokio::time::timeout_at(queue_deadline, sem.clone().acquire_many_owned(units))) {
+                match rt.block_on(tokio::time::timeout_at(
+                    queue_deadline,
+                    sem.clone().acquire_many_owned(units),
+                )) {
                     Ok(Ok(p)) => Some(p),
                     _ => {
                         let _ = ready_tx.send(Ready::Busy);
@@ -344,21 +419,35 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         };
         let mut ready = Some((ready_tx, content_type));
         if !pbf || head_only {
-            let sent = ready.take().is_some_and(|(tx, t)| tx.send(Ready::Ok(t)).is_ok());
+            let sent = ready
+                .take()
+                .is_some_and(|(tx, t)| tx.send(Ready::Ok(t)).is_ok());
             if !sent || head_only {
                 return;
             }
         }
         st2.served.fetch_add(1, Ordering::Relaxed);
         let timeout = max_timeout.unwrap_or(u32::MAX).min(script.settings.timeout);
-        let mut w = ChannelWriter { spool: spool2, buf: Vec::new(), cancel: cancel2, deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace, ready };
-        let jsonp = jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
+        let mut w = ChannelWriter {
+            spool: spool2,
+            buf: Vec::new(),
+            cancel: cancel2,
+            deadline: Instant::now() + Duration::from_secs(timeout as u64) + st2.cfg.client_grace,
+            ready,
+        };
+        let jsonp =
+            jsonp.filter(|j| !j.is_empty() && matches!(script.settings.out, OutFormat::Json));
         if let Some(j) = &jsonp {
             let _ = w.write_all(format!("{j}(").as_bytes());
         }
         let snap = match db.snapshot() {
             Ok(s) => s,
-            Err(e) if pbf => return w.fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("runtime error: {e}")),
+            Err(e) if pbf => {
+                return w.fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("runtime error: {e}"),
+                );
+            }
             Err(e) => {
                 let _ = w.write_all(format!("runtime error: {e}").as_bytes());
                 let _ = w.flush();
@@ -369,7 +458,9 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
         let mut w = match result {
             Ok(p) => p.w,
             // not 504: clients repeat the query after a 504
-            Err((Some(mut p), e)) if pbf => return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string()),
+            Err((Some(mut p), e)) if pbf => {
+                return p.w.fail(StatusCode::BAD_REQUEST, &e.to_string());
+            }
             Err((Some(p), _)) => p.w,
             Err((None, RunError::Io(_))) | Err((None, _)) => return,
         };
@@ -377,18 +468,36 @@ async fn run_request(st: Arc<AppState>, method: Method, query: String, jsonp: Op
     });
     // Made before the wait: when the client goes away before the answer starts,
     // dropping it with this future stops the query.
-    let stream = RxStream { spool: spool.clone(), cancel };
+    let stream = RxStream {
+        spool: spool.clone(),
+        cancel,
+    };
     match ready_rx.await {
         Ok(Ready::Ok(content_type)) => {
             if head_only {
                 return ([(header::CONTENT_TYPE, content_type)], Body::empty()).into_response();
             }
-            tokio::spawn(Spool::watch(Arc::downgrade(&spool), st.cfg.client_stall, st.cfg.client_max));
-            ([(header::CONTENT_TYPE, content_type)], Body::from_stream(stream)).into_response()
+            tokio::spawn(Spool::watch(
+                Arc::downgrade(&spool),
+                st.cfg.client_stall,
+                st.cfg.client_max,
+            ));
+            (
+                [(header::CONTENT_TYPE, content_type)],
+                Body::from_stream(stream),
+            )
+                .into_response()
         }
         // C++ answers HEAD/OPTIONS with headers only, even for bad queries.
-        Ok(Ready::Error(_)) if head_only => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], Body::empty()).into_response(),
-        Ok(Ready::Error(msg)) => error_page(StatusCode::BAD_REQUEST, &msg.lines().map(String::from).collect::<Vec<_>>()),
+        Ok(Ready::Error(_)) if head_only => (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            Body::empty(),
+        )
+            .into_response(),
+        Ok(Ready::Error(msg)) => error_page(
+            StatusCode::BAD_REQUEST,
+            &msg.lines().map(String::from).collect::<Vec<_>>(),
+        ),
         Ok(Ready::Failed(status, msg)) => error_page(status, &[msg]),
         Ok(Ready::Busy) | Err(_) => busy_page(),
     }
@@ -415,7 +524,10 @@ struct RxStream {
 
 impl futures_core::Stream for RxStream {
     type Item = Result<Bytes, std::io::Error>;
-    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
         self.spool.poll_take(cx)
     }
 }
@@ -429,10 +541,20 @@ impl Drop for RxStream {
 
 async fn status(State(st): State<Arc<AppState>>) -> Response {
     let free = st.slots.available_permits();
-    let snap_ts = st.db.snapshot().ok().and_then(|s| s.info("osm_base").ok().flatten()).unwrap_or_default();
+    let snap_ts = st
+        .db
+        .snapshot()
+        .ok()
+        .and_then(|s| s.info("osm_base").ok().flatten())
+        .unwrap_or_default();
     let body = format!(
         "Connected as: 0\nCurrent time: {}\nData timestamp: {}\nRate limit: 0\n{} slots available now.\nQueries served: {}\nUptime: {} seconds\n",
-        crate::model::format_timestamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)),
+        crate::model::format_timestamp(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        ),
         snap_ts,
         free,
         st.served.load(Ordering::Relaxed),
@@ -442,10 +564,18 @@ async fn status(State(st): State<Arc<AppState>>) -> Response {
 }
 
 async fn timestamp(State(st): State<Arc<AppState>>) -> Response {
-    let ts = st.db.snapshot().ok().and_then(|s| s.info("osm_base").ok().flatten()).unwrap_or_default();
-    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], format!("{ts}\n")).into_response()
+    let ts = st
+        .db
+        .snapshot()
+        .ok()
+        .and_then(|s| s.info("osm_base").ok().flatten())
+        .unwrap_or_default();
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("{ts}\n"),
+    )
+        .into_response()
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -455,8 +585,16 @@ mod tests {
     #[test]
     fn large_write_reaches_the_client_in_small_chunks() {
         let spool = Spool::new(Budget::new(1 << 30), std::env::temp_dir());
-        let mut w = ChannelWriter { spool: spool.clone(), buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5), ready: None };
-        let data: Vec<u8> = (0..3_000_001u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        let mut w = ChannelWriter {
+            spool: spool.clone(),
+            buf: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            deadline: Instant::now() + Duration::from_secs(5),
+            ready: None,
+        };
+        let data: Vec<u8> = (0..3_000_001u32)
+            .map(|i| (i.wrapping_mul(i) >> 7) as u8)
+            .collect();
         w.write_all(&data).unwrap();
         drop(w);
         let (mut got, mut largest) = (Vec::new(), 0);
@@ -477,7 +615,13 @@ mod tests {
         let spool = Spool::new(Budget::new(1 << 20), std::env::temp_dir());
         let s2 = spool.clone();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let mut w = ChannelWriter { spool: s2, buf: Vec::new(), cancel: Arc::new(AtomicBool::new(false)), deadline: Instant::now() + Duration::from_secs(5), ready: None };
+            let mut w = ChannelWriter {
+                spool: s2,
+                buf: Vec::new(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                deadline: Instant::now() + Duration::from_secs(5),
+                ready: None,
+            };
             w.write_all(b"<osm>").unwrap();
             w.flush().unwrap();
             panic!("a panic of the query thread, for the test");
