@@ -257,8 +257,14 @@ impl Parser {
     fn is_p(&self, p: &str) -> bool {
         matches!(self.peek(), Tok::P(x) if *x == p)
     }
+    fn peek_word(&self) -> Option<&str> {
+        match self.peek() {
+            Tok::Word(w) => Some(w),
+            _ => None,
+        }
+    }
     fn is_word(&self, w: &str) -> bool {
-        matches!(self.peek(), Tok::Word(x) if x == w)
+        self.peek_word() == Some(w)
     }
     fn eat_p(&mut self, p: &str) -> bool {
         if self.is_p(p) {
@@ -528,22 +534,14 @@ impl Parser {
         if self.is_p("(") {
             return self.union(depth);
         }
-        if self.is_word("foreach") || self.is_word("for") {
-            return self.loop_stmt(depth, line);
+        match self.peek_word() {
+            Some("foreach" | "for") => self.loop_stmt(depth, line),
+            Some("complete") => self.complete_stmt(depth, line),
+            Some("if") => self.if_stmt(depth, line),
+            Some("retro") => self.retro_stmt(depth, line),
+            Some("timeline") => self.timeline_stmt(line),
+            _ => self.prefixed_stmt(depth, line),
         }
-        if self.is_word("complete") {
-            return self.complete_stmt(depth, line);
-        }
-        if self.is_word("if") {
-            return self.if_stmt(depth, line);
-        }
-        if self.is_word("retro") {
-            return self.retro_stmt(depth, line);
-        }
-        if self.is_word("timeline") {
-            return self.timeline_stmt(line);
-        }
-        self.prefixed_stmt(depth, line)
     }
 
     fn opt_input(&mut self) -> Result<Option<String>> {
@@ -673,44 +671,42 @@ impl Parser {
         let set = self.opt_input()?;
         let explicit = set.is_some();
         let input = set.unwrap_or_else(|| "_".into());
-        if self.is_word("out") {
-            self.next();
-            let opts = self.out_opts()?;
-            let line = self.line();
-            self.end()?;
-            return Ok(Stmt { kind: StmtKind::Out { input, opts }, into: "_".into(), line });
+        match self.peek_word() {
+            Some("out") => {
+                self.next();
+                let opts = self.out_opts()?;
+                let line = self.line();
+                self.end()?;
+                Ok(Stmt { kind: StmtKind::Out { input, opts }, into: "_".into(), line })
+            }
+            Some("compare") => self.compare_stmt(depth, line, input),
+            _ => {
+                let kind = self.set_or_query(line, input, explicit)?;
+                let into = self.stmt_end()?;
+                Ok(Stmt { kind, into, line })
+            }
         }
-        if self.is_word("compare") {
-            return self.compare_stmt(depth, line, input);
-        }
-        let kind = self.set_or_query(line, input, explicit)?;
-        let into = self.stmt_end()?;
-        Ok(Stmt { kind, into, line })
     }
 
     fn set_or_query(&mut self, line: usize, input: String, explicit: bool) -> Result<StmtKind> {
         if let Some(op) = self.recurse_op() {
             return Ok(StmtKind::Recurse { op, input });
         }
-        if self.is_word("is_in") {
-            self.next();
-            let coord = if self.eat_p("(") { Some(self.is_in_coord(line)?) } else { None };
-            return Ok(StmtKind::IsIn { input, coord });
+        match self.peek_word() {
+            Some("is_in") => {
+                self.next();
+                let coord = if self.eat_p("(") { Some(self.is_in_coord(line)?) } else { None };
+                Ok(StmtKind::IsIn { input, coord })
+            }
+            Some("map_to_area") => {
+                self.next();
+                Ok(StmtKind::MapToArea { input })
+            }
+            Some("make" | "convert") => self.make_stmt(line, input, explicit),
+            Some("local") => self.static_err(line, "The statement \"local\" is not supported by this server yet."),
+            _ if explicit => Ok(StmtKind::Item { set: input }),
+            _ => self.query_stmt(),
         }
-        if self.is_word("map_to_area") {
-            self.next();
-            return Ok(StmtKind::MapToArea { input });
-        }
-        if self.is_word("make") || self.is_word("convert") {
-            return self.make_stmt(line, input, explicit);
-        }
-        if self.is_word("local") {
-            return self.static_err(line, "The statement \"local\" is not supported by this server yet.");
-        }
-        if explicit {
-            return Ok(StmtKind::Item { set: input });
-        }
-        self.query_stmt()
     }
 
     fn recurse_op(&mut self) -> Option<RecurseOp> {
