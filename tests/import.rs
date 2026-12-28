@@ -78,6 +78,24 @@ fn world(db: &Db, date: &str) -> String {
     )
 }
 
+#[test]
+fn dump_lines_keeps_past_states_and_deletions_in_order() {
+    let dir = scratch("dump-lines");
+    let db = load(&dir, &made_up(), &history());
+    let mut states = Vec::new();
+    db.dump_lines(&mut |line| {
+        if line.starts_with("n attic 3 ") {
+            states.push(line);
+        }
+    })
+    .unwrap();
+    assert_eq!(states.len(), 2);
+    assert!(states[0].contains("version: 1") && states[0].contains("elem: Some(Node"));
+    assert!(states[1].contains("version: 2") && states[1].contains("elem: None"));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A PBF writer for history files: one block per element type, the nodes dense or one by one.
 mod pbf {
     use super::*;

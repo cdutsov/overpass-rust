@@ -136,6 +136,15 @@ pub type ChunkKey = [u8; 13];
 struct Lines<'a>(&'a mut dyn FnMut(String));
 
 impl Lines<'_> {
+    fn states<T: codec::AtticBody + std::fmt::Debug>(&mut self, p: &str, v: &[u8]) -> Result<()> {
+        for r in codec::decode_attic::<T>(v, Pick::All)? {
+            for state in r.states {
+                self.push(format!("{p} attic {} {:?} {state:?}", r.id, r.cell));
+            }
+        }
+        Ok(())
+    }
+
     fn push(&mut self, l: String) {
         (self.0)(l)
     }
@@ -551,8 +560,8 @@ impl Db {
 
     /// Every record and index entry, decoded, one line each, sorted: two
     /// databases with the same content give the same text whatever their
-    /// chunk boundaries (a check for import paths and loaders). Areas and the
-    /// size statistics of `info` are left out.
+    /// chunk boundaries (a check for import paths and loaders). The dump
+    /// includes areas and the entries of `info`.
     pub fn dump_logical(&self, out: &mut dyn std::io::Write) -> Result<()> {
         let mut lines = Vec::new();
         self.dump_lines(&mut |l| lines.push(l))?;
@@ -565,160 +574,12 @@ impl Db {
 
     /// The lines of `dump_logical`, unsorted, to `emit`.
     pub fn dump_lines(&self, emit: &mut dyn FnMut(String)) -> Result<()> {
-        let txn = self.env.read_txn()?;
+        let snap = self.snapshot()?;
         let mut lines = Lines(emit);
-        for kind in [Kind::Node, Kind::Way, Kind::Relation, Kind::Area] {
-            let p = kind.prefix();
-            let kd = self.k(kind);
-            for item in kd.data.iter(&txn)? {
-                let (_, v) = item?;
-                match kind {
-                    Kind::Node => lines.extend(
-                        codec::decode_nodes(v, Pick::All, true)?
-                            .iter()
-                            .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
-                    ),
-                    Kind::Way => lines.extend(
-                        codec::decode_ways(v, Pick::All, true)?
-                            .iter()
-                            .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
-                    ),
-                    Kind::Area => lines.extend(
-                        codec::decode_areas(v, Pick::All)?
-                            .iter()
-                            .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
-                    ),
-                    Kind::Relation => lines.extend(
-                        codec::decode_relations(v, Pick::All, true)?
-                            .iter()
-                            .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
-                    ),
-                }
-            }
-            for item in kd.meta.iter(&txn)? {
-                let (_, v) = item?;
-                lines.extend(
-                    codec::decode_meta(v, Pick::All)?
-                        .iter()
-                        .map(|m| format!("{p} meta {} {:?} {:?}", m.id, m.cell, m.meta)),
-                );
-            }
-            for item in kd.ids.iter(&txn)? {
-                let (k, v) = item?;
-                let bucket = u64::from_be_bytes(k.try_into()?);
-                lines.extend(codec::decode_id_bucket(v)?.iter().map(|(lo, c)| {
-                    format!(
-                        "{p} ids {} {c:?}",
-                        bucket << codec::ID_BUCKET_BITS | *lo as u64
-                    )
-                }));
-            }
-            for (name, db) in [("tags", Some(kd.tags)), ("atags", kd.attic.map(|a| a.tags))] {
-                let Some(db) = db else { continue };
-                for item in db.iter(&txn)? {
-                    let (k, v) = item?;
-                    let kv = &k[..k.len() - 5];
-                    let base = Cell::from_bytes(&k[k.len() - 5..]);
-                    for (cell, ids) in codec::decode_tag_entry(base, v)? {
-                        lines.extend(ids.iter().map(|id| {
-                            format!("{p} {name} {:?} {cell:?} {id}", String::from_utf8_lossy(kv))
-                        }));
-                    }
-                }
-            }
-            let Some(a) = kd.attic else { continue };
-            for item in a.data.iter(&txn)? {
-                let (_, v) = item?;
-                let recs: Vec<String> = match kind {
-                    Kind::Node => codec::decode_attic::<Node>(v, Pick::All)?
-                        .iter()
-                        .flat_map(|r| {
-                            r.states
-                                .iter()
-                                .map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))
-                        })
-                        .collect(),
-                    Kind::Way => codec::decode_attic::<Way>(v, Pick::All)?
-                        .iter()
-                        .flat_map(|r| {
-                            r.states
-                                .iter()
-                                .map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))
-                        })
-                        .collect(),
-                    _ => codec::decode_attic::<Relation>(v, Pick::All)?
-                        .iter()
-                        .flat_map(|r| {
-                            r.states
-                                .iter()
-                                .map(move |s| format!("{p} attic {} {:?} {s:?}", r.id, r.cell))
-                        })
-                        .collect(),
-                };
-                lines.extend(recs);
-            }
-            for item in a.ids.iter(&txn)? {
-                let (k, v) = item?;
-                let bucket = u64::from_be_bytes(k.try_into()?);
-                lines.extend(codec::decode_attic_ids(v)?.iter().map(|(lo, c, e)| {
-                    format!(
-                        "{p} aids {} {c:?} {e}",
-                        bucket << codec::ID_BUCKET_BITS | *lo as u64
-                    )
-                }));
-            }
-            for item in a.changes.iter(&txn)? {
-                let (k, v) = item?;
-                let hour = u64::from_be_bytes(k.try_into()?);
-                for (sec, mut ids) in codec::decode_change_bucket(v)? {
-                    ids.sort_unstable();
-                    ids.dedup();
-                    let at = hour | sec as u64;
-                    lines.extend(ids.iter().map(|id| format!("{p} changes {at} {id}")));
-                }
-            }
+        for kind in Kind::ALL {
+            snap.dump_kind(kind, &mut lines)?;
         }
-        for item in self.area_blocks.iter(&txn)? {
-            let (k, v) = item?;
-            let (tile, id) = (
-                u32::from_be_bytes(k[..4].try_into()?),
-                u32::from_be_bytes(k[4..].try_into()?),
-            );
-            lines.push(format!(
-                "a blocks {tile} {id} {:?}",
-                codec::decode_area_blocks(v)?
-            ));
-        }
-        for (name, db) in [
-            ("relmembers", Some(self.relmembers)),
-            ("arelmembers", self.arelmembers),
-        ] {
-            let Some(db) = db else { continue };
-            for item in db.iter(&txn)? {
-                let (k, v) = item?;
-                let bucket = u64::from_be_bytes(k[1..].try_into()?);
-                lines.extend(codec::decode_member_bucket(v)?.iter().map(|(lo, rel)| {
-                    format!("{name} {} {} {rel}", k[0], bucket << 8 | *lo as u64)
-                }));
-            }
-        }
-        for item in self.pending.iter(&txn)? {
-            let (k, _) = item?;
-            lines.push(format!("pending {k:?}"));
-        }
-        for item in self.users.iter(&txn)? {
-            let (k, v) = item?;
-            lines.push(format!("user {k:?} {}", String::from_utf8_lossy(v)));
-        }
-        for item in self.info.iter(&txn)? {
-            let (k, v) = item?;
-            lines.push(format!(
-                "info {} {}",
-                String::from_utf8_lossy(k),
-                String::from_utf8_lossy(v)
-            ));
-        }
-        Ok(())
+        snap.dump_shared(&mut lines)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot<'_>> {
@@ -1275,6 +1136,187 @@ fn member_key(mtype: ElemType, bucket: u64) -> [u8; 9] {
 pub struct Snapshot<'e> {
     db: &'e Db,
     txn: RoTxn<'e>,
+}
+
+impl Snapshot<'_> {
+    fn dump_table(
+        &self,
+        db: Database<Bytes, Bytes>,
+        mut row: impl FnMut(&[u8], &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        for item in db.iter(&self.txn)? {
+            let (k, v) = item?;
+            row(k, v)?;
+        }
+        Ok(())
+    }
+
+    fn dump_kind(&self, kind: Kind, lines: &mut Lines) -> Result<()> {
+        let p = kind.prefix();
+        let kd = self.db.k(kind);
+        self.dump_data(kind, kd.data, lines)?;
+        self.dump_table(kd.meta, |_, v| {
+            lines.extend(
+                codec::decode_meta(v, Pick::All)?
+                    .iter()
+                    .map(|m| format!("{p} meta {} {:?} {:?}", m.id, m.cell, m.meta)),
+            );
+            Ok(())
+        })?;
+        self.dump_ids(kd.ids, p, Index::Current, lines)?;
+        self.dump_tags(kd.tags, p, "tags", lines)?;
+        if let Some(a) = kd.attic {
+            self.dump_tags(a.tags, p, "atags", lines)?;
+            self.dump_attic(kind, a, lines)?;
+        }
+        Ok(())
+    }
+
+    fn dump_data(&self, kind: Kind, db: Database<Bytes, Bytes>, lines: &mut Lines) -> Result<()> {
+        let p = kind.prefix();
+        self.dump_table(db, |_, v| {
+            match kind {
+                Kind::Node => lines.extend(
+                    codec::decode_nodes(v, Pick::All, true)?
+                        .iter()
+                        .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
+                ),
+                Kind::Way => lines.extend(
+                    codec::decode_ways(v, Pick::All, true)?
+                        .iter()
+                        .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
+                ),
+                Kind::Area => lines.extend(
+                    codec::decode_areas(v, Pick::All)?
+                        .iter()
+                        .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
+                ),
+                Kind::Relation => lines.extend(
+                    codec::decode_relations(v, Pick::All, true)?
+                        .iter()
+                        .map(|e| format!("{p} data {} {:?} {e:?}", e.id, e.cell())),
+                ),
+            }
+            Ok(())
+        })
+    }
+
+    fn dump_ids(
+        &self,
+        db: Database<Bytes, Bytes>,
+        p: &str,
+        index: Index,
+        lines: &mut Lines,
+    ) -> Result<()> {
+        self.dump_table(db, |k, v| {
+            let base = u64::from_be_bytes(k.try_into()?) << codec::ID_BUCKET_BITS;
+            match index {
+                Index::Current => lines.extend(
+                    codec::decode_id_bucket(v)?
+                        .iter()
+                        .map(|(lo, c)| format!("{p} ids {} {c:?}", base | *lo as u64)),
+                ),
+                Index::Attic => lines.extend(
+                    codec::decode_attic_ids(v)?
+                        .iter()
+                        .map(|(lo, c, e)| format!("{p} aids {} {c:?} {e}", base | *lo as u64)),
+                ),
+            }
+            Ok(())
+        })
+    }
+
+    fn dump_tags(
+        &self,
+        db: Database<Bytes, Bytes>,
+        p: &str,
+        name: &str,
+        lines: &mut Lines,
+    ) -> Result<()> {
+        self.dump_table(db, |k, v| {
+            let (kv, cell) = k.split_at(k.len() - 5);
+            let kv = String::from_utf8_lossy(kv);
+            for (cell, ids) in codec::decode_tag_entry(Cell::from_bytes(cell), v)? {
+                lines.extend(
+                    ids.iter()
+                        .map(|id| format!("{p} {name} {kv:?} {cell:?} {id}")),
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn dump_attic(&self, kind: Kind, a: AtticDbs, lines: &mut Lines) -> Result<()> {
+        let p = kind.prefix();
+        self.dump_table(a.data, |_, v| match kind {
+            Kind::Node => lines.states::<Node>(p, v),
+            Kind::Way => lines.states::<Way>(p, v),
+            Kind::Relation => lines.states::<Relation>(p, v),
+            Kind::Area => unreachable!("only nodes, ways and relations have attic records"),
+        })?;
+        self.dump_ids(a.ids, p, Index::Attic, lines)?;
+        self.dump_table(a.changes, |k, v| {
+            let hour = u64::from_be_bytes(k.try_into()?);
+            for (sec, mut ids) in codec::decode_change_bucket(v)? {
+                ids.sort_unstable();
+                ids.dedup();
+                let at = hour | sec as u64;
+                lines.extend(ids.iter().map(|id| format!("{p} changes {at} {id}")));
+            }
+            Ok(())
+        })
+    }
+
+    fn dump_shared(&self, lines: &mut Lines) -> Result<()> {
+        self.dump_table(self.db.area_blocks, |k, v| {
+            let (tile, id) = (
+                u32::from_be_bytes(k[..4].try_into()?),
+                u32::from_be_bytes(k[4..].try_into()?),
+            );
+            lines.push(format!(
+                "a blocks {tile} {id} {:?}",
+                codec::decode_area_blocks(v)?
+            ));
+            Ok(())
+        })?;
+        self.dump_members(self.db.relmembers, "relmembers", lines)?;
+        if let Some(db) = self.db.arelmembers {
+            self.dump_members(db, "arelmembers", lines)?;
+        }
+        self.dump_table(self.db.pending, |k, _| {
+            lines.push(format!("pending {k:?}"));
+            Ok(())
+        })?;
+        self.dump_table(self.db.users, |k, v| {
+            lines.push(format!("user {k:?} {}", String::from_utf8_lossy(v)));
+            Ok(())
+        })?;
+        self.dump_table(self.db.info, |k, v| {
+            lines.push(format!(
+                "info {} {}",
+                String::from_utf8_lossy(k),
+                String::from_utf8_lossy(v)
+            ));
+            Ok(())
+        })
+    }
+
+    fn dump_members(
+        &self,
+        db: Database<Bytes, Bytes>,
+        name: &str,
+        lines: &mut Lines,
+    ) -> Result<()> {
+        self.dump_table(db, |k, v| {
+            let bucket = u64::from_be_bytes(k[1..].try_into()?);
+            lines.extend(
+                codec::decode_member_bucket(v)?
+                    .iter()
+                    .map(|(lo, rel)| format!("{name} {} {} {rel}", k[0], bucket << 8 | *lo as u64)),
+            );
+            Ok(())
+        })
+    }
 }
 
 impl<'e> Snapshot<'e> {
