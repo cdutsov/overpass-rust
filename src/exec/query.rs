@@ -4708,6 +4708,86 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `is_in` looks up the vertices of the closed ways whose box holds a
+    /// point, with the answers of looking them all up: small rings in a
+    /// town, wide ones whose edges bulge out of the box of their vertices,
+    /// rings across the antimeridian and around a pole; points inside, on
+    /// vertices and edges and beside them.
+    #[test]
+    fn is_in_reads_the_ways_whose_box_holds_a_point() {
+        use crate::exec::area::{IS_IN_ALL, IS_IN_WAYS};
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
+        let square = |la: f64, lo: f64, h: f64, w: f64| vec![(la, lo), (la, lo + w), (la + h, lo + w), (la + h, lo)];
+        // a town of 40 x 40 houses, and a park and a district around some
+        for i in 0..1600 {
+            rings.push(square(50.0 + (i / 40) as f64 * 0.0005, 6.0 + (i % 40) as f64 * 0.0005, 0.0002, 0.0003));
+        }
+        rings.push(square(50.002, 6.002, 0.005, 0.005));
+        rings.push(square(49.99, 5.99, 0.02, 0.02));
+        // wide ones, also on the southern half
+        for (la, w) in [(60.0, 30.0), (45.0, 10.0), (-50.0, 20.0)] {
+            rings.push(square(la, -90.0, 0.1, w));
+        }
+        // across the antimeridian, at it, and around the north pole (the ring
+        // around the south pole, which holds nearly everything, is tested above)
+        rings.push(vec![(10.0, 179.5), (10.0, -179.5), (10.1, -179.5), (10.1, 179.5)]);
+        rings.push(vec![(20.0, 179.9), (20.0, 180.0), (20.1, 180.0), (20.1, 179.9)]);
+        rings.push(vec![(20.0, -180.0), (20.0, -179.9), (20.1, -179.9), (20.1, -180.0)]);
+        rings.push(vec![(89.5, -5.0), (89.5, 45.0), (89.5, -160.0)]);
+        for _ in 0..8 {
+            let (la, lo, d) = (rnd(1700) as f64 / 10.0 - 85.0, rnd(3400) as f64 / 10.0 - 170.0, [0.001, 0.1, 2.0][rnd(3) as usize]);
+            rings.push((0..3 + rnd(4)).map(|_| ((la + d * rnd(1000) as f64 / 1000.0).min(90.0), (lo + d * rnd(1000) as f64 / 1000.0).min(180.0))).collect());
+        }
+        let m = r#"version="1" timestamp="2020-01-01T00:00:00Z" uid="1" user="a" changeset="1""#;
+        let (mut nodes, mut ways) = (String::new(), String::new());
+        for (i, ring) in rings.iter().enumerate() {
+            let id = |k: usize| (i + 1) * 10 + k;
+            for (k, (la, lo)) in ring.iter().enumerate() {
+                nodes += &format!("<node id=\"{}\" lat=\"{la:.7}\" lon=\"{lo:.7}\" {m}/>\n", id(k));
+            }
+            let nds: String = (0..=ring.len()).map(|k| format!("<nd ref=\"{}\"/>", id(k % ring.len()))).collect();
+            ways += &format!("<way id=\"{}\" {m}>{nds}</way>\n", i + 1);
+        }
+        let (db, dir) = osm_db("is-in-box", &format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<osm version=\"0.6\">\n{nodes}{ways}</osm>\n"));
+        let mut points = vec![(50.0051, 6.0051), (50.0151, 6.0151), (10.05, 179.99), (10.05, -179.99), (20.05, 180.0), (20.05, -180.0), (90.0, 0.0), (-90.0, 0.0)];
+        for ring in rings.iter().skip(1598) {
+            let (a, b) = (ring[0], ring[1]);
+            points.push(a);
+            for d in [0.0, 1e-7, -1e-4, 0.05, 0.9] {
+                points.push((((a.0 + b.0) / 2.0 + d).clamp(-90.0, 90.0), (a.1 + b.1) / 2.0));
+            }
+        }
+        let run = |q: &str| {
+            IS_IN_ALL.set(true);
+            let want = output(&db, &format!("[out:csv(::type,::id;false)];{q}"));
+            let near = IS_IN_WAYS.get();
+            IS_IN_ALL.set(false);
+            assert_eq!(output(&db, &format!("[out:csv(::type,::id;false)];{q}")), want, "{q}");
+            (want.lines().count(), near, IS_IN_WAYS.get())
+        };
+        let mut found = 0;
+        for (la, lo) in &points {
+            found += run(&format!("is_in({la:.7},{lo:.7});out ids;")).0;
+        }
+        assert!(found > 25, "{found}");
+        // in a house, the park and the district
+        let (n, near, read) = run("is_in(50.0051,6.0051);out ids;");
+        assert!(n == 3 && near > 100 && read < 10, "{n} {near} {read}");
+        // many points at once
+        run("node(20.0,-180.0,90.0,180.0);is_in;out ids;");
+        let (n, near, read) = run("node(50.0,6.0,50.0021,6.0021);is_in;out ids;");
+        assert!(n >= 25 && near > 2 * read, "{n} {near} {read}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Node statements with a key=value filter and an anchored regex read
     /// the index of the one with fewer entries, globally and in a region,
     /// with the answers of testing the regex on the nodes of the key=value

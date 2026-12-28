@@ -147,6 +147,20 @@ fn is_closed(w: &Way) -> bool {
     !w.nodes.is_empty() && w.nodes.first() == w.nodes.last()
 }
 
+/// Whether the box holds one of the points, which are sorted by `y`.
+fn holds_any(b: &Rect, pts: &[Pt]) -> bool {
+    let from = pts.partition_point(|p| p.y < b.y0);
+    pts[from..].iter().take_while(|p| p.y <= b.y1).any(|p| b.contains(*p))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `is_in` looks up the vertices of all closed ways near a point.
+    pub(super) static IS_IN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The closed ways whose vertices the last `is_in` looked up.
+    pub(super) static IS_IN_WAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Rectangle around a closed way, including the parts of its great-circle
 /// edges that bulge beyond the vertices (plus a small margin).
 fn bulge_rect(g: &[IC]) -> Rect {
@@ -1067,11 +1081,21 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         ranges.sort_by_key(|r| (r.level, r.lo));
         ranges.dedup();
-        // No bbox prefilter: stored boxes of antimeridian-crossing ways do
-        // not contain points next to the antimeridian.
+        // Most closed ways near a point are buildings beside it: only the
+        // vertices of ways whose box holds a point are looked up. A box that
+        // may cross the antimeridian does not tell.
+        let mut pts: Vec<Pt> = points.iter().map(|p| Pt::from_ilat_ilon(p.0, p.1)).collect();
+        pts.sort_unstable_by_key(|p| (p.y, p.x));
+        pts.dedup();
+        #[cfg(not(test))]
+        let all = false;
+        #[cfg(test)]
+        let all = IS_IN_ALL.get();
         self.check()?;
-        let cands = self.f.in_ranges::<Way>(&ranges, is_closed)?;
+        let cands = self.f.in_ranges::<Way>(&ranges, |w| is_closed(w) && (all || w.bbox.may_cross() || holds_any(&w.bbox.arc_box().grow(1_000), &pts)))?;
         self.check()?;
+        #[cfg(test)]
+        IS_IN_WAYS.set(cands.len());
         let refs: Vec<&Way> = cands.iter().collect();
         let (tw, _) = self.tilewise_of(&refs)?;
         let mut hit: FxHashSet<Id> = FxHashSet::default();
