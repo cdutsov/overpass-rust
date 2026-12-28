@@ -3873,6 +3873,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Many small members after a large one: count each member as it
+    /// arrives and merge the union once, even when the small ones overlap.
+    #[test]
+    fn wide_union_counts_only_new_parts() {
+        use crate::exec::{MERGED, SIZED};
+        let (db, dir) = grid_db("wide_union", "");
+        let all = "node(48.84,2.34,48.847,2.347)";
+        let want = output(&db, &format!("{all};out;"));
+        let n = want.lines().filter(|l| l.contains("<node")).count();
+        let pairs = 500;
+        let members = ".a;.b;".repeat(pairs);
+        MERGED.set(0);
+        SIZED.set(0);
+        let q = format!("node(100001)->.a;node(100002)->.b;({all};{members});out;");
+        assert_eq!(output(&db, &q), want);
+        assert!(SIZED.get() <= 3 * (1 + 2 * pairs), "{}", SIZED.get());
+        assert_eq!(MERGED.get(), n + 2 * pairs);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A loop that adds its element to a set does not copy the whole set in
     /// each round, and gives the set that one query finds.
     #[test]

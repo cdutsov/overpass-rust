@@ -31,9 +31,16 @@ use std::time::{Duration, Instant};
 /// A stored set. Names, frames and unions can share it.
 #[derive(Clone)]
 struct Slot {
-    parts: Rc<Parts>,
+    value: StoredSet,
     /// The result of `compare`: the name does not hold a set then.
     diff: Option<Rc<diff::DiffSet>>,
+}
+
+/// Only a deferred union needs the list and the cache.
+#[derive(Clone)]
+enum StoredSet {
+    Single(Part),
+    Union(Rc<Parts>),
 }
 
 /// Sets whose union is the stored set. A union that adds little to a large
@@ -54,13 +61,27 @@ struct Part {
 
 impl Slot {
     fn whole(&self) -> &Part {
-        self.parts.whole.get_or_init(|| Part::merged(self.parts.list.take(), false))
+        match &self.value {
+            StoredSet::Single(p) => p,
+            StoredSet::Union(u) => u.whole.get_or_init(|| Part::merged(u.list.take(), false)),
+        }
     }
 
-    fn list(&self) -> Vec<Part> {
-        match self.parts.whole.get() {
-            Some(p) => vec![p.clone()],
-            None => self.parts.list.borrow().clone(),
+    fn same_set(&self, other: &Slot) -> bool {
+        match (&self.value, &other.value) {
+            (StoredSet::Single(a), StoredSet::Single(b)) => Rc::ptr_eq(&a.set, &b.set),
+            (StoredSet::Union(a), StoredSet::Union(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn append_to(&self, parts: &mut Vec<Part>) {
+        match &self.value {
+            StoredSet::Single(p) => parts.push(p.clone()),
+            StoredSet::Union(u) => match u.whole.get() {
+                Some(p) => parts.push(p.clone()),
+                None => parts.extend_from_slice(&u.list.borrow()),
+            },
         }
     }
 }
@@ -94,6 +115,8 @@ impl Part {
 
 /// Elements and bytes of the parts.
 fn size(parts: &[Part]) -> (usize, u64) {
+    #[cfg(test)]
+    SIZED.set(SIZED.get() + parts.len());
     parts.iter().fold((0, 0), |(len, bytes), p| (len + p.set.len(), bytes + p.held.bytes))
 }
 
@@ -243,6 +266,8 @@ thread_local! {
     static MEMORY_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// Ids that members of unions did not read (`recurse::split_known`).
     static KNOWN_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Parts visited when counting elements and bytes.
+    static SIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Elements of the parts that were merged (`Part::merged`).
     static MERGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -815,11 +840,15 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     fn slot(&self, set: Rc<Set>, bytes: u64) -> Slot {
-        self.stored(vec![Part::new(set, bytes, self.f.limits.mem.clone())])
+        Self::single(Part::new(set, bytes, self.f.limits.mem.clone()))
+    }
+
+    fn single(part: Part) -> Slot {
+        Slot { value: StoredSet::Single(part), diff: None }
     }
 
     fn stored(&self, list: Vec<Part>) -> Slot {
-        Slot { parts: Rc::new(Parts { list: list.into(), whole: Default::default() }), diff: None }
+        Slot { value: StoredSet::Union(Rc::new(Parts { list: list.into(), whole: Default::default() })), diff: None }
     }
 
     /// Count bytes against the memory limit until the result is dropped.
@@ -1018,6 +1047,7 @@ impl<'s, W: Write> Engine<'s, W> {
         self.take_into_frame(into);
         let mut acc: Option<Part> = None;
         let mut parts: Vec<Part> = Vec::with_capacity(stmts.len().min(64));
+        let (mut parts_len, mut parts_bytes) = (0usize, 0u64);
         let mut last: Option<Slot> = None;
         for (i, st) in stmts.iter().enumerate() {
             #[cfg(test)]
@@ -1031,12 +1061,15 @@ impl<'s, W: Write> Engine<'s, W> {
             self.known.clear();
             done?;
             let Some(slot) = self.lookup_set_slot(&st.into).cloned() else { continue };
-            if last.as_ref().is_some_and(|l| Rc::ptr_eq(&l.parts, &slot.parts)) {
+            if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
-            parts.extend(slot.list());
+            let start = parts.len();
+            slot.append_to(&mut parts);
             last = Some(slot);
-            let (parts_len, parts_bytes) = size(&parts);
+            let (len, bytes) = size(&parts[start..]);
+            parts_len += len;
+            parts_bytes += bytes;
             let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
             let many = parts.len() >= MANY_PARTS && parts_len > 2 * acc_len + 100_000;
             // Past half the limit the parts are merged once they are a
@@ -1049,6 +1082,7 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             let all = acc.take().into_iter().chain(parts.drain(..)).collect();
             acc = Some(Part::merged(all, self.f.has_read_history()));
+            (parts_len, parts_bytes) = (0, 0);
             self.check_memory(0)?;
             self.check()?;
         }
@@ -1057,13 +1091,19 @@ impl<'s, W: Write> Engine<'s, W> {
         // the name of the union is then held by `parts` alone, and its
         // elements move into the result.
         self.pop_and_leak(Some(into));
-        let mut parts: Vec<Part> = acc.into_iter().chain(parts).collect();
-        if self.can_wait(&parts) {
-            join_small(&mut parts);
-        } else if !parts.is_empty() {
-            parts = vec![Part::merged(parts, self.f.has_read_history())];
+        if let Some(a) = acc {
+            parts.insert(0, a);
         }
-        let slot = if parts.is_empty() { self.slot(Rc::default(), 0) } else { self.stored(parts) };
+        // Each pass of join_small sorts the remaining parts. Merge a wide
+        // union in one pass even when most of its members are small.
+        let slot = if parts.is_empty() {
+            self.slot(Rc::default(), 0)
+        } else if parts.len() < MANY_PARTS && self.can_wait(&parts) {
+            join_small(&mut parts);
+            self.stored(parts)
+        } else {
+            Self::single(Part::merged(parts, self.f.has_read_history()))
+        };
         self.set_slot(into, slot);
         Ok(())
     }
