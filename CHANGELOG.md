@@ -144,6 +144,9 @@ work with overpass-rust; the README lists where the answers differ.
   time when few elements match. A filter on keys and values, such as
   `nwr[~"^addr:"~"^7$"]({{bbox}})`, takes about half. The server tests each
   value once per chunk, not once per element.
+- `is_in` is faster in towns. It looked up the nodes of every closed way near
+  the point, mostly buildings. Now it looks up only those of the ways whose
+  bounding box holds the point.
 - Queries that need a few elements from many places, such as a list of ids or
   the ways of some nodes, take up to 15% less time. The server now reads the
   wanted elements of a chunk without decoding the elements in between.
