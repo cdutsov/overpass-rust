@@ -189,6 +189,12 @@ impl MemSize for Relation {
     }
 }
 
+impl MemSize for (Cell, Id) {
+    fn mem_size(&self) -> u64 {
+        PAIR_BYTES
+    }
+}
+
 /// Deadline, cancellation flag and memory budget, checked inside long loops.
 #[derive(Clone, Default)]
 pub struct Limits {
@@ -756,7 +762,7 @@ impl<'s> Fetch<'s> {
     }
 
     /// Whether reads of `T` have to go through attic data.
-    fn in_attic<T: Stored>(&self) -> Result<bool> {
+    pub(super) fn in_attic<T: Stored>(&self) -> Result<bool> {
         if self.time() == NOW || !T::has_history() {
             return Ok(false);
         }
@@ -938,6 +944,41 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// The current elements in the given cell ranges whose meta data pass
+    /// `keep` and that pass `inside`. The meta data are read first and only
+    /// these elements are decoded.
+    pub fn in_ranges_by_meta<T: Stored>(&self, ranges: &[CodeRange], keep: impl Fn(&Meta) -> bool + Sync + Send, inside: impl Fn(&T) -> bool + Sync + Send) -> Result<Vec<T>> {
+        const BATCH: usize = 1 << 20;
+        let chunks = self.snap.meta_chunks_in_ranges(T::KIND, ranges)?;
+        let mut pairs = decode_chunks(&self.limits, &chunks, |v| *v, |v| {
+            let mut out: Vec<(Cell, Id)> = codec::decode_meta(v, Pick::Cells(ranges))?.into_iter().filter(|m| keep(&m.meta)).map(|m| (m.cell, m.id)).collect();
+            // `collect` keeps the allocation of the whole chunk
+            out.shrink_to_fit();
+            Ok(out)
+        })?;
+        let held = pairs.len() as u64 * PAIR_BYTES;
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut out = Vec::new();
+        for part in pairs.chunks(BATCH) {
+            self.limits.check()?;
+            let work = self.snap.chunks_at(T::KIND, part.to_vec())?;
+            out.extend(decode_chunks(&self.limits, &work, |(v, _)| *v, |(v, want)| {
+                let mut es = T::decode(v, Pick::Ids(want))?;
+                es.retain(|e| inside(e));
+                es.shrink_to_fit();
+                Ok(es)
+            })?);
+        }
+        drop(pairs);
+        if let Some(m) = &self.limits.mem {
+            m.release(held);
+        }
+        sort_by_id(&mut out);
+        out.dedup_by_key(|e| e.id());
+        Ok(out)
+    }
+
     /// Current cells and any historical cells that could hold these ids at the read time.
     pub fn candidate_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell)>> {
         let mut cells = self.snap.cells_of(kind, sorted)?;
@@ -970,17 +1011,14 @@ impl<'s> Fetch<'s> {
         }
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
         let keys = required_keys(filters);
-        // the key regex of a `[~"k"~"v"]` filter, asked once per key of a chunk
-        let key_res: Vec<&crate::exec::filter::Ere> = filters.iter().filter_map(|f| match f { TagFilter::KeyRegex { key, .. } => Some(key), _ => None }).collect();
-        let key_fns: Vec<Box<dyn Fn(&str) -> bool + Sync + '_>> = key_res.iter().map(|re| Box::new(move |k: &str| re.is_match(k)) as Box<dyn Fn(&str) -> bool + Sync + '_>).collect();
-        let key_tests: Vec<&(dyn Fn(&str) -> bool + Sync)> = key_fns.iter().map(|b| &**b).collect();
         // A required key lies in the key table of a chunk as its bytes: where
         // they do not occur in the payload at all, no element has the key, and
         // the chunk is dropped before anything of it is read (to reach the key
         // table of a way chunk every way has to be stepped over).
         let key_bytes = keys.iter().filter(|k| k.len() >= 3 && k.is_ascii()).map(|k| regex::bytes::Regex::new(&regex::escape(k))).collect::<std::result::Result<Vec<_>, _>>()?;
         let chunk = &|data: &[u8]| key_bytes.iter().all(|re| re.is_match(data)) && chunk(data);
-        let test = codec::TagTest { chunk, keep, keys: &keys, key_tests: &key_tests };
+        let needs: Vec<codec::Need> = filters.iter().filter_map(TagFilter::need).collect();
+        let test = codec::TagTest { chunk, keep, needs: &needs };
         let mut out = decode_chunks(&self.limits, &chunks, |v| *v, |v| T::decode_where(v, Pick::Cells(ranges), test))?;
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());

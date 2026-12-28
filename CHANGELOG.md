@@ -131,6 +131,14 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
+- Loops that collect their results in a set, such as
+  `way[building]({{bbox}});foreach{(._;.all;)->.all;}`, take time in proportion
+  to the number of elements. Before, each round copied all elements collected
+  so far, and twice as many elements took four times as long.
+- Queries that need the geometry of ways and relations (`out geom`, `around`,
+  relations in a box) or the parents of elements (`<`) wait less for the disk
+  when the database is larger than the memory. The server looks up where the
+  elements are stored with up to 8 reads at a time, not one after the other.
 - Queries without a region whose filters all match many elements take less
   time and memory. `way[building][name][highway]` ran out of memory and now
   takes 3 seconds on the planet, and `way[natural=water][name]` takes 4
@@ -139,15 +147,28 @@ work with overpass-rust; the README lists where the answers differ.
   all the filters in the tag index and loads only the elements that are in
   each of them. This also applies to key and regular expression filters in a
   region the size of a continent, but not to queries with `[date:]`.
+- Queries with a regular expression that is not tied to the start of the
+  value, such as `nwr[name~"apotheke",i]({{bbox}})`, take 10 to 30% less CPU
+  time when few elements match. A filter on keys and values, such as
+  `nwr[~"^addr:"~"^7$"]({{bbox}})`, takes about half. The server tests each
+  value once per chunk, not once per element.
 - Queries that need a few elements from many places, such as a list of ids or
   the ways of some nodes, take up to 15% less time. The server now reads the
   wanted elements of a chunk without decoding the elements in between.
 - Imports larger than the memory for sorting take less time. Their temporary
   files are compressed with zstd instead of deflate, and the import does not
   wait until they are on the disk.
+- Queries with `(newer:)`, `(user:)` or `(uid:)` in a region, but without a tag
+  filter, take less time, and less memory when few elements pass. The server
+  reads the meta data first and loads only the elements that pass, not every
+  element of the region.
 
 ### Fixed
 
+- An import with a small `--memory` takes less memory. It held up to 1 GiB of the
+  new database in memory, whatever `--memory` said, and could be stopped by the
+  system on a small machine. The limit is now a quarter of `--memory`, between
+  16 MiB and 1 GiB.
 - `[adiff:]` no longer reports an element as created when it existed at the
   first date and only entered the result later, for example a road that got a
   `surface` tag. It is now always a `modify` action whose `<old>` part has the

@@ -3,6 +3,7 @@
 use super::accents;
 use crate::model::Tags;
 use crate::ql::ast::{Filter, Flags};
+use crate::store::codec::{KeyTest, Need};
 use anyhow::{Result, anyhow};
 use regex::{Regex, RegexBuilder};
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
@@ -559,6 +560,18 @@ impl TagFilter {
             TagFilter::KeyRegex { key, value, .. } => tags.iter().any(|(k, v)| key.is_match(k) && value.is_match(v)),
             TagFilter::NotKeyRegex(key) => !tags.iter().any(|(k, _)| key.is_match(k)),
         }
+    }
+
+    /// The tag an element has when it passes the filter; None for a filter
+    /// that rules a tag out.
+    pub fn need(&self) -> Option<Need<'_>> {
+        Some(match self {
+            TagFilter::HasKey(k) => Need { key: KeyTest::Is(k), value: None },
+            TagFilter::Eq(k, vs) => Need { key: KeyTest::Is(k), value: Some(Box::new(|v| listed(vs, v))) },
+            TagFilter::Regex { key, re, neg: false, .. } => Need { key: KeyTest::Is(key), value: Some(Box::new(|v| re.is_match(v))) },
+            TagFilter::KeyRegex { key, value, .. } => Need { key: KeyTest::Passes(Box::new(|k| key.is_match(k))), value: Some(Box::new(|v| value.is_match(v))) },
+            _ => return None,
+        })
     }
 
     /// Byte strings one of which the value of every element that passes
