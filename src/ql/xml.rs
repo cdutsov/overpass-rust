@@ -227,9 +227,7 @@ pub fn to_ql(src: &str) -> Result<String> {
         }
     };
     let mut ql = Ql { text: settings(script)?, ..Default::default() };
-    for c in &script.children {
-        stmt(c, &mut ql)?;
-    }
+    stmts(&script.children, &mut ql)?;
     Ok(ql.text)
 }
 
@@ -312,126 +310,155 @@ const RECURSE_TYPES: &str = "\"relation-relation\", \"relation-backwards\",\"rel
 fn stmt(e: &El, ql: &mut Ql) -> Result<()> {
     to_line(ql, e.line);
     match e.name.as_str() {
-        "query" => {
-            let ty = match e.attr("type").unwrap_or("") {
-                "node" => "node",
-                "way" => "way",
-                "relation" => "rel",
-                t @ ("nwr" | "nw" | "wr" | "nr" | "area") => t,
-                _ => return e.allowed("type", QUERY_TYPES),
-            };
-            let mut items = String::new();
-            let mut filters = String::new();
-            for c in &e.children {
-                if c.name == "item" {
-                    items.push_str(&format!(".{}", c.set("set")));
-                } else {
-                    filters.push_str(&criterion(c)?);
-                }
-            }
-            ql.push_str(&format!("{ty}{items}{filters}{};", e.into()));
-        }
         "union" => {
             ql.push('(');
-            for c in &e.children {
-                stmt(c, ql)?;
-            }
+            stmts(&e.children, ql)?;
             ql.push_str(&format!("){};", e.into()));
         }
         "difference" => {
-            if e.children.len() != 2 {
+            let [from, without] = e.children.as_slice() else {
                 return e.err("A difference statement needs exactly two substatements.");
-            }
+            };
             ql.push('(');
-            stmt(&e.children[0], ql)?;
+            stmt(from, ql)?;
             ql.push_str(" - ");
-            stmt(&e.children[1], ql)?;
+            stmt(without, ql)?;
             ql.push_str(&format!("){};", e.into()));
-        }
-        "item" => {
-            // `set` is input and output at once; otherwise `from` and `into`.
-            let (from, into) = match e.attr("set").filter(|s| !s.is_empty()) {
-                Some(s) => {
-                    if e.attr("from").is_some_and(|v| !v.is_empty()) || e.attr("into").is_some_and(|v| !v.is_empty()) {
-                        return e.err("The attribute \"set\" of the element \"item\" can only be set if the attributes \"from\" and \"into\" are both empty.");
-                    }
-                    (s, s)
-                }
-                None => (e.set("from"), e.set("into")),
-            };
-            ql.push_str(&format!(".{from}->.{into};"));
-        }
-        "print" => {
-            let mode = match e.attr("mode").unwrap_or("body") {
-                "ids_only" => "ids",
-                "skeleton" => "skel",
-                m @ ("body" | "tags" | "meta" | "count") => m,
-                _ => return e.allowed("mode", "\"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\""),
-            };
-            let order = match e.attr("order").unwrap_or("id") {
-                "id" => "",
-                "quadtile" => " qt",
-                _ => return e.allowed("order", "\"id\" or \"quadtile\""),
-            };
-            let limit = match e.attr("limit").filter(|l| !l.is_empty()) {
-                Some(l) => format!(" {}", inum(l)),
-                None => String::new(),
-            };
-            let geom = match e.attr("geometry").unwrap_or("skeleton") {
-                "skeleton" => String::new(),
-                "full" => match (e.attr("s"), e.attr("w"), e.attr("n"), e.attr("e")) {
-                    (Some(s), Some(w), Some(n), Some(x)) => format!(" geom({},{},{},{})", fnum(s), fnum(w), fnum(n), fnum(x)),
-                    _ => " geom".into(),
-                },
-                "bounds" => " bb".into(),
-                "center" => " center".into(),
-                _ => return e.allowed("geometry", "\"skeleton\", \"full\", \"bounds\", or \"center\""),
-            };
-            ql.push_str(&format!(".{} out {mode}{geom}{order}{limit};", e.set("from")));
         }
         "foreach" => {
             let into = e.attr("into").filter(|i| !i.is_empty()).map(|i| format!("->.{i}")).unwrap_or_default();
             ql.push_str(&format!("foreach.{}{into}{{", e.set("from")));
-            for c in &e.children {
-                stmt(c, ql)?;
-            }
+            stmts(&e.children, ql)?;
             ql.push('}');
         }
-        "coord-query" => match (e.attr("lat"), e.attr("lon")) {
-            (Some(lat), Some(lon)) => ql.push_str(&format!("is_in({},{}){};", fnum(lat), fnum(lon), e.into())),
-            _ => ql.push_str(&format!(".{} is_in{};", e.set("from"), e.into())),
-        },
-        "map-to-area" => ql.push_str(&format!(".{} map_to_area{};", e.set("from"), e.into())),
-        "recurse" => match e.attr("type").unwrap_or("") {
-            "down" => ql.push_str(&format!(".{} >{};", e.set("from"), e.into())),
-            "down-rel" => ql.push_str(&format!(".{} >>{};", e.set("from"), e.into())),
-            "up" => ql.push_str(&format!(".{} <{};", e.set("from"), e.into())),
-            "up-rel" => ql.push_str(&format!(".{} <<{};", e.set("from"), e.into())),
-            t => {
-                let (ty, _) = recurse_kind(e, t)?;
-                ql.push_str(&format!("{ty}{}{};", criterion(e)?, e.into()));
-            }
-        },
-        "id-query" => {
-            let ty = match e.attr("type").unwrap_or("") {
-                "node" => "node",
-                "way" => "way",
-                "relation" => "rel",
-                "area" => "area",
-                _ => return e.allowed("type", "\"node\", \"way\", \"relation\", or \"area\""),
-            };
-            ql.push_str(&format!("{ty}{}{};", criterion(e)?, e.into()));
-        }
-        // Standalone criteria select nodes, as in C++.
-        "bbox-query" | "around" | "polygon-query" | "area-query" | "newer" | "user" | "pivot" => {
-            ql.push_str(&format!("node{}{};", criterion(e)?, e.into()));
-        }
-        "make" | "convert" | "if" | "for" | "complete" | "localize" | "timeline" | "retro" | "compare" | "changed" => {
-            return e.err(format!("The XML element \"{}\" is not supported by this server; please use Overpass QL.", e.name));
-        }
-        other => return e.err(format!("Unknown tag \"{other}\" in line {}.", e.line)),
+        _ => ql.push_str(&single_stmt(e)?),
     }
     Ok(())
+}
+
+fn stmts(list: &[El], ql: &mut Ql) -> Result<()> {
+    list.iter().try_for_each(|e| stmt(e, ql))
+}
+
+/// A statement without statements inside.
+fn single_stmt(e: &El) -> Result<String> {
+    match e.name.as_str() {
+        "query" => query(e),
+        "item" => item(e),
+        "print" => print(e),
+        "coord-query" => Ok(coord_query(e)),
+        "map-to-area" => Ok(format!(".{} map_to_area{};", e.set("from"), e.into())),
+        "recurse" => recurse(e),
+        "id-query" => id_query(e),
+        // Standalone criteria select nodes, as in C++.
+        "bbox-query" | "around" | "polygon-query" | "area-query" | "newer" | "user" | "pivot" => select(e, "node"),
+        _ => unsupported(e),
+    }
+}
+
+fn query(e: &El) -> Result<String> {
+    let ty = match e.attr("type").unwrap_or("") {
+        "node" => "node",
+        "way" => "way",
+        "relation" => "rel",
+        t @ ("nwr" | "nw" | "wr" | "nr" | "area") => t,
+        _ => return e.allowed("type", QUERY_TYPES),
+    };
+    let mut items = String::new();
+    let mut filters = String::new();
+    for c in &e.children {
+        if c.name == "item" {
+            items.push_str(&format!(".{}", c.set("set")));
+        } else {
+            filters.push_str(&criterion(c)?);
+        }
+    }
+    Ok(format!("{ty}{items}{filters}{};", e.into()))
+}
+
+/// `set` is input and output at once; otherwise `from` and `into`.
+fn item(e: &El) -> Result<String> {
+    let given = |k: &str| e.attr(k).filter(|v| !v.is_empty());
+    let (from, into) = match given("set") {
+        Some(_) if given("from").or(given("into")).is_some() => {
+            return e.err("The attribute \"set\" of the element \"item\" can only be set if the attributes \"from\" and \"into\" are both empty.");
+        }
+        Some(s) => (s, s),
+        None => (e.set("from"), e.set("into")),
+    };
+    Ok(format!(".{from}->.{into};"))
+}
+
+fn print(e: &El) -> Result<String> {
+    let mode = match e.attr("mode").unwrap_or("body") {
+        "ids_only" => "ids",
+        "skeleton" => "skel",
+        m @ ("body" | "tags" | "meta" | "count") => m,
+        _ => return e.allowed("mode", "\"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\""),
+    };
+    let order = match e.attr("order").unwrap_or("id") {
+        "id" => "",
+        "quadtile" => " qt",
+        _ => return e.allowed("order", "\"id\" or \"quadtile\""),
+    };
+    let limit = e.attr("limit").filter(|l| !l.is_empty()).map(|l| format!(" {}", inum(l))).unwrap_or_default();
+    Ok(format!(".{} out {mode}{}{order}{limit};", e.set("from"), print_geometry(e)?))
+}
+
+fn print_geometry(e: &El) -> Result<String> {
+    Ok(match e.attr("geometry").unwrap_or("skeleton") {
+        "skeleton" => String::new(),
+        "full" => match (e.attr("s"), e.attr("w"), e.attr("n"), e.attr("e")) {
+            (Some(s), Some(w), Some(n), Some(x)) => format!(" geom({},{},{},{})", fnum(s), fnum(w), fnum(n), fnum(x)),
+            _ => " geom".into(),
+        },
+        "bounds" => " bb".into(),
+        "center" => " center".into(),
+        _ => return e.allowed("geometry", "\"skeleton\", \"full\", \"bounds\", or \"center\""),
+    })
+}
+
+fn coord_query(e: &El) -> String {
+    match (e.attr("lat"), e.attr("lon")) {
+        (Some(lat), Some(lon)) => format!("is_in({},{}){};", fnum(lat), fnum(lon), e.into()),
+        _ => format!(".{} is_in{};", e.set("from"), e.into()),
+    }
+}
+
+fn recurse(e: &El) -> Result<String> {
+    let op = match e.attr("type").unwrap_or("") {
+        "down" => ">",
+        "down-rel" => ">>",
+        "up" => "<",
+        "up-rel" => "<<",
+        t => return select(e, recurse_kind(e, t)?.0),
+    };
+    Ok(format!(".{} {op}{};", e.set("from"), e.into()))
+}
+
+fn id_query(e: &El) -> Result<String> {
+    let ty = match e.attr("type").unwrap_or("") {
+        "node" => "node",
+        "way" => "way",
+        "relation" => "rel",
+        "area" => "area",
+        _ => return e.allowed("type", "\"node\", \"way\", \"relation\", or \"area\""),
+    };
+    select(e, ty)
+}
+
+/// Elements of a QL type that meet the criterion `e`.
+fn select(e: &El, ty: &str) -> Result<String> {
+    Ok(format!("{ty}{}{};", criterion(e)?, e.into()))
+}
+
+fn unsupported(e: &El) -> Result<String> {
+    match e.name.as_str() {
+        "make" | "convert" | "if" | "for" | "complete" | "localize" | "timeline" | "retro" | "compare" | "changed" => {
+            e.err(format!("The XML element \"{}\" is not supported by this server; please use Overpass QL.", e.name))
+        }
+        other => e.err(format!("Unknown tag \"{other}\" in line {}.", e.line)),
+    }
 }
 
 /// QL type and filter word of a `recurse` type between element kinds.
