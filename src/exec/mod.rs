@@ -1106,40 +1106,69 @@ impl<'s, W: Write> Engine<'s, W> {
     pub fn exec(&mut self, s: &Stmt) -> Result<()> {
         self.cur_stmt = (stmt_name(&s.kind), s.line);
         self.check()?;
+        self.exec_kind(s)?;
+        self.cur_stmt = (stmt_name(&s.kind), s.line);
+        self.check()?;
+        self.check_memory(0)?;
+        self.reset_mem_budget();
+        Ok(())
+    }
+
+    fn exec_kind(&mut self, s: &Stmt) -> Result<()> {
+        use StmtKind::*;
         match &s.kind {
-            StmtKind::Query { types, filters } => {
-                let r = self.query(types, filters)?;
+            Query { .. }
+            | Difference(..)
+            | Recurse { .. }
+            | Make { .. }
+            | Convert { .. }
+            | IsIn { .. }
+            | MapToArea { .. }
+            | Timeline { .. } => {
+                let r = self.new_set(s)?;
                 self.set(&s.into, r);
+                Ok(())
             }
-            StmtKind::Item { set } => {
-                if set != &s.into {
-                    match self.lookup_slot(set).cloned() {
-                        Some(slot) => self.set_slot(&s.into, slot),
-                        None => self.set_rc(&s.into, Rc::default()),
-                    }
-                }
+            Foreach { .. } | Complete { .. } | For { .. } | If { .. } | Retro { .. } => {
+                self.exec_body(&s.kind)
             }
-            StmtKind::Union(stmts) => self.union(stmts, &s.into)?,
-            StmtKind::Difference(a, b) => self.difference(a, b, &s.into)?,
-            StmtKind::Recurse { op, input } => {
-                let inp = self.get(input);
-                let r = self.recurse(*op, &inp)?;
-                self.set(&s.into, r);
+            Union(stmts) => self.union(stmts, &s.into),
+            Item { set } => {
+                self.copy_set(set, &s.into);
+                Ok(())
             }
-            StmtKind::Out { input, opts } => match self.action {
-                diff::Action::CollectLhs | diff::Action::CollectRhs { .. } => {
-                    self.print_comparison(s, input, opts)?
-                }
-                action => {
-                    let inp = self.get(input);
-                    self.p.action = action.element_frame();
-                    let r = self.print(&inp, opts);
-                    self.p.action = None;
-                    r?;
-                }
-            },
+            Out { input, opts } => self.out(s, input, opts),
+            Compare { input, delta, body } => self.compare(s, input, delta.as_ref(), body),
+            Unsupported(name) => {
+                Err(Abort(format!("The statement \"{name}\" is not supported.")).into())
+            }
+        }
+    }
+
+    /// The result of a statement that gives a new set.
+    fn new_set(&mut self, s: &Stmt) -> Result<Set> {
+        match &s.kind {
+            StmtKind::Query { types, filters } => self.query(types, filters),
+            StmtKind::Difference(a, b) => self.difference(a, b, &s.into),
+            StmtKind::Recurse { op, input } => self.recurse(*op, &self.get(input)),
+            StmtKind::Make { name, entries } => self.make(name, entries),
+            StmtKind::Convert {
+                input,
+                name,
+                entries,
+            } => self.convert(&self.get(input), name, entries),
+            StmtKind::IsIn { input, coord } => self.is_in(input, *coord),
+            StmtKind::MapToArea { input } => self.map_to_area(&self.get(input)),
+            StmtKind::Timeline { etype, id, version } => self.timeline(*etype, *id, *version),
+            kind => unreachable!("{} does not give a new set", stmt_name(kind)),
+        }
+    }
+
+    /// Statements that run a block of others.
+    fn exec_body(&mut self, kind: &StmtKind) -> Result<()> {
+        match kind {
             StmtKind::Foreach { input, var, body } => {
-                self.foreach(input, var.as_deref().unwrap_or("_"), body)?
+                self.foreach(input, var.as_deref().unwrap_or("_"), body)
             }
             StmtKind::Complete {
                 input,
@@ -1151,60 +1180,44 @@ impl<'s, W: Write> Engine<'s, W> {
                 var.as_deref().unwrap_or("_"),
                 limit.unwrap_or(4096),
                 body,
-            )?,
+            ),
             StmtKind::For {
                 input,
                 var,
                 key,
                 body,
-            } => self.for_loop(input, var.as_deref().unwrap_or("_"), key, body)?,
+            } => self.for_loop(input, var.as_deref().unwrap_or("_"), key, body),
             StmtKind::If { cond, then, els } => {
                 let v = self.eval_global(cond)?;
-                if eval::num::truthy(&v) {
-                    self.exec_block(then)?;
-                } else {
-                    self.exec_block(els)?;
-                }
+                self.exec_block(if eval::num::truthy(&v) { then } else { els })
             }
-            StmtKind::Make { name, entries } => {
-                let r = self.make(name, entries)?;
-                self.set(&s.into, r);
-            }
-            StmtKind::Convert {
-                input,
-                name,
-                entries,
-            } => {
-                let inp = self.get(input);
-                let r = self.convert(&inp, name, entries)?;
-                self.set(&s.into, r);
-            }
-            StmtKind::IsIn { input, coord } => {
-                let r = self.is_in(input, *coord)?;
-                self.set(&s.into, r);
-            }
-            StmtKind::MapToArea { input } => {
-                let inp = self.get(input);
-                let r = self.map_to_area(&inp)?;
-                self.set(&s.into, r);
-            }
-            StmtKind::Retro { date, body } => self.retro(date, body)?,
-            StmtKind::Timeline { etype, id, version } => {
-                let r = self.timeline(*etype, *id, *version)?;
-                self.set(&s.into, r);
-            }
-            StmtKind::Compare { input, delta, body } => {
-                self.compare(s, input, delta.as_ref(), body)?
-            }
-            StmtKind::Unsupported(name) => {
-                return Err(Abort(format!("The statement \"{name}\" is not supported.")).into());
-            }
+            StmtKind::Retro { date, body } => self.retro(date, body),
+            _ => unreachable!("{} does not have a block", stmt_name(kind)),
         }
-        self.cur_stmt = (stmt_name(&s.kind), s.line);
-        self.check()?;
-        self.check_memory(0)?;
-        self.reset_mem_budget();
-        Ok(())
+    }
+
+    fn copy_set(&mut self, from: &str, into: &str) {
+        if from == into {
+            return;
+        }
+        match self.lookup_slot(from).cloned() {
+            Some(slot) => self.set_slot(into, slot),
+            None => self.set_rc(into, Rc::default()),
+        }
+    }
+
+    fn out(&mut self, s: &Stmt, input: &str, opts: &OutOpts) -> Result<()> {
+        if matches!(
+            self.action,
+            diff::Action::CollectLhs | diff::Action::CollectRhs { .. }
+        ) {
+            return self.print_comparison(s, input, opts);
+        }
+        let inp = self.get(input);
+        self.p.action = self.action.element_frame();
+        let r = self.print(&inp, opts);
+        self.p.action = None;
+        r
     }
 
     fn take_into_frame(&mut self, name: &str) {
@@ -1345,15 +1358,14 @@ impl<'s, W: Write> Engine<'s, W> {
             && self.stored_bytes() <= self.memory_limit() / 4
     }
 
-    fn difference(&mut self, a: &Stmt, b: &Stmt, into: &str) -> Result<()> {
+    fn difference(&mut self, a: &Stmt, b: &Stmt, into: &str) -> Result<Set> {
         self.frames.push(HashMap::new());
         self.exec(a)?;
         let left = self.lookup_set_slot(&a.into).cloned();
         self.exec(b)?;
         let acc = left.map_or_else(Set::default, |l| l.whole().set.minus(&self.get(&b.into)));
         self.pop_and_leak(Some(into));
-        self.set(into, acc);
-        Ok(())
+        Ok(acc)
     }
 
     fn foreach(&mut self, input: &str, var: &str, body: &[Stmt]) -> Result<()> {
