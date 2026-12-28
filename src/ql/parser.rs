@@ -1688,116 +1688,146 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Expr> {
         match self.peek().clone() {
-            Tok::Str(s) => {
+            Tok::Str(s) | Tok::Num(s) => {
                 self.next();
-                self.depth = 1;
-                Ok(Expr::Lit(s))
+                self.leaf(Expr::Lit(s))
             }
-            Tok::Num(n) => {
-                self.next();
-                self.depth = 1;
-                Ok(Expr::Lit(n))
-            }
-            Tok::P("(") => {
-                self.next();
-                if self.is_p(")") {
-                    return self.static_err(self.line(), "Empty parentheses cannot be evaluated.");
-                }
-                let e = self.expr()?;
-                self.expect_p(")")?;
-                Ok(e)
-            }
-            Tok::P("::") => {
-                self.next();
-                if let Tok::Word(w) = self.peek() {
-                    let w = w.clone();
-                    return self.err(format!("\"::\" cannot be used as unary operator; use {w}() instead of ::{w}"));
-                }
-                self.depth = 1;
-                Ok(Expr::Generic)
-            }
+            Tok::P("(") => self.parentheses(),
+            Tok::P("::") => self.generic(),
             Tok::Word(w) => {
                 self.next();
-                if w == "t" && self.is_p("[") {
-                    self.check_context("t")?;
-                    self.next();
-                    let k = self.expr()?;
-                    self.want(&k, Ty::Str, "string")?;
-                    self.expect_p("]")?;
-                    self.grow(0)?;
-                    return Ok(match k {
-                        Expr::Lit(s) => Expr::Tag(s),
-                        other => Expr::Call("t".into(), vec![other]),
-                    });
-                }
-                if self.is_p("(") {
-                    if AGGREGATORS.contains(&w.as_str()) {
-                        let args = self.agg_args(&w)?;
-                        return Ok(Expr::Agg { set: None, name: w, args });
-                    }
-                    self.check_context(&w)?;
-                    if matches!(w.as_str(), "is_tag" | "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role") {
-                        // Literal arguments; bare words are allowed.
-                        self.expect_p("(")?;
-                        let mut args = Vec::new();
-                        while !self.is_p(")") {
-                            args.push(Expr::Lit(self.text("Value")?));
-                            if !self.eat_p(",") {
-                                break;
-                            }
-                        }
-                        self.expect_p(")")?;
-                        if args.is_empty() && matches!(w.as_str(), "count_by_role" | "count_distinct_by_role") {
-                            return self.err(format!("{w}() must have the name of the wanted role as argument"));
-                        }
-                        self.depth = 2;
-                        return Ok(Expr::Call(w, args));
-                    }
-                    let line = self.line();
-                    let member = matches!(w.as_str(), "per_member" | "per_vertex");
-                    let args = if member { self.args_in(ECtx::Member)? } else { self.args()? };
-                    check_call(line, &w, args.len())?;
-                    let arg_ty = if matches!(w.as_str(), "center" | "trace" | "hull" | "lstr" | "poly") { Ty::Geom } else { Ty::Str };
-                    for a in &args {
-                        self.want(a, arg_ty, arg_ty.name())?;
-                    }
-                    return Ok(Expr::Call(w, args));
-                }
-                if self.is_p(".") && matches!(self.peek_at(1), Tok::Word(_)) {
-                    self.next();
-                    let name = self.ident("Keyword")?;
-                    if self.is_p("(") {
-                        if !AGGREGATORS.contains(&name.as_str()) {
-                            return self.static_err(self.line(), format!("{name}(...) cannot have an input set"));
-                        }
-                        let args = self.agg_args(&name)?;
-                        let set = if w == "_" { None } else { Some(w) };
-                        return Ok(Expr::Agg { set, name, args });
-                    }
-                    self.depth = 1;
-                    return Ok(Expr::SetProp { set: w, prop: name });
-                }
-                // C++ takes a word that strtod reads whole ("nan", "Inf",
-                // "Infinity") as a number constant.
-                if crate::exec::eval::num::dbl(&w).is_some() {
-                    self.depth = 1;
-                    return Ok(Expr::Lit(w));
-                }
-                bail!("line {}: parse error: Put quotation marks around \"{w}\" if it should be a constant and not a tag evaluation.", self.line())
+                self.word_expr(w)
             }
-            // `.a.count(nodes)`: C++ reads it as a set that never exists (count 0,
-            // keys empty), whatever `a` holds. The dot is a mistake for `a.count(nodes)`.
-            Tok::P(".") if matches!((self.peek_at(1), self.peek_at(2)), (Tok::Word(_), Tok::P("."))) => {
-                let Tok::Word(name) = self.peek_at(1).clone() else { unreachable!() };
-                let prop = match (self.peek_at(3), self.peek_at(4)) {
-                    (Tok::Word(w), Tok::P("(")) => format!("{w}(...)"),
-                    (Tok::Word(w), _) => w.clone(),
-                    _ => String::new(),
-                };
-                self.err(format!("Write {name}.{prop} instead of .{name}.{prop}; inside an expression a set name comes without the dot."))
-            }
-            _ => self.err(format!("Operator expected, but \"{}\"found.", self.found())),
+            _ => self.no_operand(),
         }
+    }
+
+    /// An expression without others in it.
+    fn leaf(&mut self, e: Expr) -> Result<Expr> {
+        self.depth = 1;
+        Ok(e)
+    }
+
+    fn parentheses(&mut self) -> Result<Expr> {
+        self.next();
+        if self.is_p(")") {
+            return self.static_err(self.line(), "Empty parentheses cannot be evaluated.");
+        }
+        let e = self.expr()?;
+        self.expect_p(")")?;
+        Ok(e)
+    }
+
+    fn generic(&mut self) -> Result<Expr> {
+        self.next();
+        if let Some(w) = self.peek_word() {
+            return self.err(format!("\"::\" cannot be used as unary operator; use {w}() instead of ::{w}"));
+        }
+        self.leaf(Expr::Generic)
+    }
+
+    /// The expression that starts with the word `w`, which is read already.
+    fn word_expr(&mut self, w: String) -> Result<Expr> {
+        match self.peek() {
+            Tok::P("[") if w == "t" => self.tag_value(),
+            Tok::P("(") => self.call(w),
+            Tok::P(".") if matches!(self.peek_at(1), Tok::Word(_)) => self.set_expr(w),
+            // C++ takes a word that strtod reads whole ("nan", "Inf",
+            // "Infinity") as a number constant.
+            _ if crate::exec::eval::num::dbl(&w).is_some() => self.leaf(Expr::Lit(w)),
+            _ => bail!("line {}: parse error: Put quotation marks around \"{w}\" if it should be a constant and not a tag evaluation.", self.line()),
+        }
+    }
+
+    /// `t[...]` from the bracket on.
+    fn tag_value(&mut self) -> Result<Expr> {
+        self.check_context("t")?;
+        self.next();
+        let k = self.expr()?;
+        self.want(&k, Ty::Str, "string")?;
+        self.expect_p("]")?;
+        self.grow(0)?;
+        Ok(match k {
+            Expr::Lit(s) => Expr::Tag(s),
+            other => Expr::Call("t".into(), vec![other]),
+        })
+    }
+
+    /// A function or an aggregator from its parenthesis on.
+    fn call(&mut self, name: String) -> Result<Expr> {
+        if AGGREGATORS.contains(&name.as_str()) {
+            return self.aggregator(None, name);
+        }
+        self.check_context(&name)?;
+        let args = match name.as_str() {
+            "is_tag" | "count_members" | "count_distinct_members" | "count_by_role" | "count_distinct_by_role" => self.literal_args(&name)?,
+            _ => self.call_args(&name)?,
+        };
+        Ok(Expr::Call(name, args))
+    }
+
+    fn aggregator(&mut self, set: Option<String>, name: String) -> Result<Expr> {
+        let args = self.agg_args(&name)?;
+        Ok(Expr::Agg { set, name, args })
+    }
+
+    /// Literal arguments; bare words are allowed.
+    fn literal_args(&mut self, name: &str) -> Result<Vec<Expr>> {
+        self.expect_p("(")?;
+        let mut args = Vec::new();
+        while !self.is_p(")") {
+            args.push(Expr::Lit(self.text("Value")?));
+            if !self.eat_p(",") {
+                break;
+            }
+        }
+        self.expect_p(")")?;
+        if args.is_empty() && matches!(name, "count_by_role" | "count_distinct_by_role") {
+            return self.err(format!("{name}() must have the name of the wanted role as argument"));
+        }
+        self.depth = 2;
+        Ok(args)
+    }
+
+    fn call_args(&mut self, name: &str) -> Result<Vec<Expr>> {
+        let line = self.line();
+        let member = matches!(name, "per_member" | "per_vertex");
+        let args = if member { self.args_in(ECtx::Member)? } else { self.args()? };
+        check_call(line, name, args.len())?;
+        self.want_all(&args, if matches!(name, "center" | "trace" | "hull" | "lstr" | "poly") { Ty::Geom } else { Ty::Str })?;
+        Ok(args)
+    }
+
+    fn want_all(&self, args: &[Expr], t: Ty) -> Result<()> {
+        args.iter().try_for_each(|a| self.want(a, t, t.name()))
+    }
+
+    /// `set.property` or `set.aggregator(...)` from the dot on.
+    fn set_expr(&mut self, set: String) -> Result<Expr> {
+        self.next();
+        let name = self.ident("Keyword")?;
+        if !self.is_p("(") {
+            return self.leaf(Expr::SetProp { set, prop: name });
+        }
+        if !AGGREGATORS.contains(&name.as_str()) {
+            return self.static_err(self.line(), format!("{name}(...) cannot have an input set"));
+        }
+        self.aggregator(Some(set).filter(|s| s != "_"), name)
+    }
+
+    /// The error for a token that cannot start an expression.
+    fn no_operand(&self) -> Result<Expr> {
+        // `.a.count(nodes)`: C++ reads it as a set that never exists (count 0,
+        // keys empty), whatever `a` holds. The dot is a mistake for `a.count(nodes)`.
+        if let (Tok::P("."), Tok::Word(name), Tok::P(".")) = (self.peek(), self.peek_at(1), self.peek_at(2)) {
+            let prop = match (self.peek_at(3), self.peek_at(4)) {
+                (Tok::Word(w), Tok::P("(")) => format!("{w}(...)"),
+                (Tok::Word(w), _) => w.clone(),
+                _ => String::new(),
+            };
+            return self.err(format!("Write {name}.{prop} instead of .{name}.{prop}; inside an expression a set name comes without the dot."));
+        }
+        self.err(format!("Operator expected, but \"{}\"found.", self.found()))
     }
 
     /// Aggregator arguments; `count(nodes)` takes a bare type word.
@@ -1817,10 +1847,7 @@ impl Parser {
         if args.is_empty() {
             return self.static_err(self.line(), format!("{name}(...) needs an argument"));
         }
-        let t = if name == "gcat" { Ty::Geom } else { Ty::Str };
-        for a in &args {
-            self.want(a, t, t.name())?;
-        }
+        self.want_all(&args, if name == "gcat" { Ty::Geom } else { Ty::Str })?;
         Ok(args)
     }
 }
