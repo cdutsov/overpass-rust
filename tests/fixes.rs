@@ -396,6 +396,38 @@ fn another_feed_starts_from_the_data_timestamp() {
 }
 
 #[test]
+fn failed_batch_keeps_the_previous_sequence_and_data() {
+    let (url, files) = feed();
+    let (db, dir) = fresh("batch-rollback");
+    minutes(&files, 101..=102);
+    files
+        .lock()
+        .unwrap()
+        .insert("/minute/000/000/102.osc.gz".into(), gz(b"<osmChange>"));
+    let opts = ReplicateOptions {
+        batch: 2,
+        ..once(&url)
+    };
+    let err = step(&db, &opts).unwrap_err();
+    assert!(err.to_string().contains("sequence 102"), "{err:#}");
+    assert_eq!(
+        db.snapshot()
+            .unwrap()
+            .info("replication_sequence")
+            .unwrap()
+            .as_deref(),
+        Some("100")
+    );
+    assert_eq!(node(&db, 30).unwrap().1.unwrap().version, 1);
+    minutes(&files, 102..=102);
+    assert_eq!(step(&db, &opts).unwrap(), 2);
+    assert_eq!(node(&db, 30).unwrap().1.unwrap().version, 102);
+    assert_eq!(step(&db, &opts).unwrap(), 0);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn replicate_once_from_a_given_sequence() {
     let (url, files) = feed();
     let (db, dir) = fresh("command");
