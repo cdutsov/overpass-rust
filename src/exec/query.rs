@@ -974,34 +974,61 @@ impl<'s, W: Write> Engine<'s, W> {
     /// such as `nwr.named[name~"x"]` over a large set, or `node._.stops`
     /// inside a loop, does not copy the sets it reads.
     fn collected<T: QElem>(&mut self, plan: &Plan) -> Result<Option<Vec<T>>> {
-        let mut sources: Vec<Vec<T>> = Vec::new();
+        let mut sources = self.direct_sources::<T>(plan)?;
+        let inputs: Vec<_> = plan.inputs.iter().map(|name| self.get(name)).collect();
+        let input_vecs: Vec<_> = inputs.iter().map(|s| T::from_set(s)).collect();
+        self.collect_recursions::<T>(plan, &input_vecs, &mut sources)?;
+        for op in &plan.recurse_ops {
+            let inp = self.get("_");
+            let mut r = self.recurse_constraint(*op, &inp)?;
+            sources.push(std::mem::take(T::from_set_mut(&mut r)));
+        }
+        for set in &plan.pivots {
+            sources.push(self.pivot_source::<T>(set)?);
+        }
+        if sources.is_empty() && inputs.is_empty() {
+            return Ok(None);
+        }
+        if self.f.time() == NOW {
+            Ok(Some(Self::current_intersection(plan, input_vecs, sources)))
+        } else {
+            self.past_intersection(plan, input_vecs, sources).map(Some)
+        }
+    }
+
+    fn direct_sources<T: QElem>(&self, plan: &Plan) -> Result<Vec<Vec<T>>> {
+        let mut sources = Vec::new();
         if let Some(mut given) = plan.given.lock().unwrap_or_else(|e| e.into_inner()).take() {
             sources.push(std::mem::take(T::from_set_mut(&mut given)));
         }
         if let Some(ids) = &plan.ids {
             sources.push(self.f.by_ids::<T>(ids)?);
         }
-        // With an input set (`node.a(w.b)`), a down recursion that refers to
-        // more elements than the smallest input set holds is tested on the
-        // elements of that set: the elements `b` refers to are not fetched.
-        let inputs: Vec<std::rc::Rc<Set>> = plan.inputs.iter().map(|name| self.get(name)).collect();
-        let mut cands: Option<rustc_hash::FxHashSet<Id>> = None;
         for (since, until) in &plan.changed {
             let (since, until) = self.changed_span(*since, *until);
             let ids = self.f.changed_ids(T::KIND, since, until)?;
             sources.push(self.f.by_ids::<T>(&ids)?);
         }
+        Ok(sources)
+    }
+
+    fn collect_recursions<T: QElem>(
+        &mut self,
+        plan: &Plan,
+        inputs: &[&Vec<T>],
+        sources: &mut Vec<Vec<T>>,
+    ) -> Result<()> {
+        // With an input set (`node.a(w.b)`), a down recursion that refers to
+        // more elements than the smallest input set holds is tested on the
+        // elements of that set: the elements `b` refers to are not fetched.
+        let smallest = inputs.iter().copied().min_by_key(|v| v.len());
+        let mut cands = None;
         for (kind, input, role, positions, count) in &plan.recurse {
             let inp = self.get(input);
-            if let Some(base) = inputs
-                .iter()
-                .map(|s| T::from_set(s))
-                .min_by_key(|v| v.len())
-                .filter(|base| {
-                    Self::down_ref_count(*kind, &inp, positions.as_deref(), T::etype())
-                        .is_some_and(|n| n > base.len())
-                })
-            {
+            if let Some(base) = smallest.filter(|base| {
+                Self::down_ref_count(*kind, &inp, positions.as_deref(), T::etype())
+                    .is_some_and(|n| n > base.len())
+            }) {
                 let cands = cands.get_or_insert_with(|| base.iter().map(|e| e.id()).collect());
                 if let Some(hit) = Self::down_refs_among(
                     *kind,
@@ -1030,53 +1057,59 @@ impl<'s, W: Write> Engine<'s, W> {
             )?;
             sources.push(std::mem::take(T::from_set_mut(&mut r)));
         }
-        for op in &plan.recurse_ops {
-            let inp = self.get("_");
-            let mut r = self.recurse_constraint(*op, &inp)?;
-            sources.push(std::mem::take(T::from_set_mut(&mut r)));
+        Ok(())
+    }
+
+    fn pivot_source<T: QElem>(&mut self, set: &str) -> Result<Vec<T>> {
+        let inp = self.get(set);
+        let mut r = self.pivot(&inp)?;
+        let mut v = std::mem::take(T::from_set_mut(&mut r));
+        if T::KIND == Kind::Way {
+            // `way(pivot)` passes all ways of the input set through.
+            v.extend(
+                T::from_set(&inp)
+                    .iter()
+                    .filter(|e| e.expires() == NOW)
+                    .cloned(),
+            );
+            v.sort_by_key(|e| e.set_key());
+            v.dedup_by_key(|e| e.set_key());
         }
-        for set in &plan.pivots {
-            let inp = self.get(set);
-            let mut r = self.pivot(&inp)?;
-            let mut v = std::mem::take(T::from_set_mut(&mut r));
-            if T::KIND == Kind::Way {
-                // `way(pivot)` passes all ways of the input set through.
-                v.extend(
-                    T::from_set(&inp)
-                        .iter()
-                        .filter(|e| e.expires() == NOW)
-                        .cloned(),
-                );
-                v.sort_by_key(|e| e.set_key());
-                v.dedup_by_key(|e| e.set_key());
-            }
-            sources.push(v);
+        Ok(v)
+    }
+
+    fn past_intersection<T: QElem>(
+        &self,
+        plan: &Plan,
+        mut input_vecs: Vec<&Vec<T>>,
+        mut sources: Vec<Vec<T>>,
+    ) -> Result<Vec<T>> {
+        // Elements of set inputs win: they may have another state than what
+        // the other clauses read, which only restrict by id.
+        input_vecs.sort_by_key(|s| s.len());
+        sources.sort_by_key(|s| s.len());
+        let from_sets = !input_vecs.is_empty() || !plan.pivots.is_empty();
+        let mut it = input_vecs.into_iter();
+        let mut acc = it.next().cloned().unwrap_or_else(|| sources.remove(0));
+        for s in it {
+            let keys: HashSet<(Id, Stamp)> = s.iter().map(|e| e.set_key()).collect();
+            acc.retain(|e| keys.contains(&e.set_key()));
         }
-        if sources.is_empty() && inputs.is_empty() {
-            return Ok(None);
+        for s in sources {
+            let ids: HashSet<Id> = s.iter().map(Stored::id).collect();
+            acc.retain(|e| ids.contains(&e.id()));
         }
-        let mut input_vecs: Vec<&Vec<T>> = inputs.iter().map(|s| T::from_set(s)).collect();
-        if self.f.time() != NOW {
-            // Elements of set inputs win: they may have another state than what
-            // the other clauses read, which only restrict by id.
-            input_vecs.sort_by_key(|s| s.len());
-            sources.sort_by_key(|s| s.len());
-            let from_sets = !input_vecs.is_empty() || !plan.pivots.is_empty();
-            let mut it = input_vecs.into_iter();
-            let mut acc = it.next().cloned().unwrap_or_else(|| sources.remove(0));
-            for s in it {
-                let keys: HashSet<(Id, Stamp)> = s.iter().map(|e| e.set_key()).collect();
-                acc.retain(|e| keys.contains(&e.set_key()));
-            }
-            for s in sources {
-                let ids: HashSet<Id> = s.iter().map(Stored::id).collect();
-                acc.retain(|e| ids.contains(&e.id()));
-            }
-            if from_sets {
-                acc = self.f.states_for_set(acc)?;
-            }
-            return Ok(Some(acc));
+        if from_sets {
+            acc = self.f.states_for_set(acc)?;
         }
+        Ok(acc)
+    }
+
+    fn current_intersection<T: QElem>(
+        plan: &Plan,
+        mut input_vecs: Vec<&Vec<T>>,
+        mut sources: Vec<Vec<T>>,
+    ) -> Vec<T> {
         debug_assert!(input_vecs.iter().all(|v| v.is_sorted_by_key(|e| e.id())));
         let holds = |v: &Vec<T>, id: Id| v.binary_search_by_key(&id, |e| e.id()).is_ok();
         if sources.is_empty() {
@@ -1090,7 +1123,7 @@ impl<'s, W: Write> Engine<'s, W> {
                 })
                 .cloned()
                 .collect();
-            return Ok(Some(acc));
+            return acc;
         }
         sources.sort_by_key(|s| s.len());
         let mut it = sources.into_iter();
@@ -1100,7 +1133,7 @@ impl<'s, W: Write> Engine<'s, W> {
             acc.retain(|e| ids.contains(&e.id()));
         }
         acc.retain(|e| input_vecs.iter().all(|v| holds(v, e.id())));
-        Ok(Some(acc))
+        acc
     }
 
     /// The relations of the input sets of a statement (`rel.a.b`: those in
@@ -1561,49 +1594,9 @@ impl<'s, W: Write> Engine<'s, W> {
         arounds: &[(AroundSource, f64)],
         found: Option<(&[Node], &[Way])>,
     ) -> Result<Option<Plan>> {
-        // About 0.01 square degrees (10 x 7 km in central Europe).
-        const MAX_REGION: f64 = 1e12;
-        let size = |rects: &[Rect]| -> f64 {
-            rects
-                .iter()
-                .map(|x| (x.y1 - x.y0) as f64 * (x.x1 - x.x0) as f64)
-                .sum()
+        let Some(member_tests) = spatial_clauses(filters, arounds) else {
+            return Ok(None);
         };
-        let clauses: Vec<&Filter> = filters
-            .iter()
-            .filter(|f| matches!(f, Filter::Around { .. } | Filter::Poly(_)))
-            .collect();
-        if clauses.is_empty()
-            || clauses
-                .iter()
-                .filter(|f| matches!(f, Filter::Around { .. }))
-                .count()
-                != arounds.len()
-        {
-            return Ok(None);
-        }
-        // The member tests of the clauses, in their order, with their rectangles.
-        let mut next_around = arounds.iter();
-        let member_tests: Vec<SpatialClause> = clauses
-            .iter()
-            .map(|f| match f {
-                Filter::Poly(pts) => {
-                    let poly = Polygon { pts: pts.clone() };
-                    let rects = poly.bbox().rects();
-                    (MemberTest::Poly(poly.prepare()), Cow::Owned(rects))
-                }
-                _ => {
-                    let (src, r) = next_around.next().expect("counted above");
-                    (MemberTest::Around(src, *r), src.bbox_rects(*r))
-                }
-            })
-            .collect();
-        if member_tests
-            .iter()
-            .any(|(_, rects)| size(rects) > MAX_REGION)
-        {
-            return Ok(None);
-        }
         #[cfg(not(test))]
         let try_candidates = true;
         #[cfg(test)]
@@ -1615,119 +1608,99 @@ impl<'s, W: Write> Engine<'s, W> {
                 return Ok(Some(plan));
             }
         }
-        let mut ids: Option<Vec<Id>> = None;
-        let mut next_around = arounds.iter();
-        for clause in clauses {
-            let mut members = Set::default();
-            let (node_ids, way_ids): (Vec<Id>, Vec<Id>) = match clause {
-                Filter::Around { .. } => {
-                    let (src, r) = next_around.next().expect("counted above");
-                    match found {
-                        Some((nodes, ways)) => {
-                            #[cfg(test)]
-                            tests::AROUND_MEMBERS.set(Some("found"));
-                            (
-                                nodes.iter().map(|n| n.id).collect(),
-                                ways.iter().map(|w| w.id).collect(),
-                            )
-                        }
-                        None => {
-                            #[cfg(test)]
-                            tests::AROUND_MEMBERS.set(Some("read"));
-                            self.around_members(src, *r)?
-                        }
-                    }
-                }
-                Filter::Poly(pts) => {
-                    let poly = Polygon { pts: pts.clone() };
-                    let test = poly.prepare();
-                    let rects = poly.bbox().rects();
-                    // ids and positions only: the tags are not tested
-                    let nodes = self.f.in_ranges_by::<Node>(
-                        &ranges_for(Kind::Node, &rects),
-                        |v, p| codec::decode_nodes(v, p, false),
-                        |n| test.contains_member(n.pos),
-                    )?;
-                    // ways apart from the polygon fail without their vertices
-                    let boxes = way_boxes_on();
-                    let mut ways = self.f.in_ranges_by::<Way>(
-                        &ranges_for(Kind::Way, &rects),
-                        |v, p| codec::decode_ways(v, p, false),
-                        |w| {
-                            meets_region(&w.bbox, &rects)
-                                && !(boxes && test.rect_pos(&w.bbox) == RectPos::Apart)
-                        },
-                    )?;
-                    self.check()?;
-                    let pass = poly_member_ways(&self.f, &test, &ways.iter().collect::<Vec<_>>())?;
-                    let mut i = 0;
-                    ways.retain(|_| {
-                        i += 1;
-                        pass[i - 1]
-                    });
-                    members.nodes = nodes;
-                    members.ways = ways;
-                    (
-                        members.nodes.iter().map(|n| n.id).collect(),
-                        members.ways.iter().map(|w| w.id).collect(),
-                    )
-                }
-                _ => unreachable!(),
-            };
-            drop(members);
-            // the relations are decoded once, by the plan below
-            let mut v = if self.f.time() == NOW {
-                let mut ids = self.f.snap.relations_with_members(
-                    crate::store::Index::Current,
-                    ElemType::Node,
-                    &node_ids,
-                )?;
-                ids.extend(self.f.snap.relations_with_members(
-                    crate::store::Index::Current,
-                    ElemType::Way,
-                    &way_ids,
-                )?);
-                ids
-            } else {
-                let mut ids: Vec<_> = self
-                    .f
-                    .rels_with_members(ElemType::Node, &node_ids)?
-                    .into_iter()
-                    .map(|r| r.id)
-                    .collect();
-                ids.extend(
-                    self.f
-                        .rels_with_members(ElemType::Way, &way_ids)?
-                        .into_iter()
-                        .map(|r| r.id),
-                );
-                ids
-            };
-            v.sort_unstable();
-            v.dedup();
-            ids = Some(match ids {
-                None => v,
-                Some(prev) => prev
-                    .into_iter()
-                    .filter(|i| v.binary_search(i).is_ok())
-                    .collect(),
-            });
-        }
+        let ids = self.matching_relations(&member_tests, found)?;
         let rest: Vec<Filter> = filters
             .iter()
             .filter(|f| !matches!(f, Filter::Around { .. } | Filter::Poly(_)))
             .cloned()
             .collect();
         let mut plan = Plan::new(&rest)?;
-        let ids = ids.unwrap_or_default();
-        plan.ids = Some(match plan.ids.take() {
-            Some(prev) => prev
-                .into_iter()
-                .filter(|i| ids.binary_search(i).is_ok())
-                .collect(),
-            None => ids,
-        });
+        plan.ids = Some(intersect_ids(plan.ids.take(), ids));
         Ok(Some(plan))
+    }
+
+    fn matching_relations(
+        &mut self,
+        member_tests: &[SpatialClause],
+        found: Option<(&[Node], &[Way])>,
+    ) -> Result<Vec<Id>> {
+        let mut ids = None;
+        for (test, rects) in member_tests {
+            let (nodes, ways) = match test {
+                MemberTest::Around(src, r) => match found {
+                    Some((nodes, ways)) => {
+                        #[cfg(test)]
+                        tests::AROUND_MEMBERS.set(Some("found"));
+                        (
+                            nodes.iter().map(|n| n.id).collect(),
+                            ways.iter().map(|w| w.id).collect(),
+                        )
+                    }
+                    None => {
+                        #[cfg(test)]
+                        tests::AROUND_MEMBERS.set(Some("read"));
+                        self.around_members(src, *r)?
+                    }
+                },
+                MemberTest::Poly(poly) => self.polygon_members(poly, rects)?,
+            };
+            let matches = self.relations_for_members(&nodes, &ways)?;
+            ids = Some(intersect_ids(ids, matches));
+        }
+        Ok(ids.unwrap_or_default())
+    }
+
+    fn polygon_members(&self, test: &PolyTest, rects: &[Rect]) -> Result<(Vec<Id>, Vec<Id>)> {
+        // ids and positions only: the tags are not tested
+        let nodes = self.f.in_ranges_by::<Node>(
+            &ranges_for(Kind::Node, rects),
+            |v, p| codec::decode_nodes(v, p, false),
+            |n| test.contains_member(n.pos),
+        )?;
+        // ways apart from the polygon fail without their vertices
+        let boxes = way_boxes_on();
+        let ways = self.f.in_ranges_by::<Way>(
+            &ranges_for(Kind::Way, rects),
+            |v, p| codec::decode_ways(v, p, false),
+            |w| {
+                meets_region(&w.bbox, rects) && !(boxes && test.rect_pos(&w.bbox) == RectPos::Apart)
+            },
+        )?;
+        self.check()?;
+        let pass = poly_member_ways(&self.f, test, &ways.iter().collect::<Vec<_>>())?;
+
+        Ok((
+            nodes.into_iter().map(|n| n.id).collect(),
+            ways.into_iter()
+                .zip(pass)
+                .filter_map(|(w, keep)| keep.then_some(w.id))
+                .collect(),
+        ))
+    }
+
+    fn relations_for_members(&self, nodes: &[Id], ways: &[Id]) -> Result<Vec<Id>> {
+        let mut ids = Vec::new();
+        let current = self.f.time() == NOW;
+        for (ty, members) in [(ElemType::Node, nodes), (ElemType::Way, ways)] {
+            if current {
+                // The plan decodes current relations once, after intersection.
+                ids.extend(self.f.snap.relations_with_members(
+                    crate::store::Index::Current,
+                    ty,
+                    members,
+                )?);
+            } else {
+                ids.extend(
+                    self.f
+                        .rels_with_members(ty, members)?
+                        .into_iter()
+                        .map(|r| r.id),
+                );
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     /// The ids of the nodes and ways an `around` clause passes, as
@@ -2912,6 +2885,49 @@ enum MemberTest<'a> {
 
 type SpatialClause<'a> = (MemberTest<'a>, Cow<'a, [Rect]>);
 type Positions = rustc_hash::FxHashMap<Id, crate::geo::Pt>;
+
+fn intersect_ids(prev: Option<Vec<Id>>, ids: Vec<Id>) -> Vec<Id> {
+    let Some(mut prev) = prev else {
+        return ids;
+    };
+    prev.retain(|i| ids.binary_search(i).is_ok());
+    prev
+}
+
+fn spatial_clauses<'a>(
+    filters: &[Filter],
+    arounds: &'a [(AroundSource, f64)],
+) -> Option<Vec<SpatialClause<'a>>> {
+    // About 0.01 square degrees (10 x 7 km in central Europe).
+    const MAX_REGION: f64 = 1e12;
+    let size = |rects: &[Rect]| -> f64 {
+        rects
+            .iter()
+            .map(|x| (x.y1 - x.y0) as f64 * (x.x1 - x.x0) as f64)
+            .sum()
+    };
+    let mut next_around = arounds.iter();
+    let mut tests = Vec::new();
+    for filter in filters {
+        let clause = match filter {
+            Filter::Poly(pts) => {
+                let poly = Polygon { pts: pts.clone() };
+                let rects = poly.bbox().rects();
+                (MemberTest::Poly(poly.prepare()), Cow::Owned(rects))
+            }
+            Filter::Around { .. } => {
+                let (src, r) = next_around.next()?;
+                (MemberTest::Around(src, *r), src.bbox_rects(*r))
+            }
+            _ => continue,
+        };
+        if size(&clause.1) > MAX_REGION {
+            return None;
+        }
+        tests.push(clause);
+    }
+    (!tests.is_empty() && next_around.next().is_none()).then_some(tests)
+}
 
 const MAX_CANDIDATES: usize = 20_000;
 const MEMBER_COST: usize = 4;
