@@ -1029,6 +1029,17 @@ fn on_seg(p: IP, a: IP, b: IP) -> bool {
         && p.1 <= a.1.max(b.1)
 }
 
+fn crosses_edge(a: IP, b: IP, c: IP, d: IP, add_border: bool) -> bool {
+    let sides = (orient(c, d, a).signum(), orient(c, d, b).signum());
+    match sides {
+        (-1, 1) | (1, -1) => orient(a, b, c).signum() * orient(a, b, d).signum() < 0,
+        // Tuple order follows a straight line, including horizontal edges.
+        // Overlap must have positive length.
+        (0, 0) if add_border => a.min(b).max(c.min(d)) < a.max(b).min(c.max(d)),
+        _ => false,
+    }
+}
+
 /// Unwrap longitudes so that antimeridian edges become short.
 fn unwrap(pts: &[IP]) -> Vec<IP> {
     let mut out = Vec::with_capacity(pts.len());
@@ -1513,53 +1524,25 @@ impl PolyTest {
     /// that of the vertex or segment: those of its rows.
     fn matches_line_edges(&self, pts: &[IP], add_border: bool) -> bool {
         let strictly_inside = |p: IP| !self.on_border(p) && self.inside2((p.0 * 2, p.1 * 2));
-        if pts.iter().any(|p| strictly_inside(*p)) {
-            return true;
-        }
-        for w in pts.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let mid2 = (a.0 + b.0, a.1 + b.1);
-            if !self.on_border2(mid2) && self.inside2(mid2) {
-                return true;
-            }
-            // a crossing or a shared point lies in the boxes of both
-            let (s0, s1) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-            let hit = self.any_edge(s0.0, s1.0, |c, d| {
-                if c.0.max(d.0) < s0.0
-                    || c.0.min(d.0) > s1.0
-                    || c.1.max(d.1) < s0.1
-                    || c.1.min(d.1) > s1.1
-                {
-                    return false;
-                }
-                let o1 = orient(c, d, a);
-                let o2 = orient(c, d, b);
-                let o3 = orient(a, b, c);
-                let o4 = orient(a, b, d);
-                if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
-                    && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))
-                {
+        pts.iter().copied().any(strictly_inside)
+            || pts.windows(2).any(|w| {
+                let (a, b) = (w[0], w[1]);
+                let mid2 = (a.0 + b.0, a.1 + b.1);
+                if !self.on_border2(mid2) && self.inside2(mid2) {
                     return true;
                 }
-                if add_border && o1 == 0 && o2 == 0 && a != b {
-                    let along = |p: IP| on_seg(p, c, d);
-                    let back = |p: IP| on_seg(p, a, b);
-                    let shared: Vec<IP> = [a, b]
-                        .into_iter()
-                        .filter(|p| along(*p))
-                        .chain([c, d].into_iter().filter(|p| back(*p)))
-                        .collect();
-                    if shared.iter().any(|p| *p != shared[0]) {
-                        return true;
+                let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+                self.any_edge(lo.0, hi.0, |c, d| {
+                    if c.0.max(d.0) < lo.0
+                        || c.0.min(d.0) > hi.0
+                        || c.1.max(d.1) < lo.1
+                        || c.1.min(d.1) > hi.1
+                    {
+                        return false;
                     }
-                }
-                false
-            });
-            if hit {
-                return true;
-            }
-        }
-        false
+                    crosses_edge(a, b, c, d, add_border)
+                })
+            })
     }
 
     /// Way test at the three shifts. A line whose box misses the box of the
