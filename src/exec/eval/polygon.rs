@@ -308,26 +308,8 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
     loop {
         odd(&mut edges);
         let mut points = Vec::new();
-        for (i, &(a, b)) in edges.iter().enumerate() {
-            let mut held = 0;
-            for (n, (c, d)) in candidates(&edges, i).enumerate() {
-                if n % 1024 == 1023 {
-                    if thread_expired() || !thread_hold(held) {
-                        return Vec::new();
-                    }
-                    held = 0;
-                }
-                if c.1.min(d.1) > a.1.max(b.1) || c.1.max(d.1) < a.1.min(b.1) {
-                    continue;
-                }
-                for p in meet((a, b), (c, d)) {
-                    if (p != a && p != b) || (p != c && p != d) {
-                        points.push(p);
-                        held += CROSSING_BYTES;
-                    }
-                }
-            }
-            if thread_expired() || !thread_hold(held) {
+        for i in 0..edges.len() {
+            if !crossings(&edges, i, &mut points) {
                 return Vec::new();
             }
         }
@@ -340,21 +322,8 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
         let mut held = edges.len();
         let mut full = 2 * held + (1 << 16);
         let mut out = Vec::with_capacity(held);
-        for (mut a, b) in edges {
-            let (south, north) = (a.1.min(b.1), a.1.max(b.1));
-            let mut on: Vec<P> = Vec::new();
-            for x in column(a)..=column(b) {
-                let from = points.partition_point(|&p| (column(p), p.1) < (x, south));
-                let near = points[from..]
-                    .iter()
-                    .take_while(|&&p| column(p) == x && p.1 <= north);
-                on.extend(near.filter(|p| {
-                    p.0 >= a.0 && p.0 <= b.0 && **p != a && **p != b && through((a, b), **p)
-                }));
-            }
-            on.sort_unstable_by_key(|p| (p.0 - a.0) + (p.1 - a.1).abs());
-            on.push(b);
-            out.extend(on.into_iter().map(|p| (std::mem::replace(&mut a, p), p)));
+        for edge in edges {
+            split_edge(edge, &points, &mut out);
             if out.len() > full {
                 odd(&mut out);
                 full = full.max(2 * out.len());
@@ -367,6 +336,56 @@ fn cut(mut edges: Vec<Edge>) -> Vec<Edge> {
         }
         edges = out;
     }
+}
+
+fn overlap_lat((a, b): Edge, (c, d): Edge) -> bool {
+    c.1.min(d.1) <= a.1.max(b.1) && c.1.max(d.1) >= a.1.min(b.1)
+}
+
+fn interior(p: P, (a, b): Edge) -> bool {
+    p != a && p != b
+}
+
+fn crossings(edges: &[Edge], i: usize, points: &mut Vec<P>) -> bool {
+    let edge = edges[i];
+    let mut held = 0;
+    for (n, other) in candidates(edges, i).enumerate() {
+        if n % 1024 == 1023 {
+            if thread_expired() || !thread_hold(held) {
+                return false;
+            }
+            held = 0;
+        }
+        if !overlap_lat(edge, other) {
+            continue;
+        }
+        for p in meet(edge, other) {
+            if interior(p, edge) || interior(p, other) {
+                points.push(p);
+                held += CROSSING_BYTES;
+            }
+        }
+    }
+    !thread_expired() && thread_hold(held)
+}
+
+fn split_edge((mut a, b): Edge, points: &[P], out: &mut Vec<Edge>) {
+    let (south, north) = (a.1.min(b.1), a.1.max(b.1));
+    let mut on: Vec<P> = Vec::new();
+    for x in column(a)..=column(b) {
+        let from = points.partition_point(|&p| (column(p), p.1) < (x, south));
+        let near = points[from..]
+            .iter()
+            .take_while(|&&p| column(p) == x && p.1 <= north);
+        on.extend(
+            near.filter(|p| {
+                p.0 >= a.0 && p.0 <= b.0 && interior(**p, (a, b)) && through((a, b), **p)
+            }),
+        );
+    }
+    on.sort_unstable_by_key(|p| (p.0 - a.0) + (p.1 - a.1).abs());
+    on.push(b);
+    out.extend(on.into_iter().map(|p| (std::mem::replace(&mut a, p), p)));
 }
 
 /// The edges of `cut` with the inside on their left, sorted by their start.

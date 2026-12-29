@@ -770,14 +770,23 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     }
 
     pub fn eval(&self, e: &Expr, cx: Cx) -> Result<Option<V>> {
-        Ok(Some(match e {
-            Expr::Lit(s) => V::S(s.clone()),
-            Expr::Tag(k) => V::S(cx.el.and_then(|el| el.tag(k)).unwrap_or("").to_string()),
-            Expr::Generic => V::S(match (cx.el, cx.key) {
-                (Some(el), Some(k)) => el.tag(k).unwrap_or("").to_string(),
-                _ => String::new(),
-            }),
-            Expr::SetProp { set, prop } => V::S(
+        let string = |s| Ok(Some(V::S(s)));
+        match e {
+            Expr::Lit(s) => string(s.clone()),
+            Expr::Tag(k) => string(
+                cx.el
+                    .and_then(|el| el.tag(k))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            Expr::Generic => string(
+                cx.el
+                    .zip(cx.key)
+                    .and_then(|(el, k)| el.tag(k))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            Expr::SetProp { set, prop } => string(
                 self.eng
                     .set_keys
                     .get(set)
@@ -785,52 +794,46 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
                     .cloned()
                     .unwrap_or_default(),
             ),
-            Expr::Unary(op, a) => {
-                let v = self.s(a, cx)?;
-                V::S(match op {
-                    UnOp::Not => if truthy(&v) { "0" } else { "1" }.into(),
-                    UnOp::Neg => match int(&v) {
-                        Some(i) => i_str(i.wrapping_neg()),
-                        None => match dbl(&v) {
-                            Some(d) => g14(-d),
-                            None => "NaN".into(),
-                        },
-                    },
-                })
-            }
-            Expr::Binary(op, a, b) => {
-                if let Some(t) = self.cmp_fast(*op, a, b, cx) {
-                    return Ok(Some(V::S(if t { "1" } else { "0" }.into())));
-                }
-                let l = self.s(a, cx)?;
-                let r = self.s(b, cx)?;
-                V::S(binary(*op, &l, &r))
-            }
-            Expr::Ternary(c, a, b) => {
-                if let Some(v) = self.chain(e, cx)? {
-                    return Ok(Some(v));
-                }
-                let fast = match &**c {
-                    Expr::Binary(op, l, r) => self.cmp_fast(*op, l, r, cx),
-                    _ => None,
-                };
-                let t = match fast {
-                    Some(t) => t,
-                    None => {
-                        let Some(cv) = self.eval(c, cx)? else {
-                            return Ok(Some(V::S("0".into())));
-                        };
-                        truthy(&cv.into_string())
-                    }
-                };
-                let branch = if t { a } else { b };
-                return Ok(Some(self.eval(branch, cx)?.unwrap_or(V::S(String::new()))));
-            }
+            Expr::Unary(op, a) => string(unary(*op, &self.s(a, cx)?)),
+            Expr::Binary(op, a, b) => self.eval_binary(*op, a, b, cx).map(|s| Some(V::S(s))),
+            Expr::Ternary(c, a, b) => self.ternary(e, c, a, b, cx).map(Some),
             Expr::Agg { set, name, args } => {
-                return self.aggregate(e, set.as_deref().unwrap_or("_"), name, args, cx);
+                self.aggregate(e, set.as_deref().unwrap_or("_"), name, args, cx)
             }
-            Expr::Call(name, args) => return self.call(name, args, cx),
-        }))
+            Expr::Call(name, args) => self.call(name, args, cx),
+        }
+    }
+
+    fn eval_binary(&self, op: BinOp, a: &Expr, b: &Expr, cx: Cx) -> Result<String> {
+        if let Some(t) = self.cmp_fast(op, a, b, cx) {
+            return Ok(if t { "1" } else { "0" }.into());
+        }
+        let l = self.s(a, cx)?;
+        let r = self.s(b, cx)?;
+        Ok(binary(op, &l, &r))
+    }
+
+    fn ternary(&self, e: &Expr, c: &Expr, a: &Expr, b: &Expr, cx: Cx) -> Result<V> {
+        if let Some(v) = self.chain(e, cx)? {
+            return Ok(v);
+        }
+        let fast = match c {
+            Expr::Binary(op, l, r) => self.cmp_fast(*op, l, r, cx),
+            _ => None,
+        };
+        let t = match fast {
+            Some(t) => t,
+            None => {
+                let Some(cv) = self.eval(c, cx)? else {
+                    return Ok(V::S("0".into()));
+                };
+                truthy(&cv.into_string())
+            }
+        };
+        let branch = if t { a } else { b };
+        Ok(self
+            .eval(branch, cx)?
+            .unwrap_or_else(|| V::S(String::new())))
     }
 
     fn aggregate(
@@ -1223,6 +1226,19 @@ fn string_function(name: &str, v: &str) -> String {
         "date" => date(v).map(g14).unwrap_or_else(|| "NaD".into()),
         "is_date" => if date(v).is_some() { "1" } else { "0" }.into(),
         _ => unreachable!("unknown string function {name}"),
+    }
+}
+
+fn unary(op: UnOp, v: &str) -> String {
+    match op {
+        UnOp::Not => if truthy(v) { "0" } else { "1" }.into(),
+        UnOp::Neg => match int(v) {
+            Some(i) => i_str(i.wrapping_neg()),
+            None => match dbl(v) {
+                Some(d) => g14(-d),
+                None => "NaN".into(),
+            },
+        },
     }
 }
 
