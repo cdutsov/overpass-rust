@@ -53,6 +53,8 @@ struct Parts {
     whole: std::cell::OnceCell<Part>,
 }
 
+const MANY_PARTS: usize = 64;
+
 #[derive(Clone)]
 struct Part {
     set: Rc<Set>,
@@ -1289,28 +1291,14 @@ impl<'s, W: Write> Engine<'s, W> {
     /// quarter of the memory limit, or once all stored sets take half of it.
     /// A set that follows itself (`(.a; .a;)`) is taken once.
     fn union(&mut self, stmts: &[Stmt], into: &str) -> Result<()> {
-        const MANY_PARTS: usize = 64;
         self.frames.push(HashMap::new());
         self.take_into_frame(into);
         let mut acc: Option<Part> = None;
-        let mut parts: Vec<Part> = Vec::with_capacity(stmts.len().min(64));
+        let mut parts: Vec<Part> = Vec::with_capacity(stmts.len().min(MANY_PARTS));
         let (mut parts_len, mut parts_bytes) = (0usize, 0u64);
         let mut last: Option<Slot> = None;
         for (i, st) in stmts.iter().enumerate() {
-            #[cfg(test)]
-            let off = KNOWN_OFF.get();
-            #[cfg(not(test))]
-            let off = false;
-            if !off
-                && !self.f.has_read_history()
-                && union_only_reads(st, stmts.get(i + 1), into)
-                && !(parts.is_empty() && acc.is_none())
-            {
-                self.known = acc.iter().chain(&parts).map(|p| p.set.clone()).collect();
-            }
-            let done = self.exec(st);
-            self.known.clear();
-            done?;
+            self.union_member(st, stmts.get(i + 1), into, acc.as_ref(), &parts)?;
             let Some(slot) = self.lookup_set_slot(&st.into).cloned() else {
                 continue;
             };
@@ -1323,17 +1311,9 @@ impl<'s, W: Write> Engine<'s, W> {
             let (len, bytes) = size(&parts[start..]);
             parts_len += len;
             parts_bytes += bytes;
-            let (acc_len, acc_bytes) = acc.as_ref().map_or((0, 0), |a| (a.set.len(), a.held.bytes));
-            let many = parts.len() >= MANY_PARTS && parts_len > 2 * acc_len + 100_000;
-            // Past half the limit the parts are merged once they are a
-            // quarter of the merged ones or 256 MiB: parts that add little
-            // do not each cost a merge.
-            let large = self.stored_bytes() > self.memory_limit() / 2
-                && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
-            // the end merges the last part without a copy
+            // The end merges the last part without a copy.
             if i + 1 == stmts.len()
-                || (acc.is_none() && parts.len() == 1)
-                || (!many && !large && parts_bytes <= self.memory_limit() / 4)
+                || !self.merge_early(acc.as_ref(), parts.len(), parts_len, parts_bytes)
             {
                 continue;
             }
@@ -1351,18 +1331,71 @@ impl<'s, W: Write> Engine<'s, W> {
         if let Some(a) = acc {
             parts.insert(0, a);
         }
+        let slot = self.union_slot(parts);
+        self.set_slot(into, slot);
+        Ok(())
+    }
+
+    fn union_member(
+        &mut self,
+        st: &Stmt,
+        next: Option<&Stmt>,
+        into: &str,
+        acc: Option<&Part>,
+        parts: &[Part],
+    ) -> Result<()> {
+        #[cfg(test)]
+        let off = KNOWN_OFF.get();
+        #[cfg(not(test))]
+        let off = false;
+        if !off
+            && !self.f.has_read_history()
+            && union_only_reads(st, next, into)
+            && !(parts.is_empty() && acc.is_none())
+        {
+            self.known = acc
+                .into_iter()
+                .chain(parts)
+                .map(|p| p.set.clone())
+                .collect();
+        }
+        let done = self.exec(st);
+        self.known.clear();
+        done
+    }
+
+    fn merge_early(
+        &self,
+        acc: Option<&Part>,
+        count: usize,
+        parts_len: usize,
+        parts_bytes: u64,
+    ) -> bool {
+        if acc.is_none() && count == 1 {
+            return false;
+        }
+        let (acc_len, acc_bytes) = acc.map_or((0, 0), |a| (a.set.len(), a.held.bytes));
+        let many = count >= MANY_PARTS && parts_len > 2 * acc_len + 100_000;
+        // Past half the limit the parts are merged once they are a
+        // quarter of the merged ones or 256 MiB: parts that add little
+        // do not each cost a merge.
+        let large = self.stored_bytes() > self.memory_limit() / 2
+            && (parts_bytes >= acc_bytes / 4 || parts_bytes >= 256 << 20);
+
+        many || large || parts_bytes > self.memory_limit() / 4
+    }
+
+    fn union_slot(&self, mut parts: Vec<Part>) -> Slot {
         // Each pass of join_small sorts the remaining parts. Merge a wide
         // union in one pass even when most of its members are small.
-        let slot = if parts.is_empty() {
+        if parts.is_empty() {
             self.slot(Rc::default(), 0)
         } else if parts.len() < MANY_PARTS && self.can_wait(&parts) {
             join_small(&mut parts);
             self.stored(parts)
         } else {
             Self::single(Part::merged(parts, self.f.has_read_history()))
-        };
-        self.set_slot(into, slot);
-        Ok(())
+        }
     }
 
     /// Whether the union of the parts can wait until it is read (`Parts`): one
