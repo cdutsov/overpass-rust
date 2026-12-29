@@ -775,7 +775,7 @@ impl<W: Write> Printer<W> {
         }
         w!(b, " visible=\"{visible}\"");
         if fl & META != 0 {
-            write_meta(b, meta);
+            xml_meta(b, meta, true);
         }
         b.extend_from_slice(b"/>\n");
         self.flush_if_big()
@@ -883,122 +883,12 @@ impl<W: Write> Printer<W> {
     // ------------------------------------------------------------------ XML
 
     fn xml_item(b: &mut Vec<u8>, item: &Item, fl: u32, geom: &GeomOut, meta: Option<&MetaOut>) {
-        let (name, id) = item.name_and_id();
-        b.extend_from_slice(b"  <");
-        b.extend_from_slice(name.as_bytes());
-        if fl & ID != 0 {
-            b.extend_from_slice(b" id=\"");
-            put_u64(b, id);
-            b.push(b'"');
-        }
-        if let Item::Node(n) = item {
-            if fl & ANY_POS != 0 {
-                b.extend_from_slice(b" lat=\"");
-                put_lat(b, n.pos.y);
-                b.extend_from_slice(b"\" lon=\"");
-                put_lon(b, n.pos.ilon());
-                b.push(b'"');
-            }
-        }
-        if !matches!(item, Item::Derived { .. }) && fl & META != 0 {
-            if let Some(m) = meta {
-                b.extend_from_slice(b" version=\"");
-                put_u64(b, m.meta.version as u64);
-                b.extend_from_slice(b"\" timestamp=\"");
-                put_timestamp(b, m.meta.timestamp);
-                b.extend_from_slice(b"\" changeset=\"");
-                put_u64(b, m.meta.changeset);
-                b.extend_from_slice(b"\" uid=\"");
-                put_u64(b, m.meta.uid as u64);
-                b.push(b'"');
-                if let Some(u) = m.user {
-                    b.extend_from_slice(b" user=\"");
-                    escape_xml(u, b);
-                    b.push(b'"');
-                }
-            }
-        }
+        xml_start(b, item, fl, meta);
         let mut open = false;
-        let mut child = |b: &mut Vec<u8>, open: &mut bool| {
-            if !*open {
-                b.extend_from_slice(b">\n");
-                *open = true;
-            }
-        };
         match item {
             Item::Node(_) => {}
-            Item::Way(w) => {
-                xml_bounds_center(b, fl, geom, &mut open, &mut child);
-                if fl & NDS != 0 {
-                    for (i, nd) in w.nodes.iter().enumerate() {
-                        child(b, &mut open);
-                        let pos = if fl & GEOMETRY != 0 {
-                            geom.way_pts
-                                .as_ref()
-                                .and_then(|p| p.get(i).copied().flatten())
-                        } else {
-                            None
-                        };
-                        b.extend_from_slice(b"    <nd ref=\"");
-                        put_u64(b, *nd);
-                        if let Some((lat, lon)) = pos {
-                            b.extend_from_slice(b"\" lat=\"");
-                            put_f7(b, lat);
-                            b.extend_from_slice(b"\" lon=\"");
-                            put_f7(b, lon);
-                        }
-                        b.extend_from_slice(b"\"/>\n");
-                    }
-                }
-            }
-            Item::Relation(r) => {
-                xml_bounds_center(b, fl, geom, &mut open, &mut child);
-                if fl & MEMBERS != 0 {
-                    for (i, m) in r.members.iter().enumerate() {
-                        child(b, &mut open);
-                        b.extend_from_slice(b"    <member type=\"");
-                        b.extend_from_slice(m.mtype.name().as_bytes());
-                        b.extend_from_slice(b"\" ref=\"");
-                        put_u64(b, m.id);
-                        b.extend_from_slice(b"\" role=\"");
-                        escape_xml(&m.role, b);
-                        b.push(b'"');
-                        let mg = if fl & GEOMETRY != 0 {
-                            geom.members.as_ref().and_then(|v| v.get(i))
-                        } else {
-                            None
-                        };
-                        match mg {
-                            Some(MemberGeom::Node(Some((lat, lon)))) => {
-                                b.extend_from_slice(b" lat=\"");
-                                put_f7(b, *lat);
-                                b.extend_from_slice(b"\" lon=\"");
-                                put_f7(b, *lon);
-                                b.extend_from_slice(b"\"/>\n");
-                            }
-                            Some(MemberGeom::Way(pts))
-                                if pts.len() > 1 && pts.iter().any(|p| p.is_some()) =>
-                            {
-                                b.extend_from_slice(b">\n");
-                                for p in pts {
-                                    match p {
-                                        Some((lat, lon)) => {
-                                            b.extend_from_slice(b"      <nd lat=\"");
-                                            put_f7(b, *lat);
-                                            b.extend_from_slice(b"\" lon=\"");
-                                            put_f7(b, *lon);
-                                            b.extend_from_slice(b"\"/>\n");
-                                        }
-                                        None => b.extend_from_slice(b"      <nd/>\n"),
-                                    }
-                                }
-                                b.extend_from_slice(b"    </member>\n");
-                            }
-                            _ => b.extend_from_slice(b"/>\n"),
-                        }
-                    }
-                }
-            }
+            Item::Way(w) => xml_way(b, w, fl, geom, &mut open),
+            Item::Relation(r) => xml_relation(b, r, fl, geom, &mut open),
             Item::Derived { .. } => {
                 if let Some(d) = &geom.derived {
                     xml_dgeom(b, d, fl, &mut open, "    ");
@@ -1007,7 +897,7 @@ impl<W: Write> Printer<W> {
         }
         if fl & TAGS != 0 {
             for (k, v) in item.tags().iter() {
-                child(b, &mut open);
+                xml_child(b, &mut open);
                 b.extend_from_slice(b"    <tag k=\"");
                 escape_xml(k, b);
                 b.extend_from_slice(b"\" v=\"");
@@ -1017,7 +907,7 @@ impl<W: Write> Printer<W> {
         }
         if open {
             b.extend_from_slice(b"  </");
-            b.extend_from_slice(name.as_bytes());
+            b.extend_from_slice(item.name_and_id().0.as_bytes());
             b.extend_from_slice(b">\n");
         } else {
             b.extend_from_slice(b"/>\n");
@@ -1069,20 +959,9 @@ impl<W: Write> Printer<W> {
         geom: &GeomOut,
         meta: Option<&MetaOut>,
     ) {
-        let ((tname, id), tags) = (item.name_and_id(), item.tags());
-        let center: Option<LatLon> = if fl & ANY_POS == 0 {
-            None
-        } else {
-            match item {
-                Item::Node(n) => Some((n.pos.lat(), n.pos.lon())),
-                Item::Derived { .. } => geom.derived.as_ref().and_then(|d| d.center()),
-                _ => geom
-                    .center
-                    .or_else(|| geom.bounds.map(|b| bounds_center(&b))),
-            }
-        };
-        let is_count = tname == "count" && matches!(item, Item::Derived { .. });
-        let lookup = |k: &str| tags.get(k);
+        let tags = item.tags();
+        let center = csv_center(item, fl, geom);
+        let meta = meta.filter(|_| fl & META != 0);
         for (i, field) in spec.fields.iter().enumerate() {
             if i != 0 {
                 b.extend_from_slice(spec.separator.as_bytes());
@@ -1090,67 +969,132 @@ impl<W: Write> Printer<W> {
             match field {
                 CsvField::Tag(key) => {
                     if fl & TAGS != 0
-                        && let Some(v) = lookup(key)
+                        && let Some(v) = tags.get(key)
                     {
                         put_csv(b, v);
                     }
                 }
-                CsvField::Special(special) => match special.as_str() {
-                    "id" if fl & ID != 0 => put_u64(b, id),
-                    "otype" => b.push(match item {
-                        Item::Node(_) => b'1',
-                        Item::Way(_) => b'2',
-                        Item::Relation(_) => b'3',
-                        Item::Derived { .. } => b'4',
-                    }),
-                    "type" => b.extend_from_slice(tname.as_bytes()),
-                    "lat" | "lon" => {
-                        if let Some((lat, lon)) = center {
-                            put_f7(b, if special == "lat" { lat } else { lon });
-                        }
-                    }
-                    "version" | "timestamp" | "changeset" | "uid" | "user" if fl & META != 0 => {
-                        if let Some(m) = meta {
-                            match special.as_str() {
-                                "version" => put_u64(b, u64::from(m.meta.version)),
-                                "timestamp" => put_timestamp(b, m.meta.timestamp),
-                                "changeset" => put_u64(b, m.meta.changeset),
-                                "uid" => put_u64(b, u64::from(m.meta.uid)),
-                                _ => b.extend_from_slice(m.user.unwrap_or("").as_bytes()),
-                            }
-                        }
-                    }
-                    "count" | "count:nodes" | "count:ways" | "count:relations" | "count:areas"
-                        if is_count =>
-                    {
-                        let key = match special.as_str() {
-                            "count" => "total",
-                            s => &s[6..],
-                        };
-                        b.extend_from_slice(lookup(key).unwrap_or("0").as_bytes());
-                    }
-                    _ => {}
-                },
+                CsvField::Special(key)
+                    if key.starts_with("count")
+                        && matches!(item, Item::Derived { tname: "count", .. }) =>
+                {
+                    csv_count(b, key, tags)
+                }
+                CsvField::Special(special) => csv_special(b, item, fl, center, meta, special),
             }
         }
         b.push(b'\n');
     }
 }
 
-fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
-    // C++ does not have a time for meta data it did not find.
-    let time = if m.meta.timestamp == 0 {
-        "0000-00-00T00:00:00Z".to_string()
+fn csv_center(item: &Item, fl: u32, geom: &GeomOut) -> Option<LatLon> {
+    if fl & ANY_POS == 0 {
+        None
     } else {
-        format_timestamp(m.meta.timestamp)
+        match item {
+            Item::Node(n) => Some((n.pos.lat(), n.pos.lon())),
+            Item::Derived { .. } => geom.derived.as_ref().and_then(|d| d.center()),
+            _ => geom
+                .center
+                .or_else(|| geom.bounds.map(|b| bounds_center(&b))),
+        }
+    }
+}
+
+fn csv_type(item: &Item) -> u8 {
+    match item {
+        Item::Node(_) => b'1',
+        Item::Way(_) => b'2',
+        Item::Relation(_) => b'3',
+        Item::Derived { .. } => b'4',
+    }
+}
+
+fn csv_meta(b: &mut Vec<u8>, special: &str, m: &MetaOut) {
+    match special {
+        "version" => put_u64(b, u64::from(m.meta.version)),
+        "timestamp" => put_timestamp(b, m.meta.timestamp),
+        "changeset" => put_u64(b, m.meta.changeset),
+        "uid" => put_u64(b, u64::from(m.meta.uid)),
+        "user" => b.extend_from_slice(m.user.unwrap_or("").as_bytes()),
+        _ => {}
+    }
+}
+
+fn csv_count(b: &mut Vec<u8>, special: &str, tags: TagList) {
+    let key = match special {
+        "count" => "total",
+        "count:nodes" => "nodes",
+        "count:ways" => "ways",
+        "count:relations" => "relations",
+        "count:areas" => "areas",
+        _ => return,
     };
-    w!(
-        b,
-        " version=\"{}\" timestamp=\"{time}\" changeset=\"{}\" uid=\"{}\"",
-        m.meta.version,
-        m.meta.changeset,
-        m.meta.uid
-    );
+    b.extend_from_slice(tags.get(key).unwrap_or("0").as_bytes());
+}
+
+fn csv_special(
+    b: &mut Vec<u8>,
+    item: &Item,
+    fl: u32,
+    center: Option<LatLon>,
+    meta: Option<&MetaOut>,
+    special: &str,
+) {
+    let (tname, id) = item.name_and_id();
+    match (special, center, meta) {
+        ("id", _, _) if fl & ID != 0 => put_u64(b, id),
+        ("otype", _, _) => b.push(csv_type(item)),
+        ("type", _, _) => b.extend_from_slice(tname.as_bytes()),
+        ("lat", Some((lat, _)), _) => put_f7(b, lat),
+        ("lon", Some((_, lon)), _) => put_f7(b, lon),
+        (_, _, Some(m)) => csv_meta(b, special, m),
+        _ => {}
+    }
+}
+
+fn xml_start(b: &mut Vec<u8>, item: &Item, fl: u32, meta: Option<&MetaOut>) {
+    let (name, id) = item.name_and_id();
+    b.extend_from_slice(b"  <");
+    b.extend_from_slice(name.as_bytes());
+    if fl & ID != 0 {
+        b.extend_from_slice(b" id=\"");
+        put_u64(b, id);
+        b.push(b'"');
+    }
+    if let Item::Node(n) = item
+        && fl & ANY_POS != 0
+    {
+        b.extend_from_slice(b" lat=\"");
+        put_lat(b, n.pos.y);
+        b.extend_from_slice(b"\" lon=\"");
+        put_lon(b, n.pos.ilon());
+        b.push(b'"');
+    }
+    if !matches!(item, Item::Derived { .. })
+        && fl & META != 0
+        && let Some(m) = meta
+    {
+        xml_meta(b, m, false);
+    }
+}
+
+fn xml_meta(b: &mut Vec<u8>, m: &MetaOut, deleted: bool) {
+    b.extend_from_slice(b" version=\"");
+    put_u64(b, m.meta.version as u64);
+    b.extend_from_slice(b"\" timestamp=\"");
+    // C++ uses a zero date for a deletion with missing metadata.
+    if deleted && m.meta.timestamp == 0 {
+        b.extend_from_slice(b"0000-00-00T00:00:00Z");
+    } else {
+        put_timestamp(b, m.meta.timestamp);
+    }
+
+    b.extend_from_slice(b"\" changeset=\"");
+    put_u64(b, m.meta.changeset);
+    b.extend_from_slice(b"\" uid=\"");
+    put_u64(b, m.meta.uid as u64);
+    b.push(b'"');
     if let Some(u) = m.user {
         b.extend_from_slice(b" user=\"");
         escape_xml(u, b);
@@ -1158,16 +1102,93 @@ fn write_meta(b: &mut Vec<u8>, m: &MetaOut) {
     }
 }
 
-fn xml_bounds_center(
-    b: &mut Vec<u8>,
-    fl: u32,
-    geom: &GeomOut,
-    open: &mut bool,
-    child: &mut impl FnMut(&mut Vec<u8>, &mut bool),
-) {
+fn xml_child(b: &mut Vec<u8>, open: &mut bool) {
+    if !*open {
+        b.extend_from_slice(b">\n");
+        *open = true;
+    }
+}
+
+fn xml_way(b: &mut Vec<u8>, w: &Way, fl: u32, geom: &GeomOut, open: &mut bool) {
+    xml_bounds_center(b, fl, geom, open);
+    if fl & NDS != 0 {
+        for (i, nd) in w.nodes.iter().enumerate() {
+            xml_child(b, open);
+            let pos = if fl & GEOMETRY != 0 {
+                geom.way_pts
+                    .as_ref()
+                    .and_then(|p| p.get(i).copied().flatten())
+            } else {
+                None
+            };
+            b.extend_from_slice(b"    <nd ref=\"");
+            put_u64(b, *nd);
+            if let Some((lat, lon)) = pos {
+                b.extend_from_slice(b"\" lat=\"");
+                put_f7(b, lat);
+                b.extend_from_slice(b"\" lon=\"");
+                put_f7(b, lon);
+            }
+            b.extend_from_slice(b"\"/>\n");
+        }
+    }
+}
+
+fn xml_relation(b: &mut Vec<u8>, r: &Relation, fl: u32, geom: &GeomOut, open: &mut bool) {
+    xml_bounds_center(b, fl, geom, open);
+    if fl & MEMBERS != 0 {
+        for (i, m) in r.members.iter().enumerate() {
+            xml_child(b, open);
+            b.extend_from_slice(b"    <member type=\"");
+            b.extend_from_slice(m.mtype.name().as_bytes());
+            b.extend_from_slice(b"\" ref=\"");
+            put_u64(b, m.id);
+            b.extend_from_slice(b"\" role=\"");
+            escape_xml(&m.role, b);
+            b.push(b'"');
+            let mg = if fl & GEOMETRY != 0 {
+                geom.members.as_ref().and_then(|v| v.get(i))
+            } else {
+                None
+            };
+            xml_member_geom(b, mg);
+        }
+    }
+}
+
+fn xml_member_geom(b: &mut Vec<u8>, mg: Option<&MemberGeom>) {
+    match mg {
+        Some(MemberGeom::Node(Some((lat, lon)))) => {
+            b.extend_from_slice(b" lat=\"");
+            put_f7(b, *lat);
+            b.extend_from_slice(b"\" lon=\"");
+            put_f7(b, *lon);
+            b.extend_from_slice(b"\"/>\n");
+        }
+        Some(MemberGeom::Way(pts)) if pts.len() > 1 && pts.iter().any(|p| p.is_some()) => {
+            b.extend_from_slice(b">\n");
+            for p in pts {
+                match p {
+                    Some((lat, lon)) => {
+                        b.extend_from_slice(b"      <nd lat=\"");
+                        put_f7(b, *lat);
+                        b.extend_from_slice(b"\" lon=\"");
+                        put_f7(b, *lon);
+                        b.extend_from_slice(b"\"/>\n");
+                    }
+                    None => b.extend_from_slice(b"      <nd/>\n"),
+                }
+            }
+            b.extend_from_slice(b"    </member>\n");
+        }
+        _ => b.extend_from_slice(b"/>\n"),
+    }
+}
+
+fn xml_bounds_center(b: &mut Vec<u8>, fl: u32, geom: &GeomOut, open: &mut bool) {
     if fl & BOUNDS != 0 {
         if let Some(bb) = geom.bounds {
-            child(b, open);
+            xml_child(b, open);
             put_parts(
                 b,
                 [
@@ -1184,7 +1205,7 @@ fn xml_bounds_center(
     }
     if fl & CENTER != 0 {
         if let Some(c) = geom.center {
-            child(b, open);
+            xml_child(b, open);
             put_parts(
                 b,
                 [b"    <center lat=\"", b"\" lon=\""],
@@ -1226,16 +1247,10 @@ fn json_bounds_center(b: &mut Vec<u8>, fl: u32, geom: &GeomOut) {
 
 /// C++ `print_geometry` for derived elements (XML).
 fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
-    let opn = |b: &mut Vec<u8>, open: &mut bool| {
-        if !*open {
-            b.extend_from_slice(b">\n");
-            *open = true;
-        }
-    };
     if fl & GEOMETRY != 0
         && let Some(parts) = g.components()
     {
-        opn(b, open);
+        xml_child(b, open);
         let inner = format!("{pad}  ");
         for c in parts {
             w!(b, "{pad}<group>\n");
@@ -1245,7 +1260,7 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
     } else if fl & GEOMETRY != 0
         && let Some(line) = g.line()
     {
-        opn(b, open);
+        xml_child(b, open);
         for (lat, lon) in line {
             w!(
                 b,
@@ -1257,7 +1272,7 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
     } else if fl & GEOMETRY != 0
         && let Some(rings) = g.multiline()
     {
-        opn(b, open);
+        xml_child(b, open);
         for ring in rings {
             w!(b, "{pad}<linestring>\n");
             for (lat, lon) in ring {
@@ -1273,12 +1288,12 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
     } else if fl & GEOMETRY != 0
         && let Some((lat, lon)) = g.center()
     {
-        opn(b, open);
+        xml_child(b, open);
         w!(b, "{pad}<point lat=\"{}\" lon=\"{}\"/>\n", F7(lat), F7(lon));
     } else if fl & BOUNDS != 0
         && let Some(bb) = g.bounds()
     {
-        opn(b, open);
+        xml_child(b, open);
         w!(
             b,
             "    <bounds minlat=\"{}\" minlon=\"{}\" maxlat=\"{}\" maxlon=\"{}\"/>\n",
@@ -1290,7 +1305,7 @@ fn xml_dgeom(b: &mut Vec<u8>, g: &DGeom, fl: u32, open: &mut bool, pad: &str) {
     } else if fl & CENTER != 0
         && let Some((lat, lon)) = g.center()
     {
-        opn(b, open);
+        xml_child(b, open);
         w!(
             b,
             "{pad}<center lat=\"{}\" lon=\"{}\"/>\n",
@@ -1652,6 +1667,60 @@ mod tests {
     }
 
     #[test]
+    fn only_deleted_items_use_a_zero_date_for_missing_metadata() {
+        let m = MetaOut {
+            meta: Meta {
+                version: 1,
+                timestamp: 0,
+                changeset: 2,
+                uid: 3,
+            },
+            user: Some("A&B"),
+        };
+        for (deleted, stamp) in [
+            (true, "0000-00-00T00:00:00Z"),
+            (false, "1970-01-01T00:00:00Z"),
+        ] {
+            let mut b = Vec::new();
+            xml_meta(&mut b, &m, deleted);
+            assert_eq!(
+                String::from_utf8(b).unwrap(),
+                format!(r#" version="1" timestamp="{stamp}" changeset="2" uid="3" user="A&amp;B""#)
+            );
+        }
+    }
+
+    #[test]
+    fn csv_counts_are_independent_of_tag_and_id_flags() {
+        let tags = [("total".into(), "9".into()), ("ways".into(), "9".into())];
+        let item = Item::Derived {
+            tname: "count",
+            id: 12,
+            tags: TagList::Pairs(&tags),
+        };
+        let spec = CsvSpec {
+            fields: [
+                "type",
+                "otype",
+                "id",
+                "count",
+                "count:ways",
+                "count:areas",
+                "count:unknown",
+                "user",
+            ]
+            .into_iter()
+            .map(|k| CsvField::Special(k.into()))
+            .collect(),
+            header: false,
+            separator: "|".into(),
+        };
+        let mut b = Vec::new();
+        Printer::<Vec<u8>>::csv_item(&mut b, &spec, &item, 0, &GeomOut::default(), None);
+        assert_eq!(b, b"count|4||9|9|0||\n");
+    }
+
+    #[test]
     fn csv_empty_fields_and_quotes() {
         let n = Node {
             expires: crate::model::NOW,
@@ -1737,15 +1806,14 @@ mod tests {
             let bb = (v[0], v[1], v[2], v[3]);
             let c = (v[0], v[1]);
             let mut open = true;
-            let mut child = |_: &mut Vec<u8>, _: &mut bool| {};
             let g = GeomOut {
                 bounds: Some(bb),
                 center: Some(c),
                 ..Default::default()
             };
             let (mut xb, mut xc, mut jb, mut jc) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            xml_bounds_center(&mut xb, BOUNDS, &g, &mut open, &mut child);
-            xml_bounds_center(&mut xc, CENTER, &g, &mut open, &mut child);
+            xml_bounds_center(&mut xb, BOUNDS, &g, &mut open);
+            xml_bounds_center(&mut xc, CENTER, &g, &mut open);
             json_bounds_center(&mut jb, BOUNDS, &g);
             json_bounds_center(&mut jc, CENTER, &g);
             assert_eq!(
