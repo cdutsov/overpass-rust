@@ -67,37 +67,12 @@ fn lit(s: &str) -> String {
 /// The number C's `strtod` reads at the start of `v` (0 if none), as QL text.
 fn fnum(v: &str) -> String {
     let t = v.trim_start();
-    let b = t.as_bytes();
-    let mut i = 0;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
-    }
-    let ds = i;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-    }
-    if i == ds || (i == ds + 1 && b[ds] == b'.') {
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let Some((_, len)) = crate::exec::eval::num::decimal_prefix(unsigned) else {
         return "0".into();
-    }
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        let mut j = i + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
-        }
-        if j < b.len() && b[j].is_ascii_digit() {
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            i = j;
-        }
-    }
-    t[..i].trim_start_matches('+').to_string()
+    };
+    let sign_len = t.len() - unsigned.len();
+    t[..sign_len + len].trim_start_matches('+').to_owned()
 }
 
 /// The integer C's `atoll` reads at the start of `v` (0 if none).
@@ -757,6 +732,19 @@ mod tests {
     fn check(xml: &str, ql: &str) {
         assert_eq!(to_ql(xml).unwrap(), ql);
         crate::ql::parse(xml).unwrap();
+    }
+
+    #[test]
+    fn number_prefix() {
+        for (text, want) in [
+            (" +.2E-3x", ".2E-3"),
+            ("-1.e+2", "-1.e+2"),
+            ("12e-λ", "12"),
+            ("-.e1", "0"),
+            ("++1", "0"),
+        ] {
+            assert_eq!(super::fnum(text), want);
+        }
     }
 
     #[test]
