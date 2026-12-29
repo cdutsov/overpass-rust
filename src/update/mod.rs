@@ -725,29 +725,35 @@ fn apply_ways(
             Some(cell) => way_ed.remove(txn, *cell, *id)?,
             None => None,
         };
-        if let Some((ow, _)) = &old {
-            if ow.missing {
-                for n in &ow.nodes {
-                    txn.pending_remove(*n, *id)?;
-                }
+        if let Some((way, _)) = &old
+            && way.missing
+        {
+            for n in &way.nodes {
+                txn.pending_remove(*n, *id)?;
             }
         }
-        match way_changes.remove(id) {
-            Some(c) => {
-                let Elem::Way(w) = c.elem else { unreachable!() };
-                changed_way_ids.push(*id);
-                if !c.delete {
-                    new_ways.push((w, c.meta));
-                }
-            }
-            None => {
-                if let Some((w, m)) = old {
-                    changed_way_ids.push(*id);
-                    new_ways.push((w, m));
-                }
+        match (way_changes.remove(id), old) {
+            (None, None) => continue,
+            (None, Some(row)) => new_ways.push(row),
+            (Some(change), _) if change.delete => {}
+            (Some(change), _) => {
+                let Elem::Way(way) = change.elem else {
+                    unreachable!()
+                };
+                new_ways.push((way, change.meta));
             }
         }
+        changed_way_ids.push(*id);
     }
+    insert_ways(txn, &mut way_ed, new_ways)?;
+    Ok(changed_way_ids)
+}
+
+fn insert_ways(
+    txn: &mut WriteTxn,
+    way_ed: &mut ElemEditor<Way>,
+    new_ways: Vec<(Way, Option<Meta>)>,
+) -> Result<()> {
     let nd_refs: Vec<Id> = new_ways
         .iter()
         .flat_map(|(w, _)| w.nodes.iter().copied())
@@ -762,8 +768,7 @@ fn apply_ways(
         }
         way_ed.insert(txn, w, m)?;
     }
-    way_ed.flush(txn)?;
-    Ok(changed_way_ids)
+    way_ed.flush(txn)
 }
 
 /// Relations whose geometry changes with the nodes and ways of a batch.
