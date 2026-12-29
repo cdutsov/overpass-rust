@@ -11,6 +11,44 @@ use rustc_hash::FxHashSet as HashSet;
 use std::io::Write;
 use std::rc::Rc;
 
+// Vertex at a 1-based position, negative positions counting from the end.
+fn at(nodes: &[Id], p: i64) -> Option<Id> {
+    let len = nodes.len() as i64;
+    let i = if p > 0 { p - 1 } else { len + p };
+    (0..len).contains(&i).then(|| nodes[i as usize])
+}
+
+fn count_vertices(ways: &[Way], kind: RecurseFilter, (lower, upper): (u32, u32)) -> Vec<Id> {
+    // C++ way_cnt_nd_ids / way_link_nd_ids: per node, the number
+    // of ways using it, or of way segments attached to it.
+    let mut cnt: rustc_hash::FxHashMap<Id, u64> = rustc_hash::FxHashMap::default();
+    for w in ways {
+        if kind == RecurseFilter::WayCnt {
+            let mut ids = w.nodes.clone();
+            ids.sort_unstable();
+            ids.dedup();
+            for n in ids {
+                *cnt.entry(n).or_default() += 1;
+            }
+        } else {
+            for n in &w.nodes {
+                *cnt.entry(*n).or_default() += 2;
+            }
+            if let (Some(f), Some(l)) = (w.nodes.first(), w.nodes.last()) {
+                *cnt.get_mut(f).unwrap() -= 1;
+                *cnt.get_mut(l).unwrap() -= 1;
+            }
+        }
+    }
+    let mut ids: Vec<Id> = cnt
+        .into_iter()
+        .filter(|(_, c)| (lower as u64..=upper as u64).contains(c))
+        .map(|(n, _)| n)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 fn member_ids(rels: &[Relation], t: ElemType, role: Option<&str>) -> Vec<Id> {
     let mut v: Vec<Id> = rels
         .iter()
@@ -345,97 +383,87 @@ impl<'s, W: Write> Engine<'s, W> {
         count: Option<(u32, u32)>,
         target: ElemType,
     ) -> Result<Set> {
-        // Vertex at a 1-based position, negative positions counting from the end.
-        fn at(nodes: &[Id], p: i64) -> Option<Id> {
-            let len = nodes.len() as i64;
-            let i = if p > 0 { p - 1 } else { len + p };
-            (0..len).contains(&i).then(|| nodes[i as usize])
-        }
         let mut out = Set::default();
         match (kind, target) {
-            (RecurseFilter::W, ElemType::Node) => match positions {
-                Some(ps) => {
-                    let mut ids: Vec<Id> = s
-                        .ways
-                        .iter()
-                        .flat_map(|w| ps.iter().filter_map(|p| at(&w.nodes, *p)))
-                        .collect();
-                    ids.sort_unstable();
-                    ids.dedup();
-                    out.nodes = self.by_ids_new::<Node>(&ids)?;
-                }
-                None => out.nodes = self.nodes_of_ways(&s.ways)?,
-            },
-            (RecurseFilter::WayCnt | RecurseFilter::WayLink, ElemType::Node) => {
-                let (lower, upper) = count.unwrap_or((1, 0));
-                // C++ way_cnt_nd_ids / way_link_nd_ids: per node, the number
-                // of ways using it, or of way segments attached to it.
-                let mut cnt: rustc_hash::FxHashMap<Id, u64> = rustc_hash::FxHashMap::default();
-                for w in &s.ways {
-                    if kind == RecurseFilter::WayCnt {
-                        let mut ids = w.nodes.clone();
-                        ids.sort_unstable();
-                        ids.dedup();
-                        for n in ids {
-                            *cnt.entry(n).or_default() += 1;
-                        }
-                    } else {
-                        for n in &w.nodes {
-                            *cnt.entry(*n).or_default() += 2;
-                        }
-                        if let (Some(f), Some(l)) = (w.nodes.first(), w.nodes.last()) {
-                            *cnt.get_mut(f).unwrap() -= 1;
-                            *cnt.get_mut(l).unwrap() -= 1;
-                        }
-                    }
-                }
-                let mut ids: Vec<Id> = cnt
-                    .into_iter()
-                    .filter(|(_, c)| (lower as u64..=upper as u64).contains(c))
-                    .map(|(n, _)| n)
-                    .collect();
-                ids.sort_unstable();
-                out.nodes = self.f.by_ids::<Node>(&ids)?;
+            (_, ElemType::Node) => {
+                out.nodes = self.recurse_nodes(kind, s, positions, count, role)?
             }
-            (RecurseFilter::Bn, ElemType::Way) if positions.is_some() => {
-                let ps = positions.unwrap();
-                let ids: std::collections::HashSet<Id> = s.nodes.iter().map(|n| n.id).collect();
-                let mut ways = self.ways_of_nodes(&s.nodes)?;
-                ways.retain(|w| {
-                    ps.iter()
-                        .any(|p| at(&w.nodes, *p).is_some_and(|n| ids.contains(&n)))
-                });
-                out.ways = ways;
-            }
-            (RecurseFilter::R, ElemType::Node) => {
-                out.nodes = self.by_ids_new::<Node>(&member_ids(&s.rels, ElemType::Node, role))?
+            (RecurseFilter::Bn, ElemType::Way) => {
+                out.ways = self.ways_at(&s.nodes, positions)?;
             }
             (RecurseFilter::R, ElemType::Way) => {
-                out.ways = self.by_ids_new::<Way>(&member_ids(&s.rels, ElemType::Way, role))?
+                out.ways = self.by_ids_new(&member_ids(&s.rels, target, role))?
             }
-            (RecurseFilter::R, ElemType::Relation) => {
-                out.rels =
-                    self.by_ids_new::<Relation>(&member_ids(&s.rels, ElemType::Relation, role))?
-            }
-            (RecurseFilter::Bn, ElemType::Way) => out.ways = self.ways_of_nodes(&s.nodes)?,
-            (RecurseFilter::Bn, ElemType::Relation) => {
-                let ids: Vec<Id> = s.nodes.iter().map(|n| n.id).collect();
-                out.rels = self.parents(ElemType::Node, &ids, role)?;
-            }
-            (RecurseFilter::Bw, ElemType::Relation) => {
-                let ids: Vec<Id> = s.ways.iter().map(|w| w.id).collect();
-                out.rels = self.parents(ElemType::Way, &ids, role)?;
-            }
-            (RecurseFilter::Br, ElemType::Relation) => {
-                let ids: Vec<Id> = s.rels.iter().map(|r| r.id).collect();
-                out.rels = self.parents(ElemType::Relation, &ids, role)?;
-            }
+            (_, ElemType::Relation) => out.rels = self.recurse_relations(kind, s, role)?,
             _ => {}
         }
         sort_dedup(&mut out.nodes);
         sort_dedup(&mut out.ways);
         sort_dedup(&mut out.rels);
         Ok(out)
+    }
+
+    fn recurse_nodes(
+        &self,
+        kind: RecurseFilter,
+        s: &Set,
+        positions: Option<&[i64]>,
+        count: Option<(u32, u32)>,
+        role: Option<&str>,
+    ) -> Result<Vec<Node>> {
+        match kind {
+            RecurseFilter::W => self.way_vertices(&s.ways, positions),
+            RecurseFilter::WayCnt | RecurseFilter::WayLink => {
+                let ids = count_vertices(&s.ways, kind, count.unwrap_or((1, 0)));
+                self.f.by_ids::<Node>(&ids)
+            }
+            RecurseFilter::R => self.by_ids_new(&member_ids(&s.rels, ElemType::Node, role)),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn ways_at(&self, nodes: &[Node], positions: Option<&[i64]>) -> Result<Vec<Way>> {
+        let mut ways = self.ways_of_nodes(nodes)?;
+        if let Some(ps) = positions {
+            let ids: std::collections::HashSet<Id> = nodes.iter().map(|n| n.id).collect();
+
+            ways.retain(|w| {
+                ps.iter()
+                    .any(|p| at(&w.nodes, *p).is_some_and(|n| ids.contains(&n)))
+            });
+        }
+        Ok(ways)
+    }
+
+    fn way_vertices(&self, ways: &[Way], positions: Option<&[i64]>) -> Result<Vec<Node>> {
+        let Some(ps) = positions else {
+            return self.nodes_of_ways(ways);
+        };
+        let mut ids: Vec<Id> = ways
+            .iter()
+            .flat_map(|w| ps.iter().filter_map(|p| at(&w.nodes, *p)))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        self.by_ids_new::<Node>(&ids)
+    }
+
+    fn recurse_relations(
+        &self,
+        kind: RecurseFilter,
+        s: &Set,
+        role: Option<&str>,
+    ) -> Result<Vec<Relation>> {
+        let (ty, ids): (ElemType, Vec<Id>) = match kind {
+            RecurseFilter::R => {
+                return self.by_ids_new(&member_ids(&s.rels, ElemType::Relation, role));
+            }
+            RecurseFilter::Bn => (ElemType::Node, s.nodes.iter().map(|n| n.id).collect()),
+            RecurseFilter::Bw => (ElemType::Way, s.ways.iter().map(|w| w.id).collect()),
+            RecurseFilter::Br => (ElemType::Relation, s.rels.iter().map(|r| r.id).collect()),
+            _ => return Ok(Vec::new()),
+        };
+        self.parents(ty, &ids, role)
     }
 }
 
