@@ -436,13 +436,7 @@ pub fn level_ranges(level: u8, r: &Rect, loose: bool) -> Vec<CodeRange> {
             }
             let full = ny0 >= cy0 && ny1 <= cy1 && nx0 >= cx0 && nx1 <= cx1;
             if full || d == lv || coarse {
-                let base = morton(cy << (16 - d), cx << (16 - d));
-                let width = if d == 0 {
-                    u32::MAX
-                } else {
-                    (1u32 << (2 * (16 - d))) - 1
-                };
-                out.push((base, base + width));
+                out.push(morton_span(d, cy, cx));
             } else {
                 for (sy, sx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                     next.push((d + 1, cy * 2 + sy, cx * 2 + sx));
@@ -451,18 +445,7 @@ pub fn level_ranges(level: u8, r: &Rect, loose: bool) -> Vec<CodeRange> {
         }
         frontier = next;
     }
-    out.sort_unstable();
-    let mut merged: Vec<CodeRange> = Vec::new();
-    for (lo, hi) in out {
-        if let Some(last) = merged.last_mut() {
-            if last.hi != u32::MAX && lo <= last.hi + 1 {
-                last.hi = last.hi.max(hi);
-                continue;
-            }
-        }
-        merged.push(CodeRange { level, lo, hi });
-    }
-    merged
+    merge_level(level, out)
 }
 
 /// `level_ranges` of many rectangles in one walk of the quadtree: a node
@@ -485,7 +468,7 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         }];
     }
     let shift = 32 - level as u32;
-    let lv = level as u32;
+
     // The rectangles in cells of this level, [y0, x0, y1, x1].
     let mut cells: Vec<[u32; 4]> = rects
         .iter()
@@ -501,11 +484,12 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         .collect();
     cells.sort_unstable();
     cells.dedup();
+    walk_cells(level, &cells)
+}
+
+fn walk_cells(level: u8, cells: &[[u32; 4]]) -> Vec<CodeRange> {
+    let lv = level as u32;
     let budget = MAX_RANGES_PER_LEVEL.saturating_mul(cells.len());
-    let meets =
-        |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[2] && n[0] <= c[2] && c[1] <= n[3] && n[1] <= c[3];
-    let holds =
-        |c: &[u32; 4], n: &[u32; 4]| c[0] <= n[0] && n[2] <= c[2] && c[1] <= n[1] && n[3] <= c[3];
     let mut out: Vec<(u32, u32)> = Vec::new();
     // Nodes of one depth: (cy, cx) and their rectangles in `idx[a..b]`.
     let mut idx: Vec<u32> = (0..cells.len() as u32).collect();
@@ -516,36 +500,15 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         let mut next = Vec::new();
         let mut next_idx: Vec<u32> = Vec::new();
         for &(cy, cx, a, b) in &frontier {
-            let node = [
-                cy << span,
-                cx << span,
-                ((cy + 1) << span) - 1,
-                ((cx + 1) << span) - 1,
-            ];
             let list = &idx[a..b];
-            let full = d == lv
-                || coarse
-                || list.iter().any(|&i| holds(&cells[i as usize], &node))
-                || (list.len() <= 8
-                    && union_holds(&node, list.iter().map(|&i| &cells[i as usize])));
+            let full = d == lv || coarse || covered(&cell_bounds(cy, cx, span), list, cells);
             if full {
-                let base = morton(cy << (16 - d), cx << (16 - d));
-                let width = if d == 0 {
-                    u32::MAX
-                } else {
-                    (1u32 << (2 * (16 - d))) - 1
-                };
-                out.push((base, base + width));
+                out.push(morton_span(d, cy, cx));
                 continue;
             }
             for (sy, sx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let (ny, nx) = (cy * 2 + sy, cx * 2 + sx);
-                let child = [
-                    ny << (span - 1),
-                    nx << (span - 1),
-                    ((ny + 1) << (span - 1)) - 1,
-                    ((nx + 1) << (span - 1)) - 1,
-                ];
+                let child = cell_bounds(ny, nx, span - 1);
                 let start = next_idx.len();
                 next_idx.extend(
                     list.iter()
@@ -563,6 +526,42 @@ pub fn level_ranges_many(level: u8, rects: &[Rect], loose: bool) -> Vec<CodeRang
         frontier = next;
         idx = next_idx;
     }
+    merge_level(level, out)
+}
+
+fn cell_bounds(y: u32, x: u32, span: u32) -> [u32; 4] {
+    [
+        y << span,
+        x << span,
+        ((y + 1) << span) - 1,
+        ((x + 1) << span) - 1,
+    ]
+}
+
+fn meets(c: &[u32; 4], n: &[u32; 4]) -> bool {
+    c[0] <= n[2] && n[0] <= c[2] && c[1] <= n[3] && n[1] <= c[3]
+}
+
+fn covered(node: &[u32; 4], list: &[u32], cells: &[[u32; 4]]) -> bool {
+    let rects = list.iter().map(|&i| &cells[i as usize]);
+    rects
+        .clone()
+        .any(|c| c[0] <= node[0] && node[2] <= c[2] && c[1] <= node[1] && node[3] <= c[3])
+        || (list.len() <= 8 && union_holds(node, rects))
+}
+
+fn morton_span(d: u32, cy: u32, cx: u32) -> (u32, u32) {
+    let base = morton(cy << (16 - d), cx << (16 - d));
+    let width = if d == 0 {
+        u32::MAX
+    } else {
+        (1u32 << (2 * (16 - d))) - 1
+    };
+
+    (base, base + width)
+}
+
+fn merge_level(level: u8, mut out: Vec<(u32, u32)>) -> Vec<CodeRange> {
     out.sort_unstable();
     let mut merged: Vec<CodeRange> = Vec::new();
     for (lo, hi) in out {
@@ -830,56 +829,61 @@ pub fn bbox_across(from: (f64, f64), to: (f64, f64)) -> bool {
 /// not cross the antimeridian only when the box holds the longitudes of
 /// both ends.
 pub fn bbox_intersects(b: &BBox, from: (f64, f64), to: (f64, f64)) -> bool {
-    const EPS: f64 = 5e-8;
-    let (s, n, w, e) = (b.south, b.north, b.west, b.east);
-    let mut fl = from.1;
-    let mut tl = to.1;
-    if from.1 < 0.0 && to.1 - from.1 > 180.0 {
-        fl += 360.0;
+    let (fl, tl) = (unwrap_lon(from.1, to.1), unwrap_lon(to.1, from.1));
+    let Some(left) = clip_lon(b, from.0, to.0, fl, tl) else {
+        return false;
+    };
+    let Some(right) = clip_lon(b, to.0, from.0, tl, fl) else {
+        return false;
+    };
+    longitude_overlap(b, left.min(right), left.max(right))
+}
+
+fn unwrap_lon(lon: f64, other: f64) -> f64 {
+    if lon < 0.0 && other - lon > 180.0 {
+        lon + 360.0
+    } else {
+        lon
     }
-    if to.1 < 0.0 && from.1 - to.1 > 180.0 {
-        tl += 360.0;
+}
+
+const BBOX_EPS: f64 = 5e-8;
+
+fn clip_lon(b: &BBox, lat: f64, other: f64, lon: f64, end: f64) -> Option<f64> {
+    let edge = if lat + BBOX_EPS < b.south {
+        if other + BBOX_EPS < b.south {
+            return None;
+        }
+        if other - BBOX_EPS <= lat {
+            return Some(lon);
+        }
+        b.south
+    } else if lat - BBOX_EPS > b.north {
+        if other - BBOX_EPS > b.north {
+            return None;
+        }
+        if other + BBOX_EPS >= lat {
+            return Some(lon);
+        }
+        b.north
+    } else {
+        return Some(lon);
+    };
+    Some(lon + (end - lon) * (edge - lat) / (other - lat))
+}
+
+fn longitude_overlap(b: &BBox, lo: f64, hi: f64) -> bool {
+    let (w, e) = (b.west, b.east);
+    if w > e && lo <= 180.0 && hi >= 180.0 {
+        return true;
     }
-    let mut d = 0.0;
-    if from.0 + EPS < s {
-        if to.0 + EPS < s {
-            return false;
-        }
-        if to.0 - EPS > from.0 {
-            d = (tl - fl) * (s - from.0) / (to.0 - from.0);
-        }
-    } else if from.0 - EPS > n {
-        if to.0 - EPS > n {
-            return false;
-        }
-        if to.0 + EPS < from.0 {
-            d = (tl - fl) * (n - from.0) / (to.0 - from.0);
-        }
-    }
-    if to.0 + EPS < s && from.0 - EPS > to.0 {
-        tl += (fl - tl) * (s - to.0) / (from.0 - to.0);
-    } else if to.0 - EPS > n && from.0 + EPS < to.0 {
-        tl += (fl - tl) * (n - to.0) / (from.0 - to.0);
-    }
-    fl += d;
-    let lo = fl.min(tl);
-    let hi = fl.max(tl);
+    let left = lo - BBOX_EPS - if lo > 180.0 { 360.0 } else { 0.0 };
+    let right = hi + BBOX_EPS - if hi >= 180.0 { 360.0 } else { 0.0 };
     if w <= e {
-        if hi < 180.0 {
-            return lo - EPS <= e && hi + EPS >= w;
-        }
-        if lo > 180.0 {
-            return lo - EPS - 360.0 <= e && hi + EPS - 360.0 >= w;
-        }
-        return lo - EPS <= e && hi + EPS - 360.0 >= w;
+        left <= e && right >= w
+    } else {
+        left <= e || right >= w
     }
-    if hi < 180.0 {
-        return lo - EPS <= e || hi + EPS >= w;
-    }
-    if lo > 180.0 {
-        return lo - EPS - 360.0 <= e || hi + EPS - 360.0 >= w;
-    }
-    true
 }
 
 impl Segment {
@@ -915,6 +919,97 @@ impl Segment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Clip the lower end to the south edge and the upper end to the north
+    // edge. Compare with both directions, including points exactly at 180°.
+    fn ordered_intersection(b: &BBox, (y, x): (f64, f64), (v, u): (f64, f64)) -> bool {
+        const EPS: f64 = 5e-8;
+        if v + EPS < b.south || y - EPS > b.north {
+            return false;
+        }
+        let (x, u) = if u - x > 180.0 {
+            (x + 360.0, u)
+        } else if x - u > 180.0 {
+            (x, u + 360.0)
+        } else {
+            (x, u)
+        };
+        let a = if y + EPS < b.south && v - EPS > y {
+            x + (u - x) * (b.south - y) / (v - y)
+        } else {
+            x
+        };
+        let z = if v - EPS > b.north && y + EPS < v {
+            u + (x - u) * (b.north - v) / (y - v)
+        } else {
+            u
+        };
+        let (lo, hi) = (a.min(z), a.max(z));
+        let (w, e) = (b.west, b.east);
+        if lo <= 180.0 && hi >= 180.0 {
+            return w > e || (lo - EPS <= e && hi + EPS - 360.0 >= w);
+        }
+        let shift = if lo > 180.0 { 360.0 } else { 0.0 };
+        let (west, east) = (lo - EPS - shift, hi + EPS - shift);
+        if w > e {
+            west <= e || east >= w
+        } else {
+            west <= e && east >= w
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn boxes_and_segments() {
+        let edges = [
+            -180.,
+            -179.99999995,
+            -170.,
+            -0.00000005,
+            0.,
+            0.00000005,
+            170.,
+            179.99999995,
+            180.,
+        ];
+        let mut seed = 3319u64;
+        for i in 0..2_000_000 {
+            let mut sample = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let x = (seed >> 11) as f64 / (1u64 << 53) as f64 * 360. - 180.;
+                if i % 2 == 0 {
+                    x
+                } else {
+                    edges[(x.abs() as usize) % edges.len()]
+                }
+            };
+            let (a, b) = (sample() / 2., sample() / 2.);
+            let bb = BBox {
+                south: a.min(b),
+                north: a.max(b),
+                west: sample(),
+                east: sample(),
+            };
+            let from = (sample() / 2., sample());
+            let to = (sample() / 2., sample());
+            let (low, high) = if from.0 <= to.0 {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            let want = ordered_intersection(&bb, low, high);
+            assert_eq!(
+                bbox_intersects(&bb, from, to),
+                want,
+                "{bb:?} {from:?} {to:?}"
+            );
+            assert_eq!(
+                bbox_intersects(&bb, to, from),
+                want,
+                "{bb:?} {to:?} {from:?}"
+            );
+        }
+    }
 
     /// Issue #5: box tests with the tolerance of C++ 0.7.62.4 and later.
     /// Ends are stored on the 1e-7 grid and read back as C++ reads them.
