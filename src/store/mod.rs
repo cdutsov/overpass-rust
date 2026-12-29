@@ -37,6 +37,8 @@ use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// Version of the storage format, kept in `info` under `format`. Pull request #11 uses 5 and 6.
 const FORMAT: &str = "7";
@@ -231,6 +233,65 @@ impl Drop for Release {
 struct Part {
     at: Vec<u8>,
     hi: Vec<u8>,
+}
+
+struct TagParts {
+    todo: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+    running: Vec<Mutex<Part>>,
+    // Threads holding a part (in `running` or about to put it there).
+    busy: AtomicUsize,
+}
+
+impl TagParts {
+    // Next part for thread `i`: a prefix not started, else the upper half
+    // of the widest part another thread is in. None when every part is
+    // done; a thread waits while others still work, as their parts may
+    // be split.
+    fn take(&self, i: usize, halt: &impl Fn() -> bool) -> Option<(Vec<u8>, Vec<u8>)> {
+        let mut wait = 50;
+        loop {
+            {
+                let mut t = self.todo.lock().unwrap();
+                if let Some(p) = t.pop() {
+                    self.busy.fetch_add(1, SeqCst);
+                    return Some(p);
+                }
+            }
+            let widest = (0..self.running.len())
+                .filter(|&j| j != i)
+                .filter_map(|j| {
+                    let g = self.running[j].lock().unwrap();
+                    Some((split_width(&g.at, &g.hi)?, j))
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, j)) = widest {
+                let mut g = self.running[j].lock().unwrap();
+                if let Some(mid) = midpoint(&g.at, &g.hi) {
+                    let hi = std::mem::replace(&mut g.hi, mid.clone());
+                    self.busy.fetch_add(1, SeqCst);
+                    return Some((mid, hi));
+                }
+                continue;
+            }
+            if self.busy.load(SeqCst) == 0 || halt() {
+                return None;
+            }
+            // With ranges a walker cannot be split while it reads a
+            // value with many entries (highway=residential).
+            std::thread::sleep(std::time::Duration::from_micros(wait));
+            wait = (wait * 2).min(5000);
+        }
+    }
+}
+
+// Gives a part back when its walk ends, also by an error or a
+// panic, so that no thread waits for it to be split.
+struct ActivePart<'a>(&'a Mutex<Part>, &'a AtomicUsize);
+impl Drop for ActivePart<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Part::default();
+        self.1.fetch_sub(1, SeqCst);
+    }
 }
 
 // Read at most this many entries of a value before seeking past it
@@ -1834,8 +1895,6 @@ impl<'e> Snapshot<'e> {
         accept: impl Fn(&[u8]) -> bool + Sync,
         keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         let Some((snaps, _release)) = self.siblings(threads.max(1) - 1)? else {
             return Ok(None);
         };
@@ -1851,117 +1910,68 @@ impl<'e> Snapshot<'e> {
                 (within, hi)
             })
             .collect();
-        let todo = Mutex::new(parts);
-        let running: Vec<Mutex<Part>> = (0..=got).map(|_| Mutex::new(Part::default())).collect();
-        // Threads holding a part (in `running` or about to put it there).
-        let busy = AtomicUsize::new(0);
+        let parts = TagParts {
+            todo: Mutex::new(parts),
+            running: (0..=got).map(|_| Mutex::new(Part::default())).collect(),
+            busy: AtomicUsize::new(0),
+        };
         // Pairs kept by all threads; past `max` every thread stops.
         let kept = AtomicUsize::new(0);
-        let over = AtomicBool::new(false);
-        let halt = || over.load(SeqCst) || stop();
-        // Next part for thread `i`: a prefix not started, else the upper half
-        // of the widest part another thread is in. None when every part is
-        // done; a thread waits while others still work, as their parts may
-        // be split.
-        let take = |i: usize| -> Option<(Vec<u8>, Vec<u8>)> {
-            let mut wait = 50;
-            loop {
-                {
-                    let mut t = todo.lock().unwrap();
-                    if let Some(p) = t.pop() {
-                        busy.fetch_add(1, SeqCst);
-                        return Some(p);
-                    }
-                }
-                let widest = (0..running.len())
-                    .filter(|&j| j != i)
-                    .filter_map(|j| {
-                        let g = running[j].lock().unwrap();
-                        Some((split_width(&g.at, &g.hi)?, j))
-                    })
-                    .max_by(|a, b| a.0.total_cmp(&b.0));
-                if let Some((_, j)) = widest {
-                    let mut g = running[j].lock().unwrap();
-                    if let Some(mid) = midpoint(&g.at, &g.hi) {
-                        let hi = std::mem::replace(&mut g.hi, mid.clone());
-                        busy.fetch_add(1, SeqCst);
-                        return Some((mid, hi));
-                    }
-                    continue;
-                }
-                if busy.load(SeqCst) == 0 || halt() {
-                    return None;
-                }
-                // With ranges a walker cannot be split while it reads a
-                // value with many entries (highway=residential).
-                std::thread::sleep(std::time::Duration::from_micros(wait));
-                wait = (wait * 2).min(5000);
-            }
-        };
-        // Gives a part back when its walk ends, also by an error or a
-        // panic, so that no thread waits for it to be split.
-        struct Done<'a>(&'a Mutex<Part>, &'a AtomicUsize);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Part::default();
-                self.1.fetch_sub(1, SeqCst);
-            }
-        }
-        let work = |i: usize, snap: &Snapshot<'e>| -> Result<Vec<(Cell, Id)>> {
+        let halt = || kept.load(SeqCst) > max || stop();
+        self.scan_tag_parts(snaps, |i, snap| {
             let mut out = Vec::new();
-            let n = std::cell::Cell::new(0u32);
-            let stopped = std::cell::Cell::new(false);
-            // Values and entries visited; every 4096th checks `halt`.
+            // Count both values and entries, checking the limits every 4096 visits.
+            let visited = std::cell::Cell::new(0u32);
             let tick = || {
-                n.set(n.get().wrapping_add(1));
-                if n.get() % 4096 == 0 && halt() {
-                    stopped.set(true);
-                }
-                stopped.get()
+                visited.set(visited.get().wrapping_add(1));
+                visited.get() % 4096 == 0 && halt()
             };
-            while let Some((lo, hi)) = take(i) {
-                let done = Done(&running[i], &busy);
+            let select = |val: &[u8]| match (tick(), accept(val)) {
+                (true, _) => Scan::Stop,
+                (false, true) => Scan::Next,
+                (false, false) => Scan::SkipValue,
+            };
+            let mut collect = |_: &[u8], cell, ids: &[Id]| {
+                if tick() {
+                    return Ok(Scan::Stop);
+                }
+                let before = out.len();
+                keep(cell, ids, &mut out);
+                let new = out.len() - before;
+                if new > 0 && kept.fetch_add(new, SeqCst) + new > max {
+                    return Ok(Scan::Stop);
+                }
+                Ok(Scan::Next)
+            };
+            while let Some((lo, hi)) = parts.take(i, &halt) {
+                let _active = ActivePart(&parts.running[i], &parts.busy);
                 {
-                    let mut g = running[i].lock().unwrap();
-                    g.at.clone_from(&lo);
-                    g.hi = hi;
+                    let mut part = parts.running[i].lock().unwrap();
+                    part.at.clone_from(&lo);
+                    part.hi = hi;
                 }
                 let scan = ValueScan {
                     vstart,
                     within: &lo[..vstart],
                     lo: &lo,
-                    part: Some(&running[i]),
+                    part: Some(&parts.running[i]),
                     ranges,
                 };
-                let accept = |val: &[u8]| match (tick(), accept(val)) {
-                    (true, _) => Scan::Stop,
-                    (false, true) => Scan::Next,
-                    (false, false) => Scan::SkipValue,
-                };
-                let r =
-                    snap.walk_values(kind, Index::Current, scan, accept, &mut |_, cell, ids| {
-                        if tick() {
-                            return Ok(Scan::Stop);
-                        }
-                        let before = out.len();
-                        keep(cell, ids, &mut out);
-                        let new = out.len() - before;
-                        if new > 0 && kept.fetch_add(new, SeqCst) + new > max {
-                            over.store(true, SeqCst);
-                            stopped.set(true);
-                            return Ok(Scan::Stop);
-                        }
-                        Ok(Scan::Next)
-                    });
-                // Nothing left here to split off.
-                drop(done);
-                r?;
-                if stopped.get() {
+                if snap.walk_values(kind, Index::Current, scan, select, &mut collect)? == Scan::Stop
+                {
                     break;
                 }
             }
             Ok(out)
-        };
+        })
+        .map(Some)
+    }
+
+    fn scan_tag_parts(
+        &self,
+        snaps: Vec<Snapshot<'e>>,
+        work: impl Fn(usize, &Snapshot<'e>) -> Result<Vec<(Cell, Id)>> + Sync,
+    ) -> Result<Vec<(Cell, Id)>> {
         let results: Vec<Result<Vec<(Cell, Id)>>> = std::thread::scope(|s| {
             let work = &work;
             // A thread the system refuses leaves the parts to the others.
@@ -1985,7 +1995,7 @@ impl<'e> Snapshot<'e> {
         for r in results {
             out.extend(r?);
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// Walk the values of `key` that start with `prefix` in one pass of a
