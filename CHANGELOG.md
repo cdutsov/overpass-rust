@@ -9,277 +9,130 @@ work with overpass-rust; the README lists where the answers differ.
 ### Faster
 
 - Queries without a region that combine a common `key=value` with a regular
-  expression without `^`, such as `way[natural=water][name~"Carter Lake"]`,
-  read much less from the disk. When more than 500,000 elements have the
-  `key=value`, the server now looks for matching names in the tag index first.
-  Before, it read the tags of all those elements.
+  expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 
 ## 0.5.0 (2026-12-28)
 
 ### New
 
-- The flag `a` after a regular expression ignores accents. `[name~"zurich",ia]`
-  finds "Zürich", `[name~"^Lodz$",a]` finds "Łódź". It can stand alone or
-  together with `i`, and in a filter on keys (`[~"^name"~"zurich",ia]`) it
-  applies to both patterns. Accents in the pattern are ignored too, so
-  "zürich" finds "Zurich". Letters that are more than a letter with a mark
-  follow the Unicode table Latin-ASCII: `ø` is `o`, `ł` is `l`, `ı` is `i`,
-  `ß` is `ss` and `æ` is `ae`. `ue` does not find `ü`. Overpass API answers
-  with a parse error.
-- `import` now builds the areas at the end, and the command `make-areas` is
-  gone. Remove it from your scripts and scheduled jobs. An import takes longer
-  by the time of this build: about 30 minutes for the planet, and much longer
-  on a machine with little memory. If the build is interrupted, the imported
-  data is complete, and the next `replicate` or `update` builds the areas. The
-  list of relations with open rings that `make-areas` printed is gone too.
-- `replicate` and `update` now keep areas up to date. For each diff, they
-  rebuild the areas of the relations it changes. They remove areas when a
-  diff deletes a relation or the relation loses the tags that make it an area.
-  All area changes happen in the same transaction as the diff. The first run
-  of `replicate` or `update` after this upgrade builds all areas before
-  applying diffs, which takes as long as the build at the end of an import.
-  An `import` into an existing database builds them at its end. If your
-  database does not receive diffs, run `update` without files once after the
-  upgrade. If an area fails to build, the command keeps the previous version,
-  logs the relation and still applies the diff.
+- The flag `a` after a regular expression ignores accents:
+  `[name~"zurich",ia]` finds "Zürich".
+- `import` builds the areas, and `update` and `replicate` keep them up to date.
+  The command `make-areas` is gone: remove it from your scripts. The first
+  `update` or `replicate` after the upgrade builds all areas. If your database
+  does not receive diffs, run `update` without files once.
 - Only one of `import`, `update`, `replicate` and `check-ways --repair` can
-  run at a time on the same database. A second command exits with an error.
-  Stop `replicate` before running any of the others.
-- Queries by id find ways and relations with ids of 4294967296 (2^32) and
-  above, also at a past date. Overpass API stores these ids in 32 bits and
-  returns nothing. In OpenStreetMap these ids are still below that.
+  run at a time on a database.
+- Queries by id find ways and relations with ids of 2^32 and above.
 
 ### Changed
 
-- **The storage format changed.** Import the data again, or convert the
-  database once with the script `examples/migrate.rs`:
-  `cargo run --release --example migrate OLD NEW` writes a converted copy. The
-  old database can be served and updated meanwhile, and `replicate` on the copy
-  continues where the copy ends. The disk needs room for both, and the old
-  database grows with each diff during the conversion. If you stop the script,
-  delete the copy and run `overpass info` on the old database with the version
-  that serves it, or it can go on growing. This version refuses databases in
-  the old format, and earlier versions refuse the new one.
+- **The storage format changed.** Import the data again, or
+  [convert the database](https://github.com/cdutsov/overpass-rust/wiki/Running-a-server#upgrade-from-04-to-05).
 - `out qt`, `foreach` and `convert` return ways, relations and areas in a
-  different order: by their place in the database of overpass-rust. Until now
-  they followed the order of Overpass API, which needed an extra number for
-  each element. With a limit, `out qt 50` can therefore return other elements
-  than before. Plain `out` sorts by id as before.
-- When a way has a node that is missing from the data, as at the edge of an
-  extract, `out geom`, `out bb` and `out center` use the other nodes. Before,
-  some of these ways came without a geometry, and others had a box that
-  reached to latitude -91, as in Overpass API.
-- `out geom` with a box returns an empty list for a member way of a relation
-  when all its nodes are outside the box. Before, some of these ways had a
-  list of `null`.
-- `[diff:]` and `[adiff:]` with a box in `out geom` list a way or relation that
-  moved only when its part inside the box changed. Before, some that moved
-  outside the box were listed as well, with the same `<old>` and `<new>`. A
-  node that moved is always listed.
-- `[name=""]` finds the elements that have a `name` tag with an empty value,
-  and `[name!=""]` all others, also those without a name. Before, both filters
-  were ignored, as on Overpass API: `node(1)[name=""]` returned node 1. An
-  empty value in a list counts too: `[name=""|x]`. `[name=]` and `[name!=]`,
-  which were also ignored, are parse errors. In the XML query language
-  `<has-kv k="name" v=""/>` still finds every element with a name.
-- Case-insensitive filters (`,i`) follow the case rules of Unicode instead of
-  those of glibc. A few rare letters find their other case now: `ß` finds
-  `ẞ`, so `[name~"straße",i]` finds "HAUPTSTRAẞE", and the letters `k`, `å`
-  and `ω` find the Kelvin, Ångström and ohm signs. `i` and `I` no longer find
-  the Turkish `ı`, and `ı` no longer finds `I`, its capital in Turkish: Unicode
-  treats `ı` as a letter of its own, like `ü` and `u`. `[name~"diyarbakir",i]`
-  does not find "Diyarbakır", and `[name~"çarşı",i]` does not find "ÇARŞI".
-  With `ia` in place of `i` both do. A range in brackets matches as written,
-  plus the other case of its letters. `[а-ё]` is no longer an error,
-  `[A-z]` also matches the characters between `Z` and `a`, such as `_`, and
-  `[à-ÿ]` no longer matches `ß`, `č` or `œ`.
-- Expressions read numbers with leading zeros as decimal: `"010"+"1"` is 11
-  and `"010"=="10"` is true. Before, `010` was the octal number 8, as on
-  Overpass API. This changes calculations and comparisons with tag values
-  such as `ref=010`.
-- `[timeout:]` and `[maxsize:]` read leading zeros as decimal too:
-  `[timeout:010]` is 10 seconds. Before, it was 8, and `[timeout:08]` was an
-  error.
-- Queries without `[maxsize:]` keep the 2 GiB memory limit. An explicit
-  `[maxsize:]` allows 10% extra. Before, a query could use twice its
-  `[maxsize:]` plus 1 GiB, and a second limit counted 8 bytes for a node
-  and 128 for a way, as Overpass API does. Stored results now count with
-  their tags, node lists and members. A set under several names counts once.
-  The message is always "Query run out of memory using about N MB of RAM."
-- A word in place of a coordinate or a radius is a parse error:
-  `node(around:50,LAT,LON)` answers "Number expected - 'LAT' found." Since
-  0.3.2 a word was read as 0, as on Overpass API, so this query searched at
-  0,0 and found nothing. The same holds for `NaN` and `None`, and for a quoted
-  text that is not a number (`"50m"` was read as 50 in a radius). It applies
-  to `around`, boxes, `[bbox:...]`, `is_in` and `out geom(...)`. The error
-  stops the whole query, also when its other statements have real
-  coordinates. Numbers in quotes still work. The XML query language still
-  reads a word as 0.
-- `poly()` and `hull()` return polygons with fewer points: one every 0.02
-  degrees on long edges, where Overpass API puts one every 0.0065 degrees.
-  Edges shorter than that keep their two ends. Rings start at their
-  westernmost point, and outer rings come before holes. Outer rings run
-  counterclockwise and holes clockwise. Overpass API gives some small rings
-  the other direction, and a ring around the south pole as well. Across the
-  180th meridian, holes keep their direction even when another ring lies far
-  away. Going out and back along an edge keeps the same pole inside.
-  A ring around the globe closes at the pole that gives the smaller area. Two
-  such rings on either side of the equator give two polar caps, and the area
-  between them is outside.
-  When the points do not surround an area, `hull()` returns the line between
-  its ends, and an element with `poly()` is printed without a geometry.
-  Overpass API prints an empty polygon or a flat ring.
+  different order. `out qt 50` can return other elements than before.
+- `out geom`, `out bb` and `out center` skip missing nodes of a way and use
+  the others.
+- `out geom` with a box returns an empty list for a member way when all its
+  nodes are outside the box.
+- `[diff:]` and `[adiff:]` with a box in `out geom` leave out ways and
+  relations that moved only outside the box.
+- `[name=""]` finds elements with an empty `name`, and `[name!=""]` all others.
+  Before, both were ignored. `[name=]` and `[name!=]` are parse errors.
+- Case-insensitive filters (`,i`) follow the case rules of Unicode: `ß` finds
+  `ẞ`, and `i` no longer finds the Turkish `ı`.
+- Numbers with leading zeros are decimal, not octal, in expressions,
+  `[timeout:]` and `[maxsize:]`: `"010"+"1"` is 11.
+- An explicit `[maxsize:]` allows 10% extra. Before, a query could use more than
+  twice as much.
+- In Overpass QL, a word in place of a coordinate or a radius, such as
+  `node(around:50,LAT,LON)`, is a parse error. Before, it was read as 0.
+- `poly()` and `hull()` return polygons with fewer points. Outer rings run
+  counterclockwise and holes clockwise. When the points do not surround an
+  area, `hull()` returns a line and `poly()` leaves out the geometry.
 - `[diff:]`, `[adiff:]` and `compare()` can report different ids for elements
-  made by `convert` or `make`, and list them by id. When several elements
-  differ only in id, those with the same id on both sides cancel each other
-  out first. Overpass API does not look at the id, so it can report an element
-  as deleted that is still there.
-- When a client reads slower than the query writes, up to 16 MiB of its answer
-  wait in memory instead of 1 MiB, and the rest on disk as before. Without the
-  first 1 MiB of each, all answers together take at most a quarter of
-  `serve --spool-max` in memory, 1 GiB by default.
+  made by `convert` or `make`.
+- For a slow client, up to 16 MiB of an answer wait in memory instead of 1 MiB.
 
 ### Faster
 
-- Loops that collect their results in a set, such as
-  `way[building]({{bbox}});foreach{(._;.all;)->.all;}`, take time in proportion
-  to the number of elements. Before, each round copied all elements collected
-  so far, and twice as many elements took four times as long.
-- Queries that need the geometry of ways and relations (`out geom`, `around`,
-  relations in a box) or the parents of elements (`<`) wait less for the disk
-  when the database is larger than the memory. The server looks up where the
-  elements are stored with up to 8 reads at a time, not one after the other.
-- Queries without a region whose filters all match many elements take less
-  time and memory. `way[building][name][highway]` ran out of memory and now
-  takes 3 seconds on the planet, and `way[natural=water][name]` takes 4
-  seconds instead of 11. The server loaded every element that matches one of
-  the filters and tested the others on it. Now it first compares the lists of
-  all the filters in the tag index and loads only the elements that are in
-  each of them. This also applies to key and regular expression filters in a
-  region the size of a continent, but not to queries with `[date:]`.
-- Queries with a regular expression that is not tied to the start of the
-  value, such as `nwr[name~"apotheke",i]({{bbox}})`, take 10 to 30% less CPU
-  time when few elements match. A filter on keys and values, such as
-  `nwr[~"^addr:"~"^7$"]({{bbox}})`, takes about half. The server tests each
-  value once per chunk, not once per element.
-- `is_in` is faster in towns. It looked up the nodes of every closed way near
-  the point, mostly buildings. Now it looks up only those of the ways whose
-  bounding box holds the point.
-- Queries that need a few elements from many places, such as a list of ids or
-  the ways of some nodes, take up to 15% less time. The server now reads the
-  wanted elements of a chunk without decoding the elements in between.
-- Imports larger than the memory for sorting take less time. Their temporary
-  files are compressed with zstd instead of deflate, and the import does not
-  wait until they are on the disk.
-- Queries with `(newer:)`, `(user:)` or `(uid:)` in a region, but without a tag
-  filter, take less time, and less memory when few elements pass. The server
-  reads the meta data first and loads only the elements that pass, not every
-  element of the region.
+- Loops that collect their results in a set.
+- `out geom`, `around`, `<` and relations in a box, when the database is larger
+  than the memory.
+- Queries without a region whose filters all match many elements, such as
+  `way[building][name][highway]`.
+- Regular expressions without `^` when few elements match, and regular
+  expressions on both key and value.
+- `is_in` in towns.
+- Queries for a few elements from many places, such as a list of ids.
+- `(newer:)`, `(user:)` and `(uid:)` in a region without a tag filter.
+- Imports larger than the memory for sorting.
 
 ### Fixed
 
-- An import with a small `--memory` takes less memory. It held up to 1 GiB of the
-  new database in memory, whatever `--memory` said, and could be stopped by the
-  system on a small machine. The limit is now a quarter of `--memory`, between
-  16 MiB and 1 GiB.
-- `[adiff:]` no longer reports an element as created when it existed at the
-  first date and only entered the result later, for example a road that got a
-  `surface` tag. It is now always a `modify` action whose `<old>` part has the
-  id and metadata of the earlier version. Before, this depended on the
-  position of the element on the map. Overpass API has the same bug.
-- A `^` in brackets that is not the first character is an ordinary character,
-  as on Overpass API. Before, `[name~"^[^^a]",i]` found only names that start
-  with `a` or `A`, and `[a^-z]` read the range from `^` to `z` as three
-  characters.
-- While an import is running, `serve`, `query`, `info` and `check-ways` say so.
-  Before, they reported that the import did not finish and told you to delete
-  the database. `import`, `update`, `replicate` and `check-ways --repair` now
-  exit at once with an error, where they used to wait for the import.
-- A query that waits for its client because `serve --spool-max` is used up goes
-  on when another answer frees some of it. Before, only its own client woke it.
+- `import` with a small `--memory` takes less memory.
+- `[adiff:]` reports an element that existed before and only entered the result
+  later as `modify`, not `create`.
+- A `^` in brackets after the first character is an ordinary character, as in
+  `[^^a]`.
+- During an import, other commands say that it is running. Before, some told you
+  to delete the database.
+- A query that waits for space under `serve --spool-max` goes on when another
+  answer frees some.
 
 ## 0.4.1 (2026-12-26)
 
 ### Fixes
 
-- The memory limit counts every set that a query keeps while other statements
-  run: the elements that `foreach` and `for` still have to go through, the left
-  side of a difference, and what `[diff:]`, `[adiff:]` and `compare()` keep until
-  the end. Before, a short query with nested `foreach` could take many times its
-  limit. It now stops with the error "Query run out of memory".
+- The memory limit counts all sets that a query keeps, also in nested loops,
+  differences and comparisons.
 
 ## 0.4.0 (2026-12-23)
 
 ### New
 
-- Tag filters take several values: `node[place=city|town|village]` finds nodes
-  with one of the values, `[highway!=footway|steps]` elements with none of
-  them. Overpass API answers this syntax with a parse error. Values with
-  spaces or punctuation go in quotes, one pair for each value:
-  `[name="Bad Ragaz"|Sargans]`. Each value is looked up in the tag index, as
-  `[key=value]` is. Lists of short values, such as `[ref=1|2]`, and lists of
-  more than 250 values are mostly faster than the regular expression
-  `^(a|b)$`.
+- Tag filters take several values: `node[place=city|town|village]` and
+  `[highway!=footway|steps]`.
 - `[!~"regex"]` finds elements without a key that matches the regular
-  expression: `node[amenity=recycling][!~"^recycling:"]` finds recycling
-  containers that do not say what they take. Overpass API answers this syntax
-  with a parse error.
-- `[out:pbf]` returns an OSM PBF file, the format of planet and country
-  extracts, which osmium, GDAL and osm2pgsql read. It is a smaller download
-  than JSON or XML with compression. PBF files hold nodes with their
-  coordinates, ways and relations, so `out skel`, `out body` and `out meta`
-  work, and `out ids`, `out tags`, `out geom`, `out center`, `out bb`,
-  `out count`, `make` and `convert` give an error. PBF does not have a place
-  for a remark: a query that fails returns an error page with status 400,
-  or the download breaks off when a part of it was sent already.
+  expression.
+- `[out:pbf]` returns an OSM PBF file. It works with `out skel`, `out body` and
+  `out meta`.
 
 ### Fixes
 
-- Ways lying on the edge of a bounding box are included by bbox queries and
-  keep their nodes in `out geom(s,w,n,e)`, as on Overpass API 0.7.62.4 and
-  later. The segment test allows for coordinate rounding.
+- Queries with a box include ways that lie on its edge, and
+  `out geom(s,w,n,e)` keeps their nodes.
 
 ## 0.3.7 (2026-12-13)
 
 ### Faster
 
-- `around` queries over overlapping routes index shared members once.
-  With large route sets, the engine loads the coordinates of short member
-  ways when a candidate comes near. A planet replay of bus routes in
-  Zürich went from 1.42 s to 0.82 s with the data in memory and returned
-  the same answer.
-- Historical queries skip decoding the final geometry of archive records
-  whose last state had ended by the requested date. The decoder also
-  passes tags directly to the selected states.
+- `around` queries over overlapping routes.
+- Historical queries.
 
 ### Fixes
 
-- `replicate` counts each read of a diff as progress. Before, a daily diff
-  that took longer than 15 minutes to apply stopped the replication before
-  its commit, and each start applied the same diff again.
+- `replicate` no longer stops and starts again on a diff that takes longer than
+  15 minutes to apply.
 
 ## 0.3.6 (2026-12-10)
 
-- Databases imported with history answer date, diff, augmented diff, timeline, retro and changed queries. Docker uses `OVERPASS_HISTORY=yes` to import a history file. The same image also serves current-data databases.
-- Scans for changed elements respect the query's timeout and memory limits.
+- Databases imported with history answer date, diff, augmented diff, timeline,
+  retro and changed queries. In Docker, set `OVERPASS_HISTORY=yes`.
+- Scans for changed elements respect the timeout and memory limits.
 - Quoted CSV fields read literal tag names.
 
 ## 0.3.5 (2026-12-06)
 
 ### Faster
 
-- Single bounding-box queries that select relations can run faster when
-  they encounter long routes or large boundaries. The query checks where
-  each member way is stored and skips ways whose geometry cannot touch the
-  box.
+- Queries with a box for relations with long routes or large boundaries.
 
 ## 0.3.4 (2026-12-03)
 
 ### Faster
 
-- Queries that combine a rare tag key with a common key-value filter can
-  start from the rare key's index. This cuts the number of elements the
-  query has to examine, including when it counts matches in a bounding box.
+- Queries that combine a rare key with a common `key=value`.
 
 ## 0.3.3 (2026-11-28)
 
