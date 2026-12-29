@@ -456,24 +456,12 @@ fn grid_span(
 impl AroundIndex {
     /// The index, and the boxes of the lazy ways in it.
     fn build(src: &AroundSource, radius: f64) -> (AroundIndex, Vec<Option<BBox>>) {
-        // Boxes slightly larger than the C++ radius box, so that the exact
-        // test never misses (also covers the 1e-7 equality for radius 0).
-        let slack = 1e-6;
         // (item, box); an item without a usable box is wide. A long segment
         // has a box for each of its pieces (`segment_spans`).
         let mut boxes: Vec<(u32, BBox)> = Vec::with_capacity(src.points.len() + src.segments.len());
         let mut wide = Vec::new();
-        let fits = |b: BBox| -> Option<BBox> {
-            let b = BBox {
-                south: b.south - slack,
-                west: b.west - slack,
-                north: b.north + slack,
-                east: b.east + slack,
-            };
-            (b.west >= -180.0 && b.east <= 180.0 && b.south > -90.0 && b.north < 90.0).then_some(b)
-        };
         for (i, &(lat, lon)) in src.points.iter().enumerate() {
-            match fits(radius_box(lat, lat, lon, lon, radius * 1.01)) {
+            match Self::index_box(radius_box(lat, lat, lon, lon, radius * 1.01)) {
                 Some(b) => boxes.push((i as u32, b)),
                 None => wide.push(i as u32),
             }
@@ -488,7 +476,7 @@ impl AroundIndex {
             let first = boxes.len();
             let mut ok = true;
             segment_spans(s, radius, |lo, hi, w, e, r| {
-                match fits(radius_box(lo, hi, w, e, r * 1.01)) {
+                match Self::index_box(radius_box(lo, hi, w, e, r * 1.01)) {
                     Some(b) => boxes.push((i, b)),
                     None => ok = false,
                 }
@@ -501,17 +489,41 @@ impl AroundIndex {
         let base = (np + src.segments.len()) as u32;
         let mut lazy_boxes = Vec::with_capacity(src.lazy.ways.len());
         for (k, (_, b)) in src.lazy.ways.iter().enumerate() {
-            let fit = fits(lazy_box(b, radius * 1.01));
+            let fit = Self::index_box(lazy_box(b, radius * 1.01));
             match fit {
                 Some(b) => boxes.push((base + k as u32, b)),
                 None => wide.push(base + k as u32),
             }
             lazy_boxes.push(fit);
         }
+        let budget = 8 * boxes.len() + 100_000;
+        let cell = Self::cell_size(radius, &boxes, budget);
+        let mut index = AroundIndex {
+            cell,
+            cells: HashMap::default(),
+            wide,
+        };
+        index.fill_cells(&boxes, budget, base, &mut lazy_boxes);
+        (index, lazy_boxes)
+    }
+
+    fn index_box(b: BBox) -> Option<BBox> {
+        // Boxes slightly larger than the C++ radius box, so that the exact
+        // test never misses (also covers the 1e-7 equality for radius 0).
+        let slack = 1e-6;
+        let b = BBox {
+            south: b.south - slack,
+            west: b.west - slack,
+            north: b.north + slack,
+            east: b.east + slack,
+        };
+        (b.west >= -180.0 && b.east <= 180.0 && b.south > -90.0 && b.north < 90.0).then_some(b)
+    }
+
+    fn cell_size(radius: f64, boxes: &[(u32, BBox)], budget: usize) -> f64 {
         // Cell size: about the box size of a point, coarser if the
         // segments would land in too many cells.
         let mut cell = (radius * 720.0 / 40_000_000.0).max(1e-4);
-        let budget = 8 * boxes.len() + 100_000;
         while cell < 10.0 {
             let total: usize = boxes
                 .iter()
@@ -527,17 +539,26 @@ impl AroundIndex {
             }
             cell *= 2.0;
         }
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
+        cell
+    }
+
+    fn fill_cells(
+        &mut self,
+        boxes: &[(u32, BBox)],
+        budget: usize,
+        base: u32,
+        lazy_boxes: &mut [Option<BBox>],
+    ) {
         // an item whose boxes cannot all be placed is wide: its entries
         // in the cells stay, and are found twice at most
         let mut last_wide = None;
-        for (i, b) in &boxes {
-            match grid_span(cell, b.south, b.west, b.north, b.east, budget) {
+        for (i, b) in boxes {
+            match grid_span(self.cell, b.south, b.west, b.north, b.east, budget) {
                 Some((y0, y1, x0, x1)) => {
                     for y in y0..=y1 {
                         for x in x0..=x1 {
                             // the boxes of an item follow each other
-                            let v = cells.entry((y, x)).or_default();
+                            let v = self.cells.entry((y, x)).or_default();
                             if v.last() != Some(i) {
                                 v.push(*i);
                             }
@@ -545,7 +566,7 @@ impl AroundIndex {
                     }
                 }
                 None if last_wide != Some(*i) => {
-                    wide.push(*i);
+                    self.wide.push(*i);
                     last_wide = Some(*i);
                     if *i >= base {
                         lazy_boxes[(*i - base) as usize] = None;
@@ -554,7 +575,6 @@ impl AroundIndex {
                 None => {}
             }
         }
-        (AroundIndex { cell, cells, wide }, lazy_boxes)
     }
 
     /// Items whose box may contain the point: the wide ones and those of

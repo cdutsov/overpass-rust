@@ -24,6 +24,7 @@ use rustc_hash::FxHashSet as HashSet;
 use std::io::Write;
 
 /// Compiled clauses of one query statement.
+#[derive(Default)]
 pub struct Plan {
     pub ids: Option<Vec<Id>>,
     pub inputs: Vec<String>,
@@ -55,43 +56,14 @@ pub struct Plan {
 
 impl Plan {
     pub fn new(filters: &[Filter]) -> Result<Plan> {
-        let mut p = Plan {
-            ids: None,
-            inputs: vec![],
-            tags: vec![],
-            bboxes: vec![],
-            arounds: vec![],
-            polys: vec![],
-            newer: vec![],
-            users: vec![],
-            uids: vec![],
-            touched_users: vec![],
-            touched_uids: vec![],
-            changed: vec![],
-            ifs: vec![],
-            recurse: vec![],
-            recurse_ops: vec![],
-            areas: vec![],
-            pivots: vec![],
-            given: std::sync::Mutex::new(None),
-        };
+        let mut p = Plan::default();
         for f in filters {
-            if let Some(t) = TagFilter::from_ast(f)? {
-                p.tags.push(t);
-                continue;
-            }
             match f {
                 Filter::Ids(ids) => {
                     let mut ids = ids.clone();
                     ids.sort_unstable();
                     ids.dedup();
-                    p.ids = Some(match p.ids.take() {
-                        Some(prev) => prev
-                            .into_iter()
-                            .filter(|i| ids.binary_search(i).is_ok())
-                            .collect(),
-                        None => ids,
-                    });
+                    p.ids = Some(intersect_ids(p.ids.take(), ids));
                 }
                 Filter::Input(s) => p.inputs.push(s.clone()),
                 Filter::BBox(b) => p.bboxes.push(*b),
@@ -124,7 +96,15 @@ impl Plan {
                 Filter::RecurseOp(op) => p.recurse_ops.push(*op),
                 Filter::Area { set, id } => p.areas.push((set.clone(), *id)),
                 Filter::Pivot(s) => p.pivots.push(s.clone()),
-                _ => {}
+                Filter::HasKey(_)
+                | Filter::NotKey(_)
+                | Filter::Eq(..)
+                | Filter::Ne(..)
+                | Filter::Regex { .. }
+                | Filter::KeyRegex { .. }
+                | Filter::NotKeyRegex(_) => {
+                    p.tags.extend(TagFilter::from_ast(f)?);
+                }
             }
         }
         Ok(p)
@@ -852,21 +832,7 @@ impl<'s, W: Write> Engine<'s, W> {
         }
         // The source is the union of the member geometries. Shared route
         // members only need one copy in the distance index.
-        let mut member_nodes = Vec::new();
-        let mut member_ways = Vec::new();
-        for r in &set.rels {
-            for m in &r.members {
-                match m.mtype {
-                    ElemType::Node => member_nodes.push(m.id),
-                    ElemType::Way => member_ways.push(m.id),
-                    _ => {}
-                }
-            }
-        }
-        member_nodes.sort_unstable();
-        member_nodes.dedup();
-        member_ways.sort_unstable();
-        member_ways.dedup();
+        let (member_nodes, member_ways) = member_ids(set.rels.iter());
         self.check()?;
         if !member_nodes.is_empty() {
             let pos = self.f.node_positions(&member_nodes)?;
@@ -882,36 +848,32 @@ impl<'s, W: Write> Engine<'s, W> {
         } else {
             self.f.ways_untagged(&member_ways)?
         };
-        let ways = set.ways.iter().chain(&member_ways);
-        // The ways of a large set are known by their stored box until a
-        // candidate comes near (`AroundSource::add_lazy`). Not the ways over
-        // more than a few tiles: the box of a long way or a large polygon
-        // holds much that is far from its line. A way without a box has neither
-        // a node in the database nor a geometry.
-        let lazy = |w: &Way| {
-            !w.bbox.may_cross()
-                && (w.bbox.y1 >> 16) - (w.bbox.y0 >> 16) < LAZY_TILES
-                && (w.bbox.x1 >> 16) - (w.bbox.x0 >> 16) < LAZY_TILES
-        };
-        if set.ways.len() + member_ways.len() >= lazy_min() {
-            let mut whole: Vec<&Way> = Vec::new();
-            for w in ways.filter(|w| !w.bbox.is_empty()) {
-                if lazy(w) {
-                    src.add_lazy(w);
-                } else {
-                    whole.push(w);
-                }
+        self.add_around_ways(&mut src, &set.ways, &member_ways)?;
+        Ok(src)
+    }
+
+    fn add_around_ways(
+        &self,
+        src: &mut AroundSource,
+        ways: &[Way],
+        member_ways: &[Way],
+    ) -> Result<()> {
+        let use_boxes = ways.len() + member_ways.len() >= lazy_min();
+        let mut whole = Vec::new();
+        for way in ways.iter().chain(member_ways) {
+            if use_boxes && way.bbox.is_empty() {
+                continue;
             }
-            for g in way_geoms(&self.f, &whole)? {
-                src.add(&g);
-            }
-        } else {
-            let whole: Vec<&Way> = ways.collect();
-            for g in way_geoms(&self.f, &whole)? {
-                src.add(&g);
+            if use_boxes && lazy_way(way) {
+                src.add_lazy(way);
+            } else {
+                whole.push(way);
             }
         }
-        Ok(src)
+        for geom in way_geoms(&self.f, &whole)? {
+            src.add(&geom);
+        }
+        Ok(())
     }
 
     /// The vertices of the lazy ways of the source that come near one of
@@ -2500,102 +2462,41 @@ fn literal_search(lits: &[&[u8]]) -> Result<regex::bytes::Regex> {
         .build()?)
 }
 
-/// Count the reads of every set name in the statements: inputs of
+/// Count reads of each set, including the inputs of
 /// statements and filters, loop variables, and the sets of evaluators.
 fn count_reads(stmts: &[Stmt], reads: &mut std::collections::HashMap<String, usize>) {
-    fn expr(e: &Expr, reads: &mut std::collections::HashMap<String, usize>) {
-        match e {
-            Expr::Lit(_) | Expr::Tag(_) | Expr::Generic => {}
-            Expr::Call(_, args) => args.iter().for_each(|a| expr(a, reads)),
-            Expr::Agg { set, args, .. } => {
-                *reads
-                    .entry(set.clone().unwrap_or_else(|| "_".into()))
-                    .or_default() += 1;
-                args.iter().for_each(|a| expr(a, reads));
-            }
-            Expr::SetProp { set, .. } => *reads.entry(set.clone()).or_default() += 1,
-            Expr::Unary(_, a) => expr(a, reads),
-            Expr::Binary(_, a, b) => {
-                expr(a, reads);
-                expr(b, reads);
-            }
-            Expr::Ternary(a, b, c) => {
-                expr(a, reads);
-                expr(b, reads);
-                expr(c, reads);
-            }
-        }
-    }
-    fn entries(es: &[MakeEntry], reads: &mut std::collections::HashMap<String, usize>) {
-        for e in es {
-            if let MakeKey::Generic { from: Some(set) } = &e.key {
-                *reads.entry(set.clone()).or_default() += 1;
-            }
-            if let Some(v) = &e.value {
-                expr(v, reads);
-            }
-        }
-    }
-    let read = |name: &str, reads: &mut std::collections::HashMap<String, usize>| {
-        *reads.entry(name.to_string()).or_default() += 1
-    };
     for s in stmts {
+        let mut read = |name: &str| *reads.entry(name.to_owned()).or_default() += 1;
         match &s.kind {
             StmtKind::Query { filters, .. } => {
                 for f in filters {
-                    match f {
-                        Filter::Around { input, .. } => {
-                            read(input.as_deref().unwrap_or("_"), reads)
-                        }
-                        Filter::Area { set, .. } | Filter::Pivot(set) | Filter::Input(set) => {
-                            read(set, reads)
-                        }
-                        Filter::Recurse { input, .. } => read(input, reads),
-                        Filter::RecurseOp(_) => read("_", reads),
-                        Filter::If(e) => expr(e, reads),
-                        Filter::HasKey(_)
-                        | Filter::NotKey(_)
-                        | Filter::Eq(..)
-                        | Filter::Ne(..)
-                        | Filter::Regex { .. }
-                        | Filter::KeyRegex { .. }
-                        | Filter::NotKeyRegex(_)
-                        | Filter::BBox(_)
-                        | Filter::Ids(_)
-                        | Filter::Poly(_)
-                        | Filter::Newer(_)
-                        | Filter::User(_)
-                        | Filter::Uid(_)
-                        | Filter::UidTouched(_)
-                        | Filter::UserTouched(_)
-                        | Filter::Changed { .. } => {}
-                    }
+                    filter_reads(f, &mut read);
                 }
             }
             StmtKind::Union(v) => {
                 // a union reads the result of each member
                 for m in v {
-                    read(&m.into, reads);
+                    read(&m.into);
                 }
                 count_reads(v, reads);
             }
             StmtKind::Difference(a, b) => {
-                read(&a.into, reads);
-                read(&b.into, reads);
+                read(&a.into);
+                read(&b.into);
                 count_reads(std::slice::from_ref(a), reads);
                 count_reads(std::slice::from_ref(b), reads);
             }
             StmtKind::Recurse { input, .. }
             | StmtKind::Out { input, .. }
             | StmtKind::IsIn { input, .. }
-            | StmtKind::MapToArea { input } => read(input, reads),
-            StmtKind::Item { set } => read(set, reads),
+            | StmtKind::MapToArea { input } => read(input),
+            StmtKind::Item { set } => read(set),
             StmtKind::Foreach { input, var, body }
             | StmtKind::Complete {
                 input, var, body, ..
             } => {
-                read(input, reads);
-                read(var.as_deref().unwrap_or("_"), reads);
+                read(input);
+                read(var.as_deref().unwrap_or("_"));
                 count_reads(body, reads);
             }
             StmtKind::For {
@@ -2604,35 +2505,94 @@ fn count_reads(stmts: &[Stmt], reads: &mut std::collections::HashMap<String, usi
                 key,
                 body,
             } => {
-                read(input, reads);
-                read(var.as_deref().unwrap_or("_"), reads);
-                expr(key, reads);
+                read(input);
+                read(var.as_deref().unwrap_or("_"));
+                expr_reads(key, &mut read);
                 count_reads(body, reads);
             }
             StmtKind::If { cond, then, els } => {
-                expr(cond, reads);
+                expr_reads(cond, &mut read);
                 count_reads(then, reads);
                 count_reads(els, reads);
             }
-            StmtKind::Make { entries: es, .. } => entries(es, reads),
+            StmtKind::Make { entries: es, .. } => entry_reads(es, &mut read),
             StmtKind::Convert {
                 input, entries: es, ..
             } => {
-                read(input, reads);
-                entries(es, reads);
+                read(input);
+                entry_reads(es, &mut read);
             }
             StmtKind::Retro { date, body } => {
-                expr(date, reads);
+                expr_reads(date, &mut read);
                 count_reads(body, reads);
             }
             StmtKind::Compare { input, delta, body } => {
-                read(input, reads);
+                read(input);
                 if let Some(delta) = delta {
-                    expr(delta, reads);
+                    expr_reads(delta, &mut read);
                 }
                 count_reads(body, reads);
             }
             StmtKind::Timeline { .. } | StmtKind::Unsupported(_) => {}
+        }
+    }
+}
+
+fn filter_reads(f: &Filter, read: &mut impl FnMut(&str)) {
+    match f {
+        Filter::Around { input, .. } => read(input.as_deref().unwrap_or("_")),
+        Filter::Area { set, .. } | Filter::Pivot(set) | Filter::Input(set) => read(set),
+        Filter::Recurse { input, .. } => read(input),
+        Filter::RecurseOp(_) => read("_"),
+        Filter::If(e) => expr_reads(e, read),
+        Filter::HasKey(_)
+        | Filter::NotKey(_)
+        | Filter::Eq(..)
+        | Filter::Ne(..)
+        | Filter::Regex { .. }
+        | Filter::KeyRegex { .. }
+        | Filter::NotKeyRegex(_)
+        | Filter::BBox(_)
+        | Filter::Ids(_)
+        | Filter::Poly(_)
+        | Filter::Newer(_)
+        | Filter::User(_)
+        | Filter::Uid(_)
+        | Filter::UidTouched(_)
+        | Filter::UserTouched(_)
+        | Filter::Changed { .. } => {}
+    }
+}
+
+fn expr_reads(e: &Expr, read: &mut impl FnMut(&str)) {
+    match e {
+        Expr::Lit(_) | Expr::Tag(_) | Expr::Generic => {}
+        Expr::Call(_, args) => args.iter().for_each(|a| expr_reads(a, read)),
+        Expr::Agg { set, args, .. } => {
+            read(set.as_deref().unwrap_or("_"));
+            args.iter().for_each(|a| expr_reads(a, read));
+        }
+        Expr::SetProp { set, .. } => read(set),
+        Expr::Unary(_, a) => expr_reads(a, read),
+        Expr::Binary(_, a, b) => {
+            expr_reads(a, read);
+            expr_reads(b, read);
+        }
+        Expr::Ternary(a, b, c) => {
+            expr_reads(a, read);
+            expr_reads(b, read);
+            expr_reads(c, read);
+        }
+    }
+}
+
+fn entry_reads(entries: &[MakeEntry], read: &mut impl FnMut(&str)) {
+    for e in entries {
+        if let MakeKey::Generic { from: Some(set) } = &e.key {
+            read(set);
+        }
+        if let Some(v) = &e.value {
+            expr_reads(v, read);
         }
     }
 }
@@ -3087,6 +3047,14 @@ impl MemberIds {
     }
 }
 
+// Defer loading short ways until a candidate comes near. The box of
+// a long way can cover many tiles far from the line.
+fn lazy_way(w: &Way) -> bool {
+    !w.bbox.may_cross()
+        && (w.bbox.y1 >> 16) - (w.bbox.y0 >> 16) < LAZY_TILES
+        && (w.bbox.x1 >> 16) - (w.bbox.x0 >> 16) < LAZY_TILES
+}
+
 fn member_ids<'a>(rels: impl Iterator<Item = &'a Relation>) -> (Vec<Id>, Vec<Id>) {
     let (mut nids, mut wids) = (Vec::new(), Vec::new());
     for r in rels {
@@ -3472,6 +3440,18 @@ mod tests {
     use super::*;
     use crate::geo::Pt;
     use std::cell::Cell;
+
+    #[test]
+    fn id_filters_intersect_sorted_unique_ids() {
+        let filters = [
+            Filter::Ids(vec![8, 2, 7, 2, 1]),
+            Filter::Ids(vec![2, 8, 2, 4]),
+            Filter::Ids(vec![1, 7]),
+        ];
+        assert_eq!(Plan::new(&filters[..2]).unwrap().ids, Some(vec![2, 8]));
+        assert_eq!(Plan::new(&filters).unwrap().ids, Some(vec![]));
+        assert_eq!(Plan::new(&[]).unwrap().ids, None);
+    }
 
     thread_local! {
         /// Turns off the candidate path of relation `around` on this thread.
