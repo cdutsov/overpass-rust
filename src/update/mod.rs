@@ -800,36 +800,50 @@ fn apply_rels(
         .chain(touched_rels.iter().copied())
         .collect();
     let old_rel_cells = txn.cells_of(Kind::Relation, &all_rel_ids)?;
-    let mut new_rels: Vec<(Relation, Option<Meta>)> = Vec::new();
-    for id in &all_rel_ids {
-        let old = match old_rel_cells.get(id) {
-            Some(cell) => rel_ed.remove(txn, *cell, *id)?,
+    let mut new_rels = Vec::new();
+    for &id in &all_rel_ids {
+        let old = match old_rel_cells.get(&id) {
+            Some(cell) => rel_ed.remove(txn, *cell, id)?,
             None => None,
         };
-        match rel_changes.remove(id) {
-            Some(c) => {
-                let Elem::Relation(r) = c.elem else {
-                    unreachable!()
-                };
-                if let Some((o, _)) = &old {
-                    for mem in &o.members {
-                        txn.relmember_remove(mem.mtype, mem.id, *id)?;
-                    }
-                }
-                if !c.delete {
-                    for mem in &r.members {
-                        txn.relmember_add(mem.mtype, mem.id, *id)?;
-                    }
-                    new_rels.push((r, c.meta));
-                }
-            }
-            None => {
-                if let Some((r, m)) = old {
-                    new_rels.push((r, m));
-                }
-            }
+        let row = match rel_changes.remove(&id) {
+            Some(change) => replace_relation(txn, old, change)?,
+            None => old,
+        };
+        new_rels.extend(row);
+    }
+    insert_relations(txn, &mut rel_ed, new_rels)?;
+    stats.touched_relations = all_rel_ids;
+    Ok(())
+}
+
+fn replace_relation(
+    txn: &mut WriteTxn,
+    old: Option<(Relation, Option<Meta>)>,
+    change: Change,
+) -> Result<Option<(Relation, Option<Meta>)>> {
+    let Elem::Relation(r) = change.elem else {
+        unreachable!()
+    };
+    if let Some((previous, _)) = old {
+        for mem in previous.members {
+            txn.relmember_remove(mem.mtype, mem.id, r.id)?;
         }
     }
+    if change.delete {
+        return Ok(None);
+    }
+    for mem in &r.members {
+        txn.relmember_add(mem.mtype, mem.id, r.id)?;
+    }
+    Ok(Some((r, change.meta)))
+}
+
+fn insert_relations(
+    txn: &mut WriteTxn,
+    rel_ed: &mut ElemEditor<Relation>,
+    new_rels: Vec<(Relation, Option<Meta>)>,
+) -> Result<()> {
     let mut n_ids = Vec::new();
     let mut w_ids = Vec::new();
     for (r, _) in &new_rels {
@@ -848,9 +862,7 @@ fn apply_rels(
             relation_geometry(&r, |n| npos.get(&n).copied(), |w| wbox.get(&w).copied());
         rel_ed.insert(txn, r, m)?;
     }
-    rel_ed.flush(txn)?;
-    stats.touched_relations = all_rel_ids;
-    Ok(())
+    rel_ed.flush(txn)
 }
 
 use std::collections::BTreeSet;
