@@ -10,6 +10,9 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
+- Filters with a key such as `["cuisine"]` or a regular expression such as
+  `["cuisine"~"italian"]` read less from the disk in a region with less than a
+  tenth of the data.
 
 ## 0.5.0 (2026-12-28)
 
