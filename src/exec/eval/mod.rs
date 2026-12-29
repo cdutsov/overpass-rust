@@ -62,6 +62,17 @@ impl<'a> El<'a> {
         }
     }
 
+    fn copy_bytes(self) -> u64 {
+        use super::fetch::MemSize;
+        match self {
+            El::N(n) => n.mem_size(),
+            El::W(w) => w.mem_size(),
+            El::R(r) => r.mem_size(),
+            El::A(a) => a.mem_size(),
+            El::D(d) => d.approx_bytes(),
+        }
+    }
+
     /// `key` with the state of the element.
     fn state_key(&self) -> (u8, Id, Stamp) {
         let (kind, id) = self.key();
@@ -929,6 +940,18 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         Ok(vals)
     }
 
+    fn group_keys(&self, key: &Expr, el: El) -> Result<Vec<String>> {
+        let cx = Cx {
+            el: Some(el),
+            ..Default::default()
+        };
+        Ok(match self.eval(key, cx)? {
+            Some(V::L(list)) => list,
+            Some(v) => vec![v.into_string()],
+            None => vec![String::new()],
+        })
+    }
+
     fn call(&self, name: &str, args: &[Expr], cx: Cx) -> Result<Option<V>> {
         let el = cx.el;
         Ok(Some(match name {
@@ -1696,58 +1719,7 @@ impl<'s, W: Write> Engine<'s, W> {
     }
 
     pub fn for_loop(&mut self, input: &str, var: &str, key: &Expr, body: &[Stmt]) -> Result<()> {
-        let src = self.get(input);
-        let mut groups: BTreeMap<Vec<u8>, Set> = BTreeMap::new();
-        let per_group = std::mem::size_of::<(Vec<u8>, super::Slot, Set)>();
-        {
-            let ev = Evaluator::new(self);
-            // In the order of the set (by id): the groups are sorted by id
-            // in the end, so `ordered` (a sort of all elements)
-            // changes nothing here.
-            let els: Vec<El> = src
-                .nodes
-                .iter()
-                .map(El::N)
-                .chain(src.ways.iter().map(El::W))
-                .chain(src.rels.iter().map(El::R))
-                .chain(src.areas.iter().map(El::A))
-                .chain(src.derived.iter().map(El::D))
-                .collect();
-            ev.prefetch(&els, [key])?;
-            use super::fetch::MemSize;
-            for el in els {
-                ev.tick()?;
-                let vals: Vec<String> = match ev.eval(
-                    key,
-                    Cx {
-                        el: Some(el),
-                        pos: None,
-                        key: None,
-                    },
-                )? {
-                    Some(V::L(l)) => l,
-                    Some(v) => vec![v.into_string()],
-                    None => vec![String::new()],
-                };
-                // `for (keys())` holds an element once for each of its keys
-                let copy = match el {
-                    El::N(n) => n.mem_size(),
-                    El::W(w) => w.mem_size(),
-                    El::R(r) => r.mem_size(),
-                    El::A(a) => a.mem_size(),
-                    El::D(d) => d.approx_bytes(),
-                };
-                ev.hold(copy * vals.len() as u64)?;
-                for v in vals {
-                    let (n, len) = (groups.len(), v.len());
-                    el.add_to(groups.entry(v.into_bytes()).or_default());
-                    if groups.len() > n {
-                        ev.hold((len + per_group) as u64)?;
-                    }
-                }
-            }
-        }
-        drop(src);
+        let groups = self.for_groups(input, key)?;
         self.set(var, Set::default());
         // the groups count as stored sets from here on
         self.reset_mem_budget();
@@ -1757,7 +1729,7 @@ impl<'s, W: Write> Engine<'s, W> {
             super::set::sort_dedup(&mut set.ways);
             super::set::sort_dedup(&mut set.rels);
             super::set::sort_dedup(&mut set.areas);
-            let list = self.hold((val.len() + per_group) as u64);
+            let list = self.hold((val.len() + Self::GROUP_BYTES) as u64);
             slots.push((val, self.new_slot(Rc::new(set)), list));
             self.check()?;
         }
@@ -1768,13 +1740,52 @@ impl<'s, W: Write> Engine<'s, W> {
             self.set_keys
                 .entry(var.to_string())
                 .or_default()
-                .insert("val".into(), String::from_utf8_lossy(&val).into_owned());
+                .insert("val".into(), val);
             self.exec_block(body)?;
             self.check()?;
         }
         self.pop_frame_leak(Some(var));
         self.set_keys.remove(var);
         Ok(())
+    }
+
+    const GROUP_BYTES: usize = std::mem::size_of::<(String, super::Slot, Set)>();
+
+    fn for_groups(&self, input: &str, key: &Expr) -> Result<BTreeMap<String, Set>> {
+        let src = self.get(input);
+        let mut groups = BTreeMap::new();
+        let ev = Evaluator::new(self);
+        // In the order of the set (by id): the groups are sorted by id
+        // in the end, so `ordered` (a sort of all elements)
+        // changes nothing here.
+        let els: Vec<El> = src
+            .nodes
+            .iter()
+            .map(El::N)
+            .chain(src.ways.iter().map(El::W))
+            .chain(src.rels.iter().map(El::R))
+            .chain(src.areas.iter().map(El::A))
+            .chain(src.derived.iter().map(El::D))
+            .collect();
+        ev.prefetch(&els, [key])?;
+        for el in els {
+            ev.tick()?;
+            let values = ev.group_keys(key, el)?;
+            // `for (keys())` holds an element once for each of its keys.
+            ev.hold(el.copy_bytes() * values.len() as u64)?;
+            for value in values {
+                use std::collections::btree_map::Entry;
+                let group = match groups.entry(value) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        ev.hold((entry.key().len() + Self::GROUP_BYTES) as u64)?;
+                        entry.insert(Set::default())
+                    }
+                };
+                el.add_to(group);
+            }
+        }
+        Ok(groups)
     }
 
     pub fn query_derived(&mut self, plan: &Plan) -> Result<Vec<Derived>> {
