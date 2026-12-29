@@ -326,61 +326,37 @@ pub fn check_area_block(block: &[IC], coord_lat: u32, coord_lon: i32) -> u8 {
 /// when the segment's longitude range (inclusive) holds `coord_lon`.
 #[inline]
 fn seg_check((last_lat, last_lon): IC, (lat, lon): IC, coord_lat: u32, coord_lon: i32) -> u8 {
-    if last_lon < lon {
-        if lon < coord_lon || last_lon > coord_lon {
-            return 0;
-        } else if lon == coord_lon {
-            return if lat < coord_lat {
-                TOGGLE_WEST
-            } else if lat == coord_lat {
-                HIT
-            } else {
-                0
-            };
-        } else if last_lon == coord_lon {
-            return if last_lat < coord_lat {
-                TOGGLE_EAST
-            } else if last_lat == coord_lat {
-                HIT
-            } else {
-                0
-            };
-        }
-    } else if last_lon > lon {
-        if lon > coord_lon || last_lon < coord_lon {
-            return 0;
-        } else if lon == coord_lon {
-            return if lat < coord_lat {
-                TOGGLE_EAST
-            } else if lat == coord_lat {
-                HIT
-            } else {
-                0
-            };
-        } else if last_lon == coord_lon {
-            return if last_lat < coord_lat {
-                TOGGLE_WEST
-            } else if last_lat == coord_lat {
-                HIT
-            } else {
-                0
-            };
-        }
+    let (west, east) = if last_lon <= lon {
+        ((last_lat, last_lon), (lat, lon))
     } else {
-        let on = lon == coord_lon
-            && ((last_lat <= coord_lat && coord_lat <= lat)
-                || (lat <= coord_lat && coord_lat <= last_lat));
-        return if on { HIT } else { 0 };
+        ((lat, lon), (last_lat, last_lon))
+    };
+    if !(west.1..=east.1).contains(&coord_lon) {
+        return 0;
     }
-    let isect = (lat as i64
-        + (coord_lon as i64 - lon as i64) * (last_lat as i64 - lat as i64)
-            / (last_lon as i64 - lon as i64)) as u32;
-    if coord_lat > isect {
-        TOGGLE_EAST | TOGGLE_WEST
-    } else if coord_lat == isect {
-        HIT
+    if west.1 == east.1 {
+        return if (lat.min(last_lat)..=lat.max(last_lat)).contains(&coord_lat) {
+            HIT
+        } else {
+            0
+        };
+    }
+    let (crossing, toggle) = if coord_lon == west.1 {
+        (west.0, TOGGLE_EAST)
+    } else if coord_lon == east.1 {
+        (east.0, TOGGLE_WEST)
     } else {
-        0
+        // Keep the original direction for integer division.
+        let isect = (lat as i64
+            + (coord_lon as i64 - lon as i64) * (last_lat as i64 - lat as i64)
+                / (last_lon as i64 - lon as i64)) as u32;
+
+        (isect, TOGGLE_EAST | TOGGLE_WEST)
+    };
+    match coord_lat.cmp(&crossing) {
+        std::cmp::Ordering::Greater => toggle,
+        std::cmp::Ordering::Equal => HIT,
+        std::cmp::Ordering::Less => 0,
     }
 }
 
@@ -1453,6 +1429,60 @@ impl Tilewise {
 mod tests {
     use super::*;
     use crate::geo::{ilat, ilon};
+
+    #[test]
+    fn segment_rounds_from_its_end() {
+        let (a, b) = ((10, 0), (13, 2));
+        assert_eq!(seg_check(a, b, 11, 1), 0);
+        assert_eq!(seg_check(b, a, 11, 1), HIT);
+        for (start, end) in [(a, b), (b, a)] {
+            assert_eq!(seg_check(start, end, 11, 0), TOGGLE_EAST);
+            assert_eq!(seg_check(start, end, 14, 2), TOGGLE_WEST);
+        }
+    }
+
+    // Compare every directed segment and point of a small grid. Interpolate
+    // with weights, rounding the crossing towards the final vertex.
+    #[test]
+    #[ignore]
+    fn segment_grid() {
+        let grid: Vec<IC> = (0..10).flat_map(|y| (-5..5).map(move |x| (y, x))).collect();
+        for &(ay, ax) in &grid {
+            for &(by, bx) in &grid {
+                let width = ax.abs_diff(bx);
+                for &(y, x) in &grid {
+                    let want = if !(ax.min(bx)..=ax.max(bx)).contains(&x) {
+                        0
+                    } else if width == 0 {
+                        if (ay.min(by)..=ay.max(by)).contains(&y) {
+                            HIT
+                        } else {
+                            0
+                        }
+                    } else {
+                        let sum = ay * x.abs_diff(bx) + by * x.abs_diff(ax);
+                        let crossing = if by > ay {
+                            sum.div_ceil(width)
+                        } else {
+                            sum / width
+                        };
+                        match y.cmp(&crossing) {
+                            std::cmp::Ordering::Less => 0,
+                            std::cmp::Ordering::Equal => HIT,
+                            _ if x == ax.min(bx) => TOGGLE_EAST,
+                            _ if x == ax.max(bx) => TOGGLE_WEST,
+                            _ => TOGGLE_EAST | TOGGLE_WEST,
+                        }
+                    };
+                    assert_eq!(
+                        seg_check((ay, ax), (by, bx), y, x),
+                        want,
+                        "{ay},{ax} to {by},{bx} at {y},{x}"
+                    );
+                }
+            }
+        }
+    }
 
     /// xorshift: deterministic test data without a dependency.
     struct Rng(u64);
