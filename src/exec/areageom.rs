@@ -428,7 +428,6 @@ fn ordered_a_intersects_inner(
     b0: (u32, u32),
     b1: (u32, u32),
 ) -> u8 {
-    let d = |x: u32| x as f64;
     if b0.1 < b1.1 {
         if a0.1 < b1.1 && b0.1 < a1.1 {
             return ordered_intersects_inner(a0, a1, b0, b1);
@@ -437,13 +436,8 @@ fn ordered_a_intersects_inner(
         if a0.1 < b0.1 && b1.1 < a1.1 {
             return ordered_intersects_inner(a0, a1, b1, b0);
         }
-    } else if a0.1 < b0.1 && b0.1 < a1.1 {
-        let lat = (d(b0.1) - d(a0.1)) / (d(a1.1) - d(a0.1)) * (d(a1.0) - d(a0.0)) + d(a0.0);
-        return if (d(b0.0) < lat && lat < d(b1.0)) || (d(b1.0) < lat && lat < d(b0.0)) {
-            INTERSECT
-        } else {
-            0
-        };
+    } else {
+        return longitude_a_intersects_inner(b0.0, b0.1, b1.0, a0, a1);
     }
     0
 }
@@ -458,44 +452,25 @@ fn longitude_a_intersects_inner(
     let d = |x: u32| x as f64;
     let (lat_b0, lon_b0) = b0;
     let (lat_b1, lon_b1) = b1;
-    if lon_b0 < lon_b1 {
-        if lon_a < lon_b1 && lon_b0 < lon_a {
-            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
-                + d(lat_b0);
-            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) {
-                INTERSECT
-            } else {
-                0
-            };
-        }
-    } else if lon_b1 < lon_b0 {
-        if lon_a < lon_b0 && lon_b1 < lon_a {
-            let lat = (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0))
-                + d(lat_b0);
-            return if (d(lat_a0) < lat && lat < d(lat_a1)) || (d(lat_a1) < lat && lat < d(lat_a0)) {
-                INTERSECT
-            } else {
-                0
-            };
-        }
-    } else {
-        if lon_a != lon_b0 {
-            return 0;
-        }
-        let hit = if lat_a0 < lat_a1 {
-            if lat_b0 < lat_b1 {
-                lat_a0 < lat_b1 && lat_b0 < lat_a1
-            } else {
-                lat_a0 < lat_b0 && lat_b1 < lat_a1
-            }
-        } else if lat_b0 < lat_b1 {
-            lat_a1 < lat_b1 && lat_b0 < lat_a0
+    let south = lat_a0.min(lat_a1);
+    let north = lat_a0.max(lat_a1);
+    if lon_b0 == lon_b1 {
+        return if lon_a == lon_b0 && south < lat_b0.max(lat_b1) && lat_b0.min(lat_b1) < north {
+            HIT
         } else {
-            lat_a1 < lat_b0 && lat_b1 < lat_a0
+            0
         };
-        return if hit { HIT } else { 0 };
     }
-    0
+    if lon_a <= lon_b0.min(lon_b1) || lon_a >= lon_b0.max(lon_b1) {
+        return 0;
+    }
+    let lat =
+        (d(lon_a) - d(lon_b0)) / (d(lon_b1) - d(lon_b0)) * (d(lat_b1) - d(lat_b0)) + d(lat_b0);
+    if d(south) < lat && lat < d(north) {
+        INTERSECT
+    } else {
+        0
+    }
 }
 
 /// C++ `intersects_inner` (way piece `a` against area block `b`).
@@ -1429,6 +1404,20 @@ impl Tilewise {
 mod tests {
     use super::*;
     use crate::geo::{ilat, ilon};
+
+    #[test]
+    fn vertical_intersections() {
+        for (a, b) in [(2, 8), (8, 2)] {
+            let hit = |p, q| longitude_a_intersects_inner(a, 5, b, p, q);
+            assert_eq!(hit((4, 5), (9, 5)), HIT);
+            assert_eq!(hit((9, 5), (8, 5)), 0);
+            assert_eq!(hit((4, 6), (9, 6)), 0);
+            assert_eq!(hit((3, 7), (7, 3)), INTERSECT);
+            assert_eq!(hit((7, 3), (3, 7)), INTERSECT);
+            assert_eq!(hit((1, 3), (3, 7)), 0);
+            assert_eq!(hit((4, 5), (7, 8)), 0);
+        }
+    }
 
     #[test]
     fn segment_rounds_from_its_end() {
