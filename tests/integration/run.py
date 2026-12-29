@@ -9,11 +9,14 @@ Three databases are built with the command line program and queried over HTTP:
   queries-history/       the extract with history, after change-1.osc and change-2.osc
   queries-made-up/       made-up.osh, a few elements with all their versions, and what
                          Liechtenstein lacks: the 180th meridian, the poles, missing nodes
+generated.py            fixed-seed queries, including XML errors and wide unions
+The generated answers are stored as status and SHA-256 per query in expected/generated.txt.
 The answers in PBF are recorded as text, one line per element.
 """
 
 import argparse
 import difflib
+import hashlib
 import itertools
 import json
 import re
@@ -26,6 +29,8 @@ import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
+
+import generated
 
 HERE = Path(__file__).resolve().parent
 # The version changes with every release.
@@ -162,6 +167,29 @@ class Server:
         self.process.wait()
 
 
+def answer(server, query):
+    status, body, _ = request(server.url + "interpreter", form(data=query).encode())
+    return f"HTTP {status}\n" + GENERATOR.sub(r"\1x", body)
+
+
+def check_generated(server, record):
+    path = HERE / "expected/generated.txt"
+    expected = [] if record else path.read_text().splitlines()
+    actual, failed = [], []
+    for i, query in enumerate(generated.queries()):
+        got = answer(server, query)
+        line = got.splitlines()[0] + " " + hashlib.sha256(got.encode()).hexdigest()
+        actual.append(line)
+        if not record and (i >= len(expected) or expected[i] != line):
+            failed.append(f"generated.txt line {i+1}: {query}")
+            print(f"{query}\n{got[:500]}")
+    if record:
+        path.write_text("\n".join(actual) + "\n")
+    elif len(expected) > len(actual):
+        failed.append("generated.txt has more answers than queries")
+    return len(actual), failed
+
+
 def check_queries(server, name, record):
     """Returns the number of queries and the names of those with another answer."""
     expected = HERE / "expected" / name
@@ -175,8 +203,7 @@ def check_queries(server, name, record):
         left = {f.stem for f in expected.glob("*.out")} - {q.stem for q in queries}
         failed = [f"{name}/{stem}: an answer without a query" for stem in sorted(left)]
     for q in queries:
-        status, body, _ = request(server.url + "interpreter", form(data=q.read_bytes().decode()).encode())
-        got = f"HTTP {status}\n" + GENERATOR.sub(r"\1x", body)
+        got = answer(server, q.read_bytes().decode())
         file = expected / (q.stem + ".out")
         if record:
             file.write_bytes(got.encode())
@@ -301,6 +328,9 @@ def main():
                 failed += bad
                 if db == "current":
                     failed += check_server(server)
+                    n, bad = check_generated(server, args.record)
+                    count += n
+                    failed += bad
     if failed:
         print(f"\n{len(failed)} failed:", *failed, sep="\n  ")
         sys.exit(1)
