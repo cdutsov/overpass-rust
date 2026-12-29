@@ -2935,79 +2935,91 @@ impl<'e> WriteTxn<'e> {
         p: &[u8],
         changes: TagChanges,
     ) -> Result<()> {
-        let own = |k: &[u8]| k.starts_with(p) && k.len() == p.len() + 5;
-        let mut changes: Vec<(Cell, (Vec<Id>, Vec<Id>))> = changes.into_iter().collect();
-        let mut i = 0;
-        while i < changes.len() {
-            let mut probe = p.to_vec();
-            probe.extend_from_slice(&changes[i].0.to_bytes());
-            // The entry holding this cell, and where the next one starts.
-            let (stored, mut groups): (Option<Vec<u8>>, BTreeMap<Cell, Vec<Id>>) =
-                match db.get_lower_than_or_equal_to(&self.txn, &probe)? {
-                    Some((k, v)) if own(k) => (
-                        Some(k.to_vec()),
-                        codec::decode_tag_entry(Cell::from_bytes(&k[p.len()..]), v)
-                            .with_context(|| {
-                                format!(
-                                    "decoding the tag index entry {}",
-                                    String::from_utf8_lossy(k)
-                                )
-                            })?
-                            .into_iter()
-                            .collect(),
-                    ),
-                    _ => (None, BTreeMap::new()),
-                };
-            let next: Option<Cell> = match db.get_greater_than(&self.txn, &probe)? {
-                Some((k, _)) if own(k) => Some(Cell::from_bytes(&k[p.len()..])),
+        let mut changes = changes.into_iter().peekable();
+        while let Some(&(cell, _)) = changes.peek() {
+            let probe = [p, &cell.to_bytes()].concat();
+            let own = |k: &[u8]| k.starts_with(p) && k.len() == p.len() + 5;
+            // Keep the entry key even if its first cell disappears.
+            let (stored, mut groups) = match db.get_lower_than_or_equal_to(&self.txn, &probe)? {
+                Some((key, value)) if own(key) => {
+                    let base = Cell::from_bytes(&key[p.len()..]);
+                    let groups = codec::decode_tag_entry(base, value).with_context(|| {
+                        format!(
+                            "decoding the tag index entry {}",
+                            String::from_utf8_lossy(key)
+                        )
+                    })?;
+                    (Some(key.to_vec()), groups.into_iter().collect())
+                }
+                _ => (None, BTreeMap::new()),
+            };
+            let next = match db.get_greater_than(&self.txn, &probe)? {
+                Some((key, _)) if own(key) => Some(Cell::from_bytes(&key[p.len()..])),
                 _ => None,
             };
-            while i < changes.len() && next.is_none_or(|n| changes[i].0 < n) {
-                let cell = changes[i].0;
-                let (add, mut rem) = std::mem::take(&mut changes[i].1);
-                let ids = groups.entry(cell).or_default();
-                rem.sort_unstable();
-                // Removals first: an id moved within the same cell appears in both.
-                ids.retain(|id| rem.binary_search(id).is_err());
-                ids.extend(add);
-                ids.sort_unstable();
-                ids.dedup();
-                if ids.is_empty() {
-                    groups.remove(&cell);
+            while let Some((cell, (add, remove))) =
+                changes.next_if(|(cell, _)| next.is_none_or(|end| *cell < end))
+            {
+                Self::update_tag_cell(&mut groups, cell, add, remove);
+            }
+            self.write_tag_groups(db, p, stored, groups.into_iter().collect())?;
+        }
+        Ok(())
+    }
+
+    fn update_tag_cell(
+        groups: &mut BTreeMap<Cell, Vec<Id>>,
+        cell: Cell,
+        add: Vec<Id>,
+        mut remove: Vec<Id>,
+    ) {
+        let ids = groups.entry(cell).or_default();
+        // An id moved within the cell appears in both lists. Add it back last.
+        remove.sort_unstable();
+        ids.retain(|id| remove.binary_search(id).is_err());
+        ids.extend(add);
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            groups.remove(&cell);
+        }
+    }
+
+    fn write_tag_groups(
+        &mut self,
+        db: Database<Bytes, Bytes>,
+        prefix: &[u8],
+        mut stored: Option<Vec<u8>>,
+        groups: Vec<(Cell, Vec<Id>)>,
+    ) -> Result<()> {
+        if groups.is_empty() {
+            if let Some(key) = stored {
+                db.delete(&mut self.txn, &key)?;
+            }
+            return Ok(());
+        }
+        // Split at cell boundaries to keep entries inside a leaf page.
+        let mut rest = groups.as_slice();
+        while let Some((first, ids)) = rest.first() {
+            let mut size = codec::tag_group_size(ids);
+            let mut end = 1;
+            for (_, ids) in &rest[1..] {
+                size += codec::tag_group_size(ids);
+                if size > codec::ENTRY_MAX {
+                    break;
                 }
-                i += 1;
+                end += 1;
             }
-            let groups: Vec<(Cell, Vec<Id>)> = groups.into_iter().collect();
-            if groups.is_empty() {
-                if let Some(k) = stored {
-                    db.delete(&mut self.txn, &k)?;
-                }
-                continue;
-            }
-            // Split into entries that stay inside a leaf page.
-            let mut parts = Vec::new();
-            let (mut s, mut size) = (0, 0);
-            for (j, (_, ids)) in groups.iter().enumerate() {
-                let g = codec::tag_group_size(ids);
-                if j > s && size + g > codec::ENTRY_MAX {
-                    parts.push(s..j);
-                    (s, size) = (j, 0);
-                }
-                size += g;
-            }
-            parts.push(s..groups.len());
-            for (pi, r) in parts.into_iter().enumerate() {
-                let key = match (&stored, pi) {
-                    (Some(k), 0) => k.clone(),
-                    _ => [p, &groups[r.start].0.to_bytes()[..]].concat(),
-                };
-                let base = Cell::from_bytes(&key[p.len()..]);
-                db.put(
-                    &mut self.txn,
-                    &key,
-                    &codec::encode_tag_entry(base, &groups[r]),
-                )?;
-            }
+            let key = stored
+                .take()
+                .unwrap_or_else(|| [prefix, &first.to_bytes()].concat());
+            let base = Cell::from_bytes(&key[prefix.len()..]);
+            db.put(
+                &mut self.txn,
+                &key,
+                &codec::encode_tag_entry(base, &rest[..end]),
+            )?;
+            rest = &rest[end..];
         }
         Ok(())
     }
@@ -3127,6 +3139,49 @@ mod tests {
                 assert!(matches!(step, ValueStep::End(Scan::Next)));
             }
         }
+    }
+
+    #[test]
+    fn tag_changes_across_entries() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("tag-changes-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let db = Db::open(&dir)?;
+        let mut txn = db.write()?;
+        // Spread the same value over several index entries.
+        for i in 1..=2000 {
+            txn.tag_add(Kind::Node, "k", "v", Cell::tile(i), i as Id);
+        }
+        txn.flush_indexes()?;
+        // Clear whole entries, then remove and re-add an id in a retained cell.
+        for i in 1..=1500 {
+            txn.tag_remove(Kind::Node, "k", "v", Cell::tile(i), i as Id);
+        }
+        let last = Cell::tile(2000);
+        txn.tag_remove(Kind::Node, "k", "v", last, 2000);
+        txn.tag_add(Kind::Node, "k", "v", last, 2000);
+        txn.tag_add(Kind::Node, "k", "v", last, 2000);
+        txn.tag_add(Kind::Node, "k", "v", Cell::tile(0), 100);
+        txn.commit()?;
+        let snap = db.snapshot()?;
+        let mut actual = Vec::new();
+        snap.scan_tags(
+            Kind::Node,
+            Index::Current,
+            "k",
+            Some("v"),
+            None,
+            |_, cell, ids| {
+                actual.push((cell, ids.to_vec()));
+                Ok(Scan::Next)
+            },
+        )?;
+        let mut expected = vec![(Cell::tile(0), vec![100])];
+        expected.extend((1501..=2000).map(|i| (Cell::tile(i), vec![i as Id])));
+        assert_eq!(actual, expected);
+        drop(snap);
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]
