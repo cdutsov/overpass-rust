@@ -567,28 +567,76 @@ fn recurse_kind(e: &El, t: &str) -> Result<(&'static str, &'static str)> {
 /// A query clause.
 fn criterion(c: &El) -> Result<String> {
     Ok(match c.name.as_str() {
-        "has-kv" => {
-            let not = c.attr("modv") == Some("not");
-            let ci = if c.attr("case") == Some("ignore") {
-                ",i"
-            } else {
-                ""
-            };
-            match (c.attr("regk").filter(|s| !s.is_empty()), c.attr("regv").filter(|s| !s.is_empty())) {
-                (Some(rk), Some(rv)) => format!("[~{}~{}{ci}]", lit(rk), lit(rv)),
-                (Some(_), None) => return c.err("In the element \"has-kv\" regular expressions on keys must be combined with a regular expression on the value."),
-                (None, Some(rv)) => format!("[{}{}{}{ci}]", lit(c.attr("k").unwrap_or("")), if not { "!~" } else { "~" }, lit(rv)),
-                (None, None) => {
-                    let k = lit(c.attr("k").unwrap_or(""));
-                    match c.attr("v").filter(|v| !v.is_empty()) {
-                        Some(v) => format!("[{k}{}{}]", if not { "!=" } else { "=" }, lit(v)),
-                        // modv applies to a value only: without one, C++
-                        // tests for the key (`regv="." modv="not"` is "no key").
-                        None => format!("[{k}]"),
-                    }
-                }
+        "has-kv" => return has_kv(c),
+        "id-query" => {
+            if c.attr("lower").is_some() || c.attr("upper").is_some() {
+                return c.err("id-query with lower and upper is not supported by this server.");
             }
+            format!("({})", inum(c.attr("ref").unwrap_or("")))
         }
+        "newer" => format!("(newer:{})", lit(c.attr("than").unwrap_or(""))),
+        "user" => return user_filter(c),
+        "pivot" => format!("(pivot.{})", c.set("from")),
+        "recurse" => return recurse_filter(c),
+        "item" => format!(".{}", c.set("set")),
+        _ => return spatial_filter(c),
+    })
+}
+
+fn recurse_filter(c: &El) -> Result<String> {
+    let (_, word) = recurse_kind(c, c.attr("type").unwrap_or(""))?;
+    let role = match c.attr("role") {
+        Some(r) => format!(":{}", lit(r)),
+        None => String::new(),
+    };
+    Ok(format!("({word}.{}{role})", c.set("from")))
+}
+
+fn user_filter(c: &El) -> Result<String> {
+    let touched = if c.attr("criterion") == Some("touched") {
+        "_touched"
+    } else {
+        ""
+    };
+    Ok(match (c.attr("name"), c.attr("uid")) {
+        (Some(n), _) => format!("(user{touched}:{})", lit(n)),
+        (None, Some(u)) => format!("(uid{touched}:{})", inum(u)),
+        _ => return c.err("Element \"user\" needs \"name\" or \"uid\"."),
+    })
+}
+
+fn has_kv(c: &El) -> Result<String> {
+    let not = c.attr("modv") == Some("not");
+    let ci = if c.attr("case") == Some("ignore") {
+        ",i"
+    } else {
+        ""
+    };
+    let regk = c.attr("regk").filter(|s| !s.is_empty());
+    let regv = c.attr("regv").filter(|s| !s.is_empty());
+    match (regk, regv) {
+        (Some(rk), Some(rv)) => Ok(format!("[~{}~{}{ci}]", lit(rk), lit(rv))),
+        (Some(_), None) => c.err(concat!(
+            "In the element \"has-kv\" regular expressions on keys must be combined ",
+            "with a regular expression on the value."
+        )),
+        (None, rv) => {
+            let k = lit(c.attr("k").unwrap_or(""));
+            let neg = if not { "!" } else { "" };
+            if let Some(rv) = rv {
+                return Ok(format!("[{k}{neg}~{}{ci}]", lit(rv)));
+            }
+            // Without a value modv does not apply.
+            Ok(match c.attr("v").filter(|v| !v.is_empty()) {
+                Some(v) => format!("[{k}{neg}={}]", lit(v)),
+                None => format!("[{k}]"),
+            })
+        }
+    }
+}
+
+fn spatial_filter(c: &El) -> Result<String> {
+    Ok(match c.name.as_str() {
         "bbox-query" => format!(
             "({},{},{},{})",
             fnum(c.attr("s").unwrap_or("")),
@@ -612,39 +660,10 @@ fn criterion(c: &El) -> Result<String> {
                 .collect();
             format!("(poly:{})", lit(&pts.join(" ")))
         }
-        "id-query" => {
-            if c.attr("lower").is_some() || c.attr("upper").is_some() {
-                return c.err("id-query with lower and upper is not supported by this server.");
-            }
-            format!("({})", inum(c.attr("ref").unwrap_or("")))
-        }
         "area-query" => match c.attr("ref").filter(|r| !r.is_empty()) {
             Some(r) => format!("(area:{})", inum(r)),
             None => format!("(area.{})", c.set("from")),
         },
-        "newer" => format!("(newer:{})", lit(c.attr("than").unwrap_or(""))),
-        "user" => {
-            let touched = if c.attr("criterion") == Some("touched") {
-                "_touched"
-            } else {
-                ""
-            };
-            match (c.attr("name"), c.attr("uid")) {
-                (Some(n), _) => format!("(user{touched}:{})", lit(n)),
-                (None, Some(u)) => format!("(uid{touched}:{})", inum(u)),
-                _ => return c.err("Element \"user\" needs \"name\" or \"uid\"."),
-            }
-        }
-        "pivot" => format!("(pivot.{})", c.set("from")),
-        "recurse" => {
-            let (_, word) = recurse_kind(c, c.attr("type").unwrap_or(""))?;
-            let role = match c.attr("role") {
-                Some(r) => format!(":{}", lit(r)),
-                None => String::new(),
-            };
-            format!("({word}.{}{role})", c.set("from"))
-        }
-        "item" => format!(".{}", c.set("set")),
         "make" | "convert" | "eval" | "changed" => {
             return c.err(format!(
                 "The XML element \"{}\" is not supported by this server; please use Overpass QL.",
