@@ -35,7 +35,7 @@ use codec::{MetaRec, Pick};
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ops::{Bound, ControlFlow};
+use std::ops::Bound;
 use std::path::Path;
 
 /// Version of the storage format, kept in `info` under `format`. Pull request #11 uses 5 and 6.
@@ -253,44 +253,73 @@ struct TagValue<'t> {
     visited: Option<&'t [u8]>,
 }
 
-enum ValueStep<'t> {
-    Next,
-    Seek(&'t [u8]),
+enum ValueStep {
+    Read,
+    Ignore,
     End(Scan),
 }
 
+impl TagValue<'_> {
+    fn step(&mut self, ranged: bool) -> ValueStep {
+        self.seen += 1;
+        if self.seen > VALUE_STEPS && (ranged || !self.wanted) {
+            ValueStep::End(Scan::SkipValue)
+        } else if self.wanted {
+            ValueStep::Read
+        } else {
+            ValueStep::Ignore
+        }
+    }
+}
+
 impl ValueScan<'_> {
+    // Read consecutive entries. SkipValue asks the caller to seek past
+    // this value, reading its remaining ranges first if still wanted.
+    fn visit<'t>(
+        &self,
+        entries: heed::RoRange<'t, Bytes, Bytes>,
+        value: &mut TagValue<'t>,
+        accept: &mut impl FnMut(&[u8]) -> Scan,
+        f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
+    ) -> Result<Scan> {
+        for item in entries {
+            let (k, v) = item?;
+            match self.entry(k, value, accept) {
+                ValueStep::Ignore => continue,
+                ValueStep::End(result) => return Ok(result),
+                ValueStep::Read => {}
+            }
+            value.visited = Some(k);
+            match visit_entry(value.prefix, self.vstart, k, v, self.ranges, f)? {
+                Scan::Stop => return Ok(Scan::Stop),
+                Scan::SkipValue => value.wanted = false,
+                Scan::Next => {}
+            }
+        }
+        Ok(Scan::Next)
+    }
+
     fn entry<'t>(
         &self,
         k: &'t [u8],
         value: &mut TagValue<'t>,
         accept: &mut impl FnMut(&[u8]) -> Scan,
-        read: impl FnOnce(&mut TagValue<'t>) -> Result<ValueStep<'t>>,
-    ) -> Result<ValueStep<'t>> {
+    ) -> ValueStep {
         if !k.starts_with(self.within) {
-            return Ok(ValueStep::End(Scan::Next));
+            return ValueStep::End(Scan::Next);
         }
         // Entry keys are key 0 value 0 cell(5).
         if k.len() < self.vstart + 6 || k[k.len() - 6] != 0 {
-            return Ok(ValueStep::Next);
+            return ValueStep::Ignore;
         }
         if self.ranges.is_none() && !self.in_part(k) {
-            return Ok(ValueStep::End(Scan::Next));
+            return ValueStep::End(Scan::Next);
         }
         let p = &k[..k.len() - 5];
-        if p != value.prefix
-            && let ControlFlow::Break(action) = self.begin(p, value, accept)
-        {
-            return Ok(action);
+        if p != value.prefix {
+            return self.begin(p, value, accept);
         }
-        value.seen += 1;
-        if value.wanted {
-            read(value)
-        } else if value.seen > VALUE_STEPS {
-            Ok(ValueStep::Seek(p))
-        } else {
-            Ok(ValueStep::Next)
-        }
+        value.step(self.ranges.is_some())
     }
 
     fn begin<'t>(
@@ -298,31 +327,30 @@ impl ValueScan<'_> {
         p: &'t [u8],
         value: &mut TagValue<'t>,
         accept: &mut impl FnMut(&[u8]) -> Scan,
-    ) -> ControlFlow<ValueStep<'t>> {
+    ) -> ValueStep {
         let text = &p[self.vstart..p.len() - 1];
         if memchr0(text).is_some() {
-            return ControlFlow::Break(ValueStep::Next);
+            return ValueStep::Ignore;
         }
+        *value = TagValue {
+            prefix: p,
+            ..Default::default()
+        };
         if self.ranges.is_some() && self.part.is_some() {
             // A value starting before lo belongs to the preceding part.
             if p < self.lo {
-                return ControlFlow::Break(ValueStep::Seek(p));
+                return ValueStep::End(Scan::SkipValue);
             }
             if !self.in_part(p) {
-                return ControlFlow::Break(ValueStep::End(Scan::Next));
+                return ValueStep::End(Scan::Next);
             }
         }
-        let wanted = match accept(text) {
+        value.wanted = match accept(text) {
             Scan::Next => true,
             Scan::SkipValue => false,
-            Scan::Stop => return ControlFlow::Break(ValueStep::End(Scan::Stop)),
+            Scan::Stop => return ValueStep::End(Scan::Stop),
         };
-        *value = TagValue {
-            prefix: p,
-            wanted,
-            ..Default::default()
-        };
-        ControlFlow::Continue(())
+        value.step(self.ranges.is_some())
     }
 
     // With ranges, parts split between values. Otherwise they can split
@@ -1898,22 +1926,20 @@ impl<'e> Snapshot<'e> {
                     g.at.clone_from(&lo);
                     g.hi = hi;
                 }
-                let within: Vec<u8> = lo[..vstart].to_vec();
+                let scan = ValueScan {
+                    vstart,
+                    within: &lo[..vstart],
+                    lo: &lo,
+                    part: Some(&running[i]),
+                    ranges,
+                };
                 let accept = |val: &[u8]| match (tick(), accept(val)) {
                     (true, _) => Scan::Stop,
                     (false, true) => Scan::Next,
                     (false, false) => Scan::SkipValue,
                 };
-                let r = snap.walk_values(
-                    kind,
-                    Index::Current,
-                    vstart,
-                    &within,
-                    &lo,
-                    Some(&running[i]),
-                    ranges,
-                    accept,
-                    &mut |_, cell, ids| {
+                let r =
+                    snap.walk_values(kind, Index::Current, scan, accept, &mut |_, cell, ids| {
                         if tick() {
                             return Ok(Scan::Stop);
                         }
@@ -1926,8 +1952,7 @@ impl<'e> Snapshot<'e> {
                             return Ok(Scan::Stop);
                         }
                         Ok(Scan::Next)
-                    },
-                );
+                    });
                 // Nothing left here to split off.
                 drop(done);
                 r?;
@@ -1979,98 +2004,48 @@ impl<'e> Snapshot<'e> {
         f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
     ) -> Result<Scan> {
         let within = [key, &[0], prefix].concat();
-        self.walk_values(
-            kind,
-            index,
-            key.len() + 1,
-            &within,
-            &within,
-            None,
+        let scan = ValueScan {
+            vstart: key.len() + 1,
+            within: &within,
+            lo: &within,
+            part: None,
             ranges,
-            accept,
-            f,
-        )
+        };
+        self.walk_values(kind, index, scan, accept, f)
     }
 
     /// The walk of `scan_tag_values` over the values whose entry prefix
     /// (`key 0 value 0`) starts with `within` and is not below `lo`; with
     /// `part`, also below its bound `hi`, which another thread may lower
     /// while the walk runs (`scan_tags_par`).
-    #[allow(clippy::too_many_arguments)]
     fn walk_values(
         &self,
         kind: Kind,
         index: Index,
-        vstart: usize,
-        within: &[u8],
-        lo: &[u8],
-        part: Option<&std::sync::Mutex<Part>>,
-        ranges: Option<&[CodeRange]>,
+        scan: ValueScan,
         mut accept: impl FnMut(&[u8]) -> Scan,
         f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
     ) -> Result<Scan> {
-        if ranges.is_some_and(|r| r.is_empty()) {
+        if scan.ranges.is_some_and(|r| r.is_empty()) {
             return Ok(Scan::Next);
         }
         let db = self.db.tag_db(kind, index)?;
-        let scan = ValueScan {
-            vstart,
-            within,
-            lo,
-            part,
-            ranges,
-        };
-        let mut seek = lo.to_vec();
-        'walk: loop {
+        let mut seek = scan.lo.to_vec();
+        loop {
             let entries = db.range(&self.txn, &(Bound::Included(&seek[..]), Bound::Unbounded))?;
             let mut value = TagValue::default();
-            for item in entries {
-                let (k, v) = item?;
-                match scan.entry(k, &mut value, &mut accept, |value| {
-                    self.read_tag_value(db, &scan, value, k, v, f)
-                })? {
-                    ValueStep::End(result) => return Ok(result),
-                    ValueStep::Seek(prefix) => {
-                        seek = successor(prefix);
-                        continue 'walk;
-                    }
-                    ValueStep::Next => {}
-                }
+            let result = scan.visit(entries, &mut value, &mut accept, f)?;
+            if result != Scan::SkipValue {
+                return Ok(result);
             }
-            return Ok(Scan::Next);
+            if value.wanted
+                && self.scan_value(db, scan.vstart, value.prefix, scan.ranges, value.visited, f)?
+                    == Scan::Stop
+            {
+                return Ok(Scan::Stop);
+            }
+            seek = successor(value.prefix);
         }
-    }
-
-    fn read_tag_value<'t>(
-        &self,
-        db: Database<Bytes, Bytes>,
-        scan: &ValueScan,
-        value: &mut TagValue<'t>,
-        k: &'t [u8],
-        v: &[u8],
-        f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
-    ) -> Result<ValueStep<'t>> {
-        // After the first entries use range lookups for the rest of the value.
-        if scan.ranges.is_some() && value.seen > VALUE_STEPS {
-            return match self.scan_value(
-                db,
-                scan.vstart,
-                value.prefix,
-                scan.ranges,
-                value.visited,
-                f,
-            )? {
-                Scan::Stop => Ok(ValueStep::End(Scan::Stop)),
-                _ => Ok(ValueStep::Seek(value.prefix)),
-            };
-        }
-        value.visited = Some(k);
-        match visit_entry(value.prefix, scan.vstart, k, v, scan.ranges, f)? {
-            Scan::Stop => return Ok(ValueStep::End(Scan::Stop)),
-            Scan::SkipValue => value.wanted = false,
-            Scan::Next => {}
-        }
-        Ok(ValueStep::Next)
     }
 
     /// Visit the entries of one (key, value) prefix `p`; the value starts at
@@ -3138,12 +3113,64 @@ mod tests {
             };
             let mut value = TagValue::default();
             for key in [b"k\0b\x0012345", b"l\0a\x0012345"] {
-                let step = scan
-                    .entry(key, &mut value, &mut |_| panic!(), |_| panic!())
-                    .unwrap();
+                let step = scan.entry(key, &mut value, &mut |_| panic!());
                 assert!(matches!(step, ValueStep::End(Scan::Next)));
             }
         }
+    }
+
+    #[test]
+    fn skipping_a_tag_value_resumes_at_the_next_value() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("skip-tag-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let db = Db::open(&dir)?;
+        let tags = db.k(Kind::Node).tags;
+        let mut txn = db.env.write_txn()?;
+        // One entry per cell so the scan switches to ranges after VALUE_STEPS.
+        for (v, count) in [("a", VALUE_STEPS + 2), ("b", 1)] {
+            for i in 1..=count {
+                let cell = Cell::tile(i as u32);
+                let mut key = tag_prefix("k", v);
+                key.extend_from_slice(&cell.to_bytes());
+                let data = codec::encode_tag_entry(cell, &[(cell, vec![i as Id])]);
+                tags.put(&mut txn, &key, &data)?;
+            }
+        }
+        txn.commit()?;
+        let snap = db.snapshot()?;
+        let all = [CodeRange {
+            level: Cell::tile(0).level,
+            lo: 0,
+            hi: u32::MAX,
+        }];
+        for ranges in [None, Some(&all[..])] {
+            for skip_at in [VALUE_STEPS, VALUE_STEPS + 1] {
+                let mut seen = Vec::new();
+                snap.scan_tags_matching(
+                    Kind::Node,
+                    Index::Current,
+                    b"k",
+                    None,
+                    ranges,
+                    |_| Scan::Next,
+                    |v, _, ids| {
+                        seen.push((v[0], ids[0]));
+                        Ok(if seen.len() == skip_at {
+                            Scan::SkipValue
+                        } else {
+                            Scan::Next
+                        })
+                    },
+                )?;
+                let mut expected: Vec<_> = (1..=skip_at as Id).map(|id| (b'a', id)).collect();
+                expected.push((b'b', 1));
+                assert_eq!(seen, expected);
+            }
+        }
+        drop(snap);
+        drop(db);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]
