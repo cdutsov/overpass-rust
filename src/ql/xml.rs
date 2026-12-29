@@ -283,23 +283,9 @@ fn settings(s: &El) -> Result<String> {
     let mut out = String::new();
     for (k, v) in &s.attrs {
         match k.as_str() {
-            "output" => match v.as_str() {
-                "xml" | "json" | "pbf" => out.push_str(&format!("[out:{v}]")),
-                "csv" => out.push_str(&format!(
-                    "[out:csv({})]",
-                    s.attr("output-config").unwrap_or("::id")
-                )),
-                other => return s.err(format!("Unknown output format: {other}")),
-            },
+            "output" => out.push_str(&output_setting(s, v)?),
             "output-config" | "name" => {}
-            "augmented" => {
-                if v != "deletions" && !v.is_empty() {
-                    return s.err("The only allowed values for \"augmented\" are an empty value or \"deletions\".");
-                }
-                if s.attr("from").is_none_or(str::is_empty) {
-                    return s.err("The attribute \"augmented\" can only be set if the attribute \"from\" is set.");
-                }
-            }
+            "augmented" => check_augmented(s, v)?,
             "timeout" => out.push_str(&format!("[timeout:{}]", inum(v))),
             "element-limit" => out.push_str(&format!("[maxsize:{}]", inum(v))),
             "bbox" => {
@@ -310,17 +296,7 @@ fn settings(s: &El) -> Result<String> {
             }
             "date" if s.attr("from").is_none() => out.push_str(&format!("[date:{}]", lit(v))),
             "date" => {}
-            "from" => {
-                let kind = if s.attr("augmented").is_some() {
-                    "adiff"
-                } else {
-                    "diff"
-                };
-                match s.attr("date") {
-                    Some(d) => out.push_str(&format!("[{kind}:{},{}]", lit(v), lit(d))),
-                    None => out.push_str(&format!("[{kind}:{}]", lit(v))),
-                }
-            }
+            "from" => out.push_str(&diff_setting(s, v)),
             other => {
                 return s.err(format!(
                     "Unknown attribute \"{other}\" in element \"osm-script\"."
@@ -332,6 +308,38 @@ fn settings(s: &El) -> Result<String> {
         out.push(';');
     }
     Ok(out)
+}
+
+fn output_setting(s: &El, v: &str) -> Result<String> {
+    Ok(match v {
+        "xml" | "json" | "pbf" => format!("[out:{v}]"),
+        "csv" => format!("[out:csv({})]", s.attr("output-config").unwrap_or("::id")),
+        other => return s.err(format!("Unknown output format: {other}")),
+    })
+}
+
+fn check_augmented(s: &El, v: &str) -> Result<()> {
+    if v != "deletions" && !v.is_empty() {
+        return s
+            .err("The only allowed values for \"augmented\" are an empty value or \"deletions\".");
+    }
+    if s.attr("from").is_none_or(str::is_empty) {
+        return s
+            .err("The attribute \"augmented\" can only be set if the attribute \"from\" is set.");
+    }
+    Ok(())
+}
+
+fn diff_setting(s: &El, v: &str) -> String {
+    let kind = if s.attr("augmented").is_some() {
+        "adiff"
+    } else {
+        "diff"
+    };
+    match s.attr("date") {
+        Some(d) => format!("[{kind}:{},{}]", lit(v), lit(d)),
+        None => format!("[{kind}:{}]", lit(v)),
+    }
 }
 
 /// The QL text with its count of line breaks, kept while the text grows.
@@ -745,6 +753,21 @@ mod tests {
         ] {
             assert_eq!(super::fnum(text), want);
         }
+    }
+
+    #[test]
+    fn diff_settings_in_any_order() {
+        for attrs in [
+            r#"from="2020-01-01T00:00:00Z" date="2021-01-01T00:00:00Z" augmented="deletions""#,
+            r#"augmented="deletions" date="2021-01-01T00:00:00Z" from="2020-01-01T00:00:00Z""#,
+        ] {
+            check(
+                &format!("<osm-script {attrs}><print/></osm-script>"),
+                r#"[adiff:"2020-01-01T00:00:00Z","2021-01-01T00:00:00Z"];
+._ out body;"#,
+            );
+        }
+        assert!(to_ql(r#"<osm-script augmented="deletions"/>"#).is_err());
     }
 
     #[test]
