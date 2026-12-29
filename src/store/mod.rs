@@ -36,6 +36,7 @@ use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -226,6 +227,10 @@ impl Drop for Release {
         SIBLINGS.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
     }
 }
+
+/// Idle thread pools for `Snapshot::with_siblings`. A call has a pool to itself,
+/// so it does not wait for the disk reads of another query.
+static SIBLING_POOLS: Mutex<Vec<rayon::ThreadPool>> = Mutex::new(Vec::new());
 
 /// The values a thread of `scan_tags_par` walks: from `at` (the value it
 /// is in) up to `hi` (exclusive).
@@ -1240,8 +1245,8 @@ const LOOKUP_PAR_MIN: usize = 512;
 const LOOKUP_PROBE: usize = 8;
 const LOOKUP_COLD: std::time::Duration = std::time::Duration::from_micros(20);
 
-/// Threads that read the id index from disk at once.
-const LOOKUP_THREADS: usize = 8;
+/// Threads that read an index from disk at once, for one lookup or scan.
+pub const LOOKUP_THREADS: usize = 8;
 
 /// The buckets of the id index that hold the ids (sorted and unique): the
 /// range of each bucket in `sorted` and its value. A bucket up to `STEPS`
@@ -1697,7 +1702,7 @@ impl<'e> Snapshot<'e> {
             .chunks(sorted.len().div_ceil(LOOKUP_THREADS * 4).max(1))
             .collect();
         let next = AtomicUsize::new(0);
-        let work = |snap: &Snapshot<'e>| -> Result<Vec<(usize, Vec<T>)>> {
+        let mut parts = self.with_siblings(snaps, |_, snap| {
             let mut out = Vec::new();
             loop {
                 let i = next.fetch_add(1, Relaxed);
@@ -1706,29 +1711,7 @@ impl<'e> Snapshot<'e> {
                 };
                 out.push((i, f(snap, ids)?));
             }
-        };
-        let results: Vec<Result<Vec<(usize, Vec<T>)>>> = std::thread::scope(|s| {
-            let work = &work;
-            // A thread the system refuses leaves the groups to the others.
-            let handles: Vec<_> = snaps
-                .into_iter()
-                .filter_map(|snap| {
-                    std::thread::Builder::new()
-                        .spawn_scoped(s, move || work(&snap))
-                        .ok()
-                })
-                .collect();
-            let mut res = vec![work(self)];
-            res.extend(handles.into_iter().map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("index lookup thread failed")))
-            }));
-            res
-        });
-        let mut parts = Vec::with_capacity(groups.len());
-        for r in results {
-            parts.extend(r?);
-        }
+        })?;
         parts.sort_unstable_by_key(|p| p.0);
         Ok(parts.into_iter().flat_map(|p| p.1).collect())
     }
@@ -1873,12 +1856,12 @@ impl<'e> Snapshot<'e> {
 
     /// The (cell, id) pairs of the values of `key` (with one of `prefixes`)
     /// that pass `accept`, in cells in `ranges`, that `keep` adds, read on
-    /// `threads` threads: the pages of a key with many values are mostly
-    /// read from disk, one at a time per thread. Each thread has its own
-    /// read transaction on this snapshot (fewer threads when `SIBLING_CAP`
-    /// is reached). The prefixes are the first parts;
-    /// a thread without one takes the upper half of what another thread
-    /// has left (by byte order of the values). The pairs are in no
+    /// `threads` threads (at most `LOOKUP_THREADS`): the pages of a key with
+    /// many values are mostly read from disk, one at a time per thread. Each
+    /// thread has its own read transaction on this snapshot (fewer threads
+    /// when `SIBLING_CAP` is reached). The prefixes are the first parts; a
+    /// thread without one takes the upper half of what another thread has
+    /// left (by byte order of the values). The pairs are in no
     /// particular order. None when another transaction cannot be opened on
     /// the same data. `stop` ends the scan early (out of time); so does a
     /// count of pairs over `max`, and then more than `max` are returned.
@@ -1918,7 +1901,7 @@ impl<'e> Snapshot<'e> {
         // Pairs kept by all threads; past `max` every thread stops.
         let kept = AtomicUsize::new(0);
         let halt = || kept.load(SeqCst) > max || stop();
-        self.scan_tag_parts(snaps, |i, snap| {
+        self.with_siblings(snaps, |i, snap| {
             let mut out = Vec::new();
             // Count both values and entries, checking the limits every 4096 visits.
             let visited = std::cell::Cell::new(0u32);
@@ -1967,32 +1950,39 @@ impl<'e> Snapshot<'e> {
         .map(Some)
     }
 
-    fn scan_tag_parts(
+    /// The results of `work` on this thread and, for each of `snaps`, on a
+    /// thread of a pool, in no particular order.
+    fn with_siblings<T: Send>(
         &self,
         snaps: Vec<Snapshot<'e>>,
-        work: impl Fn(usize, &Snapshot<'e>) -> Result<Vec<(Cell, Id)>> + Sync,
-    ) -> Result<Vec<(Cell, Id)>> {
-        let results: Vec<Result<Vec<(Cell, Id)>>> = std::thread::scope(|s| {
-            let work = &work;
-            // A thread the system refuses leaves the parts to the others.
-            let handles: Vec<_> = snaps
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, snap)| {
-                    std::thread::Builder::new()
-                        .spawn_scoped(s, move || work(i + 1, &snap))
-                        .ok()
-                })
-                .collect();
-            let mut res = vec![work(0, self)];
-            res.extend(handles.into_iter().map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("tag index scan thread failed")))
-            }));
-            res
+        work: impl Fn(usize, &Snapshot<'e>) -> Result<Vec<T>> + Sync,
+    ) -> Result<Vec<T>> {
+        let idle = SIBLING_POOLS.lock().unwrap().pop();
+        let new = || {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(LOOKUP_THREADS - 1)
+                .thread_name(|_| "index-read".into())
+                .build()
+        };
+        // Threads the system refuses leave the work to this one.
+        let Some(pool) = idle.or_else(|| new().ok()) else {
+            return work(0, self);
+        };
+        let results = Mutex::new(Vec::new());
+        let (work, found) = (&work, &results);
+        let own = pool.in_place_scope(|s| {
+            for (i, snap) in snaps.into_iter().enumerate() {
+                s.spawn(move |_| {
+                    let result = catch_unwind(AssertUnwindSafe(|| work(i + 1, &snap)))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("index read thread failed")));
+                    found.lock().unwrap().push(result);
+                });
+            }
+            work(0, self)
         });
-        let mut out = Vec::new();
-        for r in results {
+        SIBLING_POOLS.lock().unwrap().push(pool);
+        let mut out = own?;
+        for r in results.into_inner().unwrap() {
             out.extend(r?);
         }
         Ok(out)
@@ -3707,6 +3697,52 @@ mod tests {
             );
         }
         assert!(found_some > 100_000, "{found_some}");
+        drop(snap);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_reads_reuse_their_threads() {
+        let dir = std::env::temp_dir().join(format!("store-threads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        let snap = db.snapshot().unwrap();
+        let siblings = || -> Vec<Snapshot> {
+            (1..LOOKUP_THREADS)
+                .map(|_| snap.sibling().unwrap().unwrap())
+                .collect()
+        };
+        let mut threads = std::collections::HashSet::new();
+        for _ in 0..20 {
+            // every thread waits until all of them are there
+            let (there, start) = (AtomicUsize::new(0), std::time::Instant::now());
+            let ids = snap.with_siblings(siblings(), |_, _| {
+                there.fetch_add(1, SeqCst);
+                while there.load(SeqCst) < LOOKUP_THREADS && start.elapsed().as_secs() < 10 {
+                    std::thread::yield_now();
+                }
+                Ok(vec![std::thread::current().id()])
+            });
+            let ids: std::collections::HashSet<_> = ids.unwrap().into_iter().collect();
+            assert_eq!(ids.len(), LOOKUP_THREADS);
+            threads.extend(ids);
+        }
+        // 141 with new threads each time
+        assert!(threads.len() < 100, "{} threads", threads.len());
+
+        let failed = snap.with_siblings(siblings(), |i, _| {
+            assert_ne!(i, 3, "a panic on one thread");
+            Ok(vec![i])
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "index read thread failed");
+        assert_eq!(
+            snap.with_siblings(siblings(), |i, _| Ok(vec![i]))
+                .unwrap()
+                .len(),
+            8
+        );
         drop(snap);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
