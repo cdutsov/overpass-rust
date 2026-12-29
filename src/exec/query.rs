@@ -2214,6 +2214,72 @@ impl<'s, W: Write> Engine<'s, W> {
         plan: &'p Plan,
         ranges: Option<&[CodeRange]>,
     ) -> Result<Option<(Vec<(Cell, Id)>, Vec<&'p TagFilter>)>> {
+        let Some((probe, count)) = self.most_selective_counted(kind, plan, ranges, true)? else {
+            return Ok(None);
+        };
+        let intersect = |pairs, first| {
+            self.intersect_candidates(kind, ranges, pairs, first, plan)
+                .map(Some)
+        };
+        if count > count_cap() {
+            if let Some((pairs, first)) = self.bounded_candidates(kind, plan, ranges, probe)? {
+                return intersect(pairs, first);
+            }
+            if ranges.is_none() && self.f.time() == NOW {
+                return self.all_tag_lists(kind, plan).map(Some);
+            }
+        }
+        intersect(self.f.tag_candidates(kind, probe, ranges)?, probe)
+    }
+
+    fn bounded_candidates<'p>(
+        &self,
+        kind: Kind,
+        plan: &'p Plan,
+        ranges: Option<&[CodeRange]>,
+        probe: &'p TagFilter,
+    ) -> Result<Option<(Vec<(Cell, Id)>, &'p TagFilter)>> {
+        for budget in [8 * count_cap(), 64 * count_cap()] {
+            let indexed = plan.tags.iter().filter(|t| indexed_tag(t));
+            let keys = plan
+                .tags
+                .iter()
+                .filter(|t| matches!(t, TagFilter::HasKey(_)));
+            let others = indexed.chain(keys).filter(|t| !std::ptr::eq(*t, probe));
+            for t in std::iter::once(probe).chain(others) {
+                self.check()?;
+                if let Some(pairs) = self.f.tag_candidates_bounded(kind, t, ranges, budget)? {
+                    return Ok(Some((pairs, t)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn all_tag_lists<'p>(
+        &self,
+        kind: Kind,
+        plan: &'p Plan,
+    ) -> Result<(Vec<(Cell, Id)>, Vec<&'p TagFilter>)> {
+        let mut lists: Vec<&TagFilter> = plan
+            .tags
+            .iter()
+            .filter(|t| matches!(t, TagFilter::HasKey(_)) || indexed_tag(t))
+            .collect();
+        drop_implied_keys(&mut lists);
+        #[cfg(test)]
+        tests::INDEX_FILTER.set(Some(format!("{lists:?}")));
+        Ok((self.f.tag_candidates_all(kind, &lists, None)?, lists))
+    }
+
+    fn intersect_candidates<'p>(
+        &self,
+        kind: Kind,
+        ranges: Option<&[CodeRange]>,
+        mut pairs: Vec<(Cell, Id)>,
+        probe: &'p TagFilter,
+        plan: &'p Plan,
+    ) -> Result<(Vec<(Cell, Id)>, Vec<&'p TagFilter>)> {
         const NARROW: usize = 20_000;
         const STEPS: usize = 4;
 
@@ -2221,58 +2287,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let narrow = NARROW;
         #[cfg(test)]
         let narrow = tests::NARROW.get().unwrap_or(NARROW);
-        let Some((probe, count)) = self.most_selective_counted(kind, plan, ranges, true)? else {
-            return Ok(None);
-        };
-        let indexed: Vec<&TagFilter> = plan
-            .tags
-            .iter()
-            .filter(|t| matches!(t, TagFilter::Eq(..)) || anchored(t))
-            .collect();
-        let mut first = None;
-        if count > count_cap() {
-            'budgets: for budget in [8 * count_cap(), 64 * count_cap()] {
-                let keys = plan
-                    .tags
-                    .iter()
-                    .filter(|t| matches!(t, TagFilter::HasKey(_)));
-                for t in std::iter::once(probe).chain(
-                    indexed
-                        .iter()
-                        .copied()
-                        .chain(keys)
-                        .filter(|t| !std::ptr::eq(*t, probe)),
-                ) {
-                    self.check()?;
-                    if let Some(pairs) = self.f.tag_candidates_bounded(kind, t, ranges, budget)? {
-                        first = Some((pairs, t));
-                        break 'budgets;
-                    }
-                }
-            }
-        }
-        let (mut pairs, probe) = match first {
-            Some(f) => f,
-            None if ranges.is_none() && count > count_cap() && self.f.time() == NOW => {
-                let mut lists: Vec<&TagFilter> = plan
-                    .tags
-                    .iter()
-                    .filter(|t| {
-                        matches!(t, TagFilter::Eq(..) | TagFilter::HasKey(_)) || anchored(t)
-                    })
-                    .collect();
-                drop_implied_keys(&mut lists);
-                #[cfg(test)]
-                tests::INDEX_FILTER.set(Some(format!("{lists:?}")));
-                return Ok(Some((
-                    self.f.tag_candidates_all(kind, &lists, None)?,
-                    lists,
-                )));
-            }
-            None => (self.f.tag_candidates(kind, probe, ranges)?, probe),
-        };
         let mut read = vec![probe];
-        for &t in &indexed {
+        for t in plan.tags.iter().filter(|t| indexed_tag(t)) {
             if pairs.len() <= narrow {
                 break;
             }
@@ -2292,7 +2308,7 @@ impl<'s, W: Write> Engine<'s, W> {
         tests::READ.set(tests::READ.get().max(read.len()));
         #[cfg(test)]
         tests::FIRST.set(Some(format!("{probe:?}")));
-        Ok(Some((pairs, read)))
+        Ok((pairs, read))
     }
 
     /// The elements at candidate pairs from the tag index, which `read`
@@ -2787,6 +2803,10 @@ pub(super) fn anchored(t: &TagFilter) -> bool {
             ..
         }
     )
+}
+
+fn indexed_tag(t: &TagFilter) -> bool {
+    matches!(t, TagFilter::Eq(..)) || anchored(t)
 }
 
 /// The part of the chunks of a small region that a key filter or an
@@ -6886,6 +6906,32 @@ mod tests {
             "{}",
             super::super::fetch::PAR_SCANS.get()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_tag_scan_leaves_values_unread() {
+        let (db, dir) = tagged_grid("cancel_tag_scan");
+        let snap = db.snapshot().unwrap();
+        // Each of the 20,000 notes has a distinct value. Both workers
+        // should see cancellation before they read all of them.
+        let pairs = snap
+            .scan_tags_par(
+                Kind::Node,
+                b"note",
+                None,
+                None,
+                2,
+                usize::MAX,
+                || true,
+                |_| true,
+                |cell, ids, out| out.extend(ids.iter().map(|&id| (cell, id))),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(pairs.len() < 20_000);
+        drop(snap);
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
