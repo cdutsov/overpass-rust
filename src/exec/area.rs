@@ -157,6 +157,18 @@ fn is_closed(w: &Way) -> bool {
     !w.nodes.is_empty() && w.nodes.first() == w.nodes.last()
 }
 
+fn blocks_cover(blocks: &[Vec<IC>], (lat, lon): IC) -> bool {
+    let mut state = 0;
+    for block in blocks {
+        let c = areageom::check_area_block(block, lat, lon);
+        if c == HIT {
+            return true;
+        }
+        state ^= c;
+    }
+    state != 0
+}
+
 /// Whether the box holds one of the points, which are sorted by `y`.
 fn holds_any(b: &Rect, pts: &[Pt]) -> bool {
     let from = pts.partition_point(|p| p.y < b.y0);
@@ -1323,10 +1335,16 @@ impl<'s, W: Write> Engine<'s, W> {
         // of the closed ways read below and their vertices, only the ways
         // around a point stay
         let _scope = self.f.limits.mem_scope();
+        out.areas = self.covering_areas(&points)?;
+        out.ways = self.covering_ways(&points)?;
+        Ok(out)
+    }
+
+    fn covering_areas(&self, points: &[IC]) -> Result<Vec<Area>> {
         // DB areas: any block hit or odd parity in the point's block tile.
         let mut found: FxHashSet<u32> = FxHashSet::default();
         let mut by_tile: BTreeMap<u32, Vec<IC>> = BTreeMap::new();
-        for p in &points {
+        for p in points {
             by_tile
                 .entry(areageom::block_tile(p.0, p.1))
                 .or_default()
@@ -1341,27 +1359,20 @@ impl<'s, W: Write> Engine<'s, W> {
                     self.check()?;
                 }
                 for (aid, bs) in &blocks {
-                    let mut st = 0u8;
-                    let mut hit = false;
-                    for b in bs {
-                        let c = areageom::check_area_block(b, p.0, p.1);
-                        if c == HIT {
-                            hit = true;
-                            break;
-                        }
-                        st ^= c;
-                    }
-                    if hit || st != 0 {
+                    if blocks_cover(bs, *p) {
                         found.insert(*aid);
                     }
                 }
             }
         }
         let ids: Vec<Id> = found.into_iter().map(|i| i as Id).collect();
-        out.areas = self.f.by_ids::<Area>(&ids)?;
+        self.f.by_ids::<Area>(&ids)
+    }
+
+    fn closed_way_candidates(&self, points: &[IC]) -> Result<Vec<Way>> {
         // Closed ways covering a point (border included).
         let mut ranges = Vec::new();
-        for p in &points {
+        for p in points {
             let r = Rect::point(Pt::from_ilat_ilon(p.0, p.1));
             for level in 0..=MAX_LEVEL {
                 ranges.extend(level_ranges(level, &r, true));
@@ -1390,6 +1401,11 @@ impl<'s, W: Write> Engine<'s, W> {
         self.check()?;
         #[cfg(test)]
         IS_IN_WAYS.set(cands.len());
+        Ok(cands)
+    }
+
+    fn covering_ways(&self, points: &[IC]) -> Result<Vec<Way>> {
+        let cands = self.closed_way_candidates(points)?;
         let refs: Vec<&Way> = cands.iter().collect();
         let (tw, _) = self.tilewise_of(&refs)?;
         let mut hit: FxHashSet<Id> = FxHashSet::default();
@@ -1399,8 +1415,7 @@ impl<'s, W: Write> Engine<'s, W> {
             }
             hit.extend(tw.covering(p.0, p.1));
         }
-        out.ways = cands.into_iter().filter(|w| hit.contains(&w.id)).collect();
-        Ok(out)
+        Ok(cands.into_iter().filter(|w| hit.contains(&w.id)).collect())
     }
 
     pub fn map_to_area(&mut self, s: &Set) -> Result<Set> {
