@@ -9143,6 +9143,141 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `bb` and `center` of past states from their stored boxes give the
+    /// output of the member positions: nodes that move, a node that is
+    /// deleted, ways and relations with other members, between three
+    /// changes; and sets read at one time and printed at another.
+    #[test]
+    fn bb_and_center_of_past_states_from_stored_boxes() {
+        use super::super::print::{PAST_BOXES, PAST_BOXES_OFF};
+        let dir = std::env::temp_dir().join(format!("overpass-past-boxes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = |v: usize| {
+            format!(
+                "version=\"{}\" timestamp=\"{}-01-01T00:00:00Z\" uid=\"1\" user=\"a\" changeset=\"1\"",
+                v + 1,
+                2020 + v
+            )
+        };
+        let node = |i: usize, v: usize| {
+            let step = ((i * 7 + v * 13) % 11) as f64 * 0.001 * v as f64;
+            format!(
+                "<node id=\"{i}\" lat=\"{:.7}\" lon=\"{:.7}\" {}/>\n",
+                10.0 + (i % 20) as f64 * 0.01 + step,
+                20.0 + (i / 20) as f64 * 0.01 - step,
+                meta(v)
+            )
+        };
+        let way = |i: usize, v: usize| {
+            let nds: String = (0..5)
+                .map(|k| format!("<nd ref=\"{}\"/>", (i * 5 + k * (v + 1)) % 200 + 1))
+                .collect();
+            format!(
+                "<way id=\"{i}\" {}>{nds}<tag k=\"k\" v=\"{v}\"/></way>\n",
+                meta(v)
+            )
+        };
+        let rel = |i: usize, v: usize| {
+            relation(
+                i,
+                &[
+                    ("way", i * 3 % 40 + 1),
+                    ("way", (i * 5 + v) % 40 + 1),
+                    ("node", i * 11 % 200 + 1),
+                ],
+                &[("k", "v")],
+            )
+            .replace("{m}", &meta(v))
+        };
+        let osm: String = (1..=200)
+            .map(|i| node(i, 0))
+            .chain((1..=40).map(|i| way(i, 0)))
+            .chain((1..=20).map(|i| rel(i, 0)))
+            .collect();
+        let write = |name: &str, text: String| {
+            let p = dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        let mut report = crate::import::ImportReport::default();
+        let opts = crate::import::ImportOptions {
+            attic: true,
+            ..Default::default()
+        };
+        crate::import::import_file_with(
+            &db,
+            &write("in.osm", format!("<osm version=\"0.6\">{osm}</osm>")),
+            &opts,
+            &mut report,
+        )
+        .unwrap();
+        for v in 1..4 {
+            let new: String = (1..=200)
+                .filter(|i| i % 4 == v)
+                .map(|i| node(i, v))
+                .chain((1..=40).filter(|i| i % 5 == v).map(|i| way(i, v)))
+                .chain((1..=20).filter(|i| i % 6 == v).map(|i| rel(i, v)))
+                .collect();
+            // node 40 v is in ways, which miss it from then on
+            let osc = format!(
+                "<osmChange version=\"0.6\"><modify>{new}</modify><delete>{}</delete></osmChange>",
+                node(40 * v, v)
+            );
+            crate::import::import_file(&db, &write("in.osc", osc), &mut report).unwrap();
+        }
+        crate::import::set_base_timestamp(&db, Some("2024-01-01T00:00:00Z"), &report).unwrap();
+        let dates: Vec<String> = [
+            "2020-01-01",
+            "2020-06-01",
+            "2021-01-01",
+            "2021-06-01",
+            "2022-06-01",
+            "2023-06-01",
+        ]
+        .iter()
+        .map(|d| format!("{d}T00:00:00Z"))
+        .collect();
+        let mut qs = Vec::new();
+        for all in [
+            "way(9,19,11,21)",
+            "rel(9,19,11,21)",
+            "nwr(10.05,20.0,10.1,20.1)",
+        ] {
+            for out in [
+                "out center;",
+                "out ids bb;",
+                "out tags center qt;",
+                "out bb(10.0,20.0,10.1,20.1);",
+            ] {
+                for a in &dates {
+                    qs.push(format!("[date:\"{a}\"];{all};{out}"));
+                    qs.push(format!("retro(\"{a}\"){{{all};{out}}}"));
+                    for b in dates.iter().filter(|b| *b != a) {
+                        qs.push(format!(
+                            "[date:\"{a}\"];{all}->.a;retro(\"{b}\"){{.a {out}}}.a {out}"
+                        ));
+                        if a < b {
+                            qs.push(format!("[diff:\"{a}\",\"{b}\"];{all};{out}"));
+                            qs.push(format!("[adiff:\"{a}\",\"{b}\"];{all};{out}"));
+                        }
+                    }
+                }
+            }
+        }
+        PAST_BOXES.set(0);
+        for q in &qs {
+            let fast = output(&db, q);
+            PAST_BOXES_OFF.set(true);
+            let full = output(&db, q);
+            PAST_BOXES_OFF.set(false);
+            assert_eq!(fast, full, "{q}");
+        }
+        assert!(PAST_BOXES.get() > 1000, "{}", PAST_BOXES.get());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The buildings of a city: more relations than the estimate of 50
     /// members each allows, with one small way each, inside a polygon or
     /// across its border. The candidates come from the index (key=value) or
