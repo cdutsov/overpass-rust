@@ -136,8 +136,8 @@ A line that a test runs can still be wrong: check the result in the test.
 
 ## Changelog, commits and pull requests
 
-- Describe changes that users notice under `## Unreleased` in `CHANGELOG.md`. Start with what the user sees and
-  explain technical terms. The version number changes at release.
+- Describe changes that users notice under `## Unreleased` in `CHANGELOG.md`. Say what changed, in one or two
+  short sentences, without reasons or how it works. The version number changes at release.
 - The commit subject says what changed. One topic per commit and per pull request.
 - The pull request says what changed, why, and how you tested it. Report failed or skipped tests.
 - Write plainly and briefly in docs, comments and messages.
