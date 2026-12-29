@@ -96,9 +96,13 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 
 ### Complexity
 
-CI runs Lizard 1.26.2 on Rust functions in `src/`, excluding tests. Keep cyclomatic complexity at 10 or
-below. A function already above 10 can keep or lower its score. Moving it to another file or changing
-its signature makes it count as new. To check a branch locally, install `lizard==1.26.2` and run
+CI runs Lizard 1.26.2 on Rust functions in `src/`, excluding tests. Use 10 as a guide. Split a function
+when the parts are easier to understand and maintain on their own. Keep related decisions together
+when splitting them would make the logic harder to follow.
+
+CI warns when a new function exceeds 10 or an existing function above 10 gets more complex. These
+warnings do not block merges. Moving a function to another file or changing its signature makes it
+count as new. To check a branch locally, install `lizard==1.26.2` and run
 `python3 .github/scripts/complexity.py "$(git merge-base HEAD origin/main)"`.
 
 ### Coverage
