@@ -4,6 +4,16 @@ The changes in each release of overpass-rust, newest first. "Overpass API"
 here means the C++ server, version 0.7.62. Queries and clients written for it
 work with overpass-rust; the README lists where the answers differ.
 
+## Unreleased
+
+### Faster
+
+- Queries without a region that combine a common `key=value` with a regular
+  expression without `^`, such as `way[natural=water][name~"Carter Lake"]`,
+  read much less from the disk. When more than 500,000 elements have the
+  `key=value`, the server now looks for matching names in the tag index first.
+  Before, it read the tags of all those elements.
+
 ## 0.5.0 (2026-12-28)
 
 ### New

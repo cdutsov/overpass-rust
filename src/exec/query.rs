@@ -1332,11 +1332,7 @@ impl<'s, W: Write> Engine<'s, W> {
                     .iter()
                     .filter(|t| matches!(t, TagFilter::HasKey(_))),
             )
-            .chain(
-                plan.tags
-                    .iter()
-                    .filter(|t| matches!(t, TagFilter::Regex { neg: false, .. }) && !anchored(t)),
-            );
+            .chain(plan.tags.iter().filter(|t| unanchored(t)));
         for t in probes {
             self.check()?;
             // An index step of a key cost about half a chunk:
@@ -2028,7 +2024,8 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// Candidates from the tag index for a query without `key=value`
     /// filters on the planet, or in a large region (`within`), and the
-    /// filters they come from. The first list with at most `MANY` elements
+    /// filters they come from; on the planet also for a long `key=value`
+    /// list beside an unanchored regex. The first list with at most `MANY` elements
     /// is used alone, then the first with at most eight times as many:
     /// `way["name"~"^Rue de"]["highway"]` takes 1.4 s, and 2.7 s when it
     /// reads every road from the index. When all lists are longer, the
@@ -2048,21 +2045,21 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(not(test))]
         let many = MANY;
         let planet = within.is_none();
+        let keyed = plan.tags.iter().any(|t| matches!(t, TagFilter::Eq(..)));
         let mut lists: Vec<&TagFilter> = plan
             .tags
             .iter()
-            .filter(|t| {
-                matches!(
-                    t,
-                    TagFilter::HasKey(_) | TagFilter::Regex { neg: false, .. }
-                ) || planet && t.is_positive()
+            .filter(|t| match t {
+                // it can walk the whole index
+                TagFilter::KeyRegex { .. } => planet && !keyed,
+                _ => t.is_positive(),
             })
             .collect();
         if lists.is_empty() {
             return Ok(None);
         }
         if planet {
-            lists.sort_by_key(|t| !anchored(t));
+            lists.sort_by_key(|t| !indexed_tag(t));
         }
         let mut one = None;
         if lists.len() > 1 {
@@ -2183,6 +2180,12 @@ impl<'s, W: Write> Engine<'s, W> {
             self.intersect_candidates(kind, ranges, pairs, first, plan)
                 .map(Some)
         };
+        if ranges.is_none() && self.compares_regex(kind, plan, probe, count)? {
+            return match self.index_candidates(kind, plan, None)? {
+                Some((pairs, read)) if read.len() == 1 => intersect(pairs, read[0]),
+                found => Ok(found),
+            };
+        }
         if count > count_cap() {
             if let Some((pairs, first)) = self.bounded_candidates(kind, plan, ranges, probe)? {
                 return intersect(pairs, first);
@@ -2192,6 +2195,24 @@ impl<'s, W: Write> Engine<'s, W> {
             }
         }
         intersect(self.f.tag_candidates(kind, probe, ranges)?, probe)
+    }
+
+    /// Whether `index_candidates` chooses between a `key=value` list and an
+    /// unanchored regex. Not in a region: its elements lie in few chunks,
+    /// and the regex walks the values of the whole planet.
+    fn compares_regex(
+        &self,
+        kind: Kind,
+        plan: &Plan,
+        probe: &TagFilter,
+        count: usize,
+    ) -> Result<bool> {
+        if self.f.time() != NOW || !plan.tags.iter().any(unanchored) {
+            return Ok(false);
+        }
+        let cap = count_cap();
+        // `most_selective_counted` does not count a filter without others.
+        Ok(count > cap || count == 0 && self.f.tag_count_capped(kind, probe, None, cap)? > cap)
     }
 
     fn bounded_candidates<'p>(
@@ -2763,6 +2784,11 @@ pub(super) fn anchored(t: &TagFilter) -> bool {
             ..
         }
     )
+}
+
+/// A regex filter that has to be tested on every value of its key.
+fn unanchored(t: &TagFilter) -> bool {
+    matches!(t, TagFilter::Regex { neg: false, .. }) && !anchored(t)
 }
 
 fn indexed_tag(t: &TagFilter) -> bool {
@@ -6601,6 +6627,59 @@ mod tests {
                 "{q}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_value_lists_yield_to_an_unanchored_regex() {
+        let (db, dir) = tagged_grid("unanchored");
+        let c = "[out:csv(::type,::id;false)];";
+        let far = "[\"far\"=\"yes\"]";
+        // 20,000 nodes have far=yes, 1,111 of them "number 12" in the note
+        // and 11,111 "number 1"
+        let cases = [
+            (far, "[\"note\"~\"number 12\"]", "", 5_000, "Regex"),
+            (far, "[\"note\"~\"number 12\"]", "", 30_000, "Eq"),
+            (far, "[\"note\"~\"number 1\"]", "", 2_000, "Regex"),
+            (far, "[\"note\"~\"number 1\"]", "", 1_000, "Eq"),
+            (far, "[\"note\"~\"number 12\"][\"note\"]", "", 100, "Eq"),
+            (
+                far,
+                "[\"note\"~\"number 12\"][~\"^no\"~\"3\"]",
+                "",
+                100,
+                "Eq",
+            ),
+            (
+                far,
+                "[\"note\"~\"number 12\"]",
+                "(9,9,10.495,13)",
+                5_000,
+                "",
+            ),
+            ("[\"place\"=\"town\"]", "[\"name\"~\"lpha\"]", "", 5, ""),
+        ];
+        COUNT_CAP.set(Some(20));
+        for (eq, re, region, many, chosen) in cases {
+            let reference = output(&db, &format!("{c}node{eq}{region}->.a;node.a{re};out ids;"));
+            for tags in [format!("{eq}{re}"), format!("{re}{eq}")] {
+                let q = format!("{c}node{tags}{region};out ids;");
+                MANY.set(Some(many));
+                INDEX_FILTER.set(None);
+                let out = output(&db, &q);
+                MANY.set(None);
+                let read = INDEX_FILTER.take().unwrap_or_default();
+                assert_eq!(out, reference, "{q} {many}");
+                assert_eq!(chosen.is_empty(), read.is_empty(), "{q} {many}: {read}");
+                assert!(
+                    read.trim_start_matches('[').starts_with(chosen),
+                    "{q} {many}: {read}"
+                );
+                assert!(!read.contains("KeyRegex"), "{q} {many}: {read}");
+                assert!(!read.contains("HasKey"), "{q} {many}: {read}");
+            }
+        }
+        COUNT_CAP.set(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
