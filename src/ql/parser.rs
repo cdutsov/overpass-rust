@@ -242,6 +242,19 @@ fn parse_size(s: &str) -> Option<u64> {
     (v > 0).then_some(v)
 }
 
+impl OutMode {
+    fn parse(w: &str) -> Option<Self> {
+        match w {
+            "ids" => Some(OutMode::Ids),
+            "skel" => Some(OutMode::Skel),
+            "body" => Some(OutMode::Body),
+            "tags" => Some(OutMode::Tags),
+            "meta" => Some(OutMode::Meta),
+            _ => None,
+        }
+    }
+}
+
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
@@ -1040,39 +1053,14 @@ impl Parser {
     fn out_opts(&mut self) -> Result<OutOpts> {
         let mut o = OutOpts::default();
         loop {
-            match self.peek().clone() {
+            match self.peek() {
                 Tok::Word(w) => {
-                    match w.as_str() {
-                        "ids" => o.mode = OutMode::Ids,
-                        "skel" => o.mode = OutMode::Skel,
-                        "body" => o.mode = OutMode::Body,
-                        "tags" => o.mode = OutMode::Tags,
-                        "meta" => o.mode = OutMode::Meta,
-                        "count" => o.count = true,
-                        "noids" => o.noids = true,
-                        "geom" => o.geom = GeomMode::Geom,
-                        "bb" => o.geom = GeomMode::Bb,
-                        "center" => o.geom = GeomMode::Center,
-                        "qt" => o.order = Order::Quadtile,
-                        "asc" => o.order = Order::Id,
-                        "quirks" => {
-                            return self.static_err(
-                                self.line(),
-                                "For the attribute \"mode\" of the element \"print\" the only allowed values are \"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\".",
-                            );
-                        }
-                        _ => return self.err(format!("Invalid parameter for print: \"{w}\"")),
-                    }
-                    if w != "count"
-                        && matches!(w.as_str(), "ids" | "skel" | "body" | "tags" | "meta")
-                    {
-                        o.count = false;
-                    }
+                    self.out_option(&mut o, w)?;
                     self.next();
                 }
                 Tok::Num(n) => {
-                    self.next();
                     let digits: String = n.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    self.next();
                     o.limit = Some(
                         digits
                             .parse::<u64>()
@@ -1080,33 +1068,60 @@ impl Parser {
                             .min(u32::MAX as u64),
                     );
                 }
-                Tok::P("(") => {
-                    let line = self.line();
-                    self.next();
-                    let south = self.number("Number")?;
-                    self.expect_p(",")?;
-                    let west = self.number("Number")?;
-                    self.expect_p(",")?;
-                    let north = self.number("Number")?;
-                    self.expect_p(",")?;
-                    let east = self.number("Number")?;
-                    self.expect_p(")")?;
-                    o.geom_bbox = Some(self.bbox_static(
-                        line,
-                        "print",
-                        BBox {
-                            south,
-                            west,
-                            north,
-                            east,
-                        },
-                    )?);
-                }
+                Tok::P("(") => o.geom_bbox = Some(self.print_bbox()?),
                 Tok::P(";") | Tok::Eof => break,
                 _ => return self.err(format!("Invalid parameter for print: \"{}\"", self.found())),
             }
         }
         Ok(o)
+    }
+
+    fn out_option(&self, o: &mut OutOpts, w: &str) -> Result<()> {
+        if let Some(mode) = OutMode::parse(w) {
+            o.mode = mode;
+            o.count = false;
+            return Ok(());
+        }
+        match w {
+            "count" => o.count = true,
+            "noids" => o.noids = true,
+            "geom" => o.geom = GeomMode::Geom,
+            "bb" => o.geom = GeomMode::Bb,
+            "center" => o.geom = GeomMode::Center,
+            "qt" => o.order = Order::Quadtile,
+            "asc" => o.order = Order::Id,
+            "quirks" => {
+                return self.static_err(
+                    self.line(),
+                    "For the attribute \"mode\" of the element \"print\" the only allowed values are \"ids_only\", \"skeleton\", \"body\", \"tags\",  \"count\", or \"meta\".",
+                );
+            }
+            _ => return self.err(format!("Invalid parameter for print: \"{w}\"")),
+        }
+        Ok(())
+    }
+
+    fn print_bbox(&mut self) -> Result<BBox> {
+        let line = self.line();
+        self.next();
+        let south = self.number("Number")?;
+        self.expect_p(",")?;
+        let west = self.number("Number")?;
+        self.expect_p(",")?;
+        let north = self.number("Number")?;
+        self.expect_p(",")?;
+        let east = self.number("Number")?;
+        self.expect_p(")")?;
+        self.bbox_static(
+            line,
+            "print",
+            BBox {
+                south,
+                west,
+                north,
+                east,
+            },
+        )
     }
 
     fn query_filters(&mut self, types: &Types) -> Result<Vec<Filter>> {
@@ -2341,6 +2356,25 @@ mod tests {
 
     /// Operator chains nest without parentheses: `1+1+...` with 200,000
     /// terms overflowed the stack of the query thread (the process aborts).
+    #[test]
+    fn last_output_mode_wins() {
+        for mode in ["ids", "skel", "body", "tags", "meta"] {
+            for (words, count) in [
+                (format!("count {mode}"), false),
+                (format!("{mode} count"), true),
+            ] {
+                let script = parse(&format!("out {words} qt center noids;")).unwrap();
+                let StmtKind::Out { opts, .. } = &script.stmts[0].kind else {
+                    panic!()
+                };
+                assert_eq!(opts.count, count, "{words}");
+                assert!(opts.noids);
+                assert_eq!(opts.geom, GeomMode::Center);
+                assert_eq!(opts.order, Order::Quadtile);
+            }
+        }
+    }
+
     #[test]
     fn expression_height_is_limited() {
         let chain = |op: &str, n: usize| format!("make x v=1{};out;", format!("{op}1").repeat(n));
