@@ -339,6 +339,16 @@ pub(crate) struct Stretch<T> {
     old: bool,
 }
 
+impl<T> Stretch<T> {
+    fn member_start(&self, late: Option<(Stamp, u32)>) -> Stamp {
+        if self.old && late.is_none() {
+            self.start
+        } else {
+            0
+        }
+    }
+}
+
 /// The stretches of an element with its deletions: the old current row
 /// until the first new version, then the new versions.
 pub(crate) fn stretches<T: Clone>(
@@ -602,7 +612,7 @@ fn attic_ways(
     let mut old: HashMap<Id, (Way, Meta, Stamp)> = current_rows(txn, &ids, data)?;
     let cells = txn.attic_cells(Kind::Way, &ids)?;
     let mut work = Vec::with_capacity(ids.len());
-    let mut node_ids = Vec::new();
+    let mut since = HashMap::new();
     for &id in &ids {
         let versions = ways.get(&id).map(|v| v.as_slice()).unwrap_or(&[]);
         let mut row = old.remove(&id);
@@ -617,47 +627,47 @@ fn attic_ways(
                 None
             }
         });
-        node_ids.extend(st.iter().flat_map(|s| s.elem.nodes.iter().copied()));
+        for stretch in &st {
+            let start = stretch.member_start(late);
+            for &n in &stretch.elem.nodes {
+                note_use(&mut since, n, start);
+            }
+        }
         for c in versions {
             txn.change_add(Kind::Way, time_of(c), id);
         }
-        work.push((id, late, st, dels));
+        work.push(History {
+            id,
+            late,
+            stretches: st,
+            deletions: dels,
+        });
     }
-    node_ids.sort_unstable();
-    node_ids.dedup();
-    let mut since = HashMap::new();
-    for (_, late, st, _) in &work {
-        for s in st {
-            let start = if s.old && late.is_none() { s.start } else { 0 };
-            s.elem
-                .nodes
-                .iter()
-                .for_each(|n| note_use(&mut since, *n, start));
-        }
-    }
-    let current = super::node_positions(txn, &node_ids)?;
-    let spans = load_spans::<Node, Pt>(
-        txn,
-        &node_ids,
-        |n| n.pos,
-        &current,
-        |v, _| v,
-        |id, last| !nodes.contains_key(&id) && since.get(&id).is_some_and(|s| last <= *s),
-    )?;
+    let spans = changed_node_spans(txn, &since, nodes)?;
+    write_way_history(txn, work, &cells, &spans)
+}
+
+fn write_way_history(
+    txn: &mut WriteTxn,
+    work: Vec<History<Way>>,
+    cells: &HashMap<Id, Vec<(Cell, Stamp)>>,
+    spans: &HashMap<Id, Spans<Pt>>,
+) -> Result<HashMap<Id, Stamp>> {
     let mut ed: ChunkEditor<AtticRec<Way>> = ChunkEditor::new(Table::Attic(Kind::Way));
     let mut rewound = HashMap::new();
     let (mut placed, mut logged) = (Vec::new(), Vec::new());
     let mut held = 0;
-    for (id, late, st, dels) in work {
-        if let Some((at, version)) = late {
+    for change in work {
+        let id = change.id;
+        if let Some((at, version)) = change.late {
             rewind(txn, &mut ed, id, cells.get(&id), at, version)?;
             rewound.insert(id, at);
         }
         way_states(
-            &st,
-            &dels,
+            &change.stretches,
+            &change.deletions,
             latest_cell(cells.get(&id)),
-            &spans,
+            spans,
             &mut placed,
             &mut logged,
         );
@@ -715,7 +725,7 @@ fn attic_rels(
 
 fn write_relation_history(
     txn: &mut WriteTxn,
-    work: Vec<RelationHistory>,
+    work: Vec<History<Relation>>,
     cells: &HashMap<Id, Vec<(Cell, Stamp)>>,
     nspans: &HashMap<Id, Spans<Pt>>,
     wspans: &HashMap<Id, Spans<WayShape>>,
@@ -740,10 +750,10 @@ fn write_relation_history(
     ed.flush(txn)
 }
 
-struct RelationHistory {
+struct History<T> {
     id: Id,
     late: Option<(Stamp, u32)>,
-    stretches: Vec<Stretch<Relation>>,
+    stretches: Vec<Stretch<T>>,
     deletions: Vec<(usize, Stamp, Meta)>,
 }
 
@@ -752,7 +762,7 @@ fn relation_history(
     mut row: Option<(Relation, Meta, Stamp)>,
     versions: &[Change],
     rewound_ways: &HashMap<Id, Stamp>,
-) -> RelationHistory {
+) -> History<Relation> {
     let mut late = late_version(&row, versions);
     if late.is_some() {
         row = None;
@@ -780,7 +790,7 @@ fn relation_history(
             None
         }
     });
-    RelationHistory {
+    History {
         id,
         late,
         stretches: st,
@@ -788,14 +798,10 @@ fn relation_history(
     }
 }
 
-impl RelationHistory {
+impl History<Relation> {
     fn note_members(&self, nsince: &mut HashMap<Id, Stamp>, wsince: &mut HashMap<Id, Stamp>) {
         for s in &self.stretches {
-            let start = if s.old && self.late.is_none() {
-                s.start
-            } else {
-                0
-            };
+            let start = s.member_start(self.late);
             for m in &s.elem.members {
                 match m.mtype {
                     ElemType::Node => note_use(nsince, m.id, start),
