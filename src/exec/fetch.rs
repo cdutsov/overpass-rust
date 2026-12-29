@@ -1853,110 +1853,106 @@ impl<'s> Fetch<'s> {
         visit: &mut impl FnMut() -> bool,
         push: &mut impl FnMut(Cell, &[Id]) -> Result<Scan>,
     ) -> Result<()> {
-        // Value test for regexes: values failing it are skipped as a whole.
-        let pairs = match f {
-            TagFilter::Regex { re, neg: false, .. } => FirstPairs::of(re),
-            TagFilter::KeyRegex { value, .. } => FirstPairs::of(value),
-            _ => None,
-        };
-        let value_test =
-            |re: &super::filter::Ere, val: &[u8]| value_passes(re, pairs.as_ref(), val);
-        let mut accept = |ok: bool| match (visit(), ok) {
-            (false, _) => Scan::Stop,
-            (true, true) => Scan::Next,
-            (true, false) => Scan::SkipValue,
-        };
-        match f {
-            // each value of a list is a step: a long one stops at the timeout
+        let (re, prefixes) = match f {
             TagFilter::Eq(k, vs) => {
-                let mut stopped = false;
-                for v in vs {
-                    if vs.len() > 1 {
-                        self.limits.check()?;
-                        if !visit() {
-                            break;
-                        }
-                    }
-                    self.snap
-                        .scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| {
-                            let r = push(cell, ids)?;
-                            stopped = r == Scan::Stop;
-                            Ok(r)
-                        })?;
-                    if stopped {
-                        break;
-                    }
-                }
-                Ok(())
+                return self.scan_equal(kind, index, k, vs, ranges, visit, push);
             }
-            TagFilter::HasKey(key) => {
-                let mut k = Vec::new();
-                crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(
-                    kind,
-                    index,
-                    &k,
-                    None,
-                    ranges,
-                    |_| accept(true),
-                    |_, cell, ids| push(cell, ids),
-                )?;
-                Ok(())
-            }
+            TagFilter::HasKey(_) => (None, None),
             TagFilter::Regex {
-                key,
                 re,
                 neg: false,
                 prefixes,
                 ..
-            } => {
-                let mut k = Vec::new();
-                crate::store::index_part(key, &mut k);
-                self.snap.scan_tags_matching(
-                    kind,
-                    index,
-                    &k,
-                    prefixes.as_deref(),
-                    ranges,
-                    |val| accept(value_test(re, val)),
-                    |_, cell, ids| push(cell, ids),
-                )?;
-                Ok(())
-            }
+            } => (Some(re), prefixes.as_deref()),
             TagFilter::KeyRegex {
-                key,
                 value,
                 value_prefixes,
-            } => {
-                for k in self.snap.tag_keys(kind, index)? {
-                    // Truncated or hashed keys cannot be tested here: take all
-                    // their entries and verify on the elements.
-                    let truncated = k.contains(&1);
-                    if !truncated && !std::str::from_utf8(&k).is_ok_and(|ks| key.is_match(ks)) {
-                        continue;
+                ..
+            } => (Some(value), value_prefixes.as_deref()),
+            _ => return Ok(()),
+        };
+        let pairs = re.and_then(FirstPairs::of);
+        self.scan_keys(kind, index, f, |k, truncated| {
+            self.snap.scan_tags_matching(
+                kind,
+                index,
+                k,
+                if truncated { None } else { prefixes },
+                ranges,
+                |val| {
+                    let ok = truncated || re.is_none_or(|r| value_passes(r, pairs.as_ref(), val));
+                    match (visit(), ok) {
+                        (false, _) => Scan::Stop,
+                        (true, true) => Scan::Next,
+                        (true, false) => Scan::SkipValue,
                     }
-                    let prefixes = if truncated {
-                        None
-                    } else {
-                        value_prefixes.as_deref()
-                    };
-                    let r = self.snap.scan_tags_matching(
-                        kind,
-                        index,
-                        &k,
-                        prefixes,
-                        ranges,
-                        |val| accept(truncated || value_test(value, val)),
-                        |_, cell, ids| push(cell, ids),
-                    )?;
-                    if r == Scan::Stop {
-                        break;
-                    }
-                }
-                Ok(())
+                },
+                |_, cell, ids| push(cell, ids),
+            )
+        })
+    }
+
+    fn scan_keys(
+        &self,
+        kind: Kind,
+        index: Index,
+        f: &TagFilter,
+        mut scan: impl FnMut(&[u8], bool) -> Result<Scan>,
+    ) -> Result<()> {
+        let key = match f {
+            TagFilter::KeyRegex { key, .. } => key,
+            TagFilter::HasKey(key) | TagFilter::Regex { key, .. } => {
+                let mut k = Vec::new();
+                crate::store::index_part(key, &mut k);
+                return scan(&k, false).map(|_| ());
             }
-            _ => Ok(()),
+            _ => unreachable!(),
+        };
+        for k in self.snap.tag_keys(kind, index)? {
+            // Truncated or hashed keys cannot be tested here: take all
+            // their entries and verify on the elements.
+            let truncated = k.contains(&1);
+            if !truncated && !std::str::from_utf8(&k).is_ok_and(|ks| key.is_match(ks)) {
+                continue;
+            }
+
+            if scan(&k, truncated)? == Scan::Stop {
+                break;
+            }
         }
+        Ok(())
+    }
+
+    fn scan_equal(
+        &self,
+        kind: Kind,
+        index: Index,
+        k: &str,
+        vs: &[String],
+        ranges: Option<&[CodeRange]>,
+        visit: &mut impl FnMut() -> bool,
+        push: &mut impl FnMut(Cell, &[Id]) -> Result<Scan>,
+    ) -> Result<()> {
+        // Count each value as a step so a long list stops at the timeout.
+        let mut stopped = false;
+        for v in vs {
+            if vs.len() > 1 {
+                self.limits.check()?;
+                if !visit() {
+                    break;
+                }
+            }
+            self.snap
+                .scan_tags(kind, index, k, Some(v), ranges, |_, cell, ids| {
+                    let r = push(cell, ids)?;
+                    stopped = r == Scan::Stop;
+                    Ok(r)
+                })?;
+            if stopped {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Positions of nodes (missing nodes are absent from the map).
