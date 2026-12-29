@@ -530,105 +530,8 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         let scope = self.eng.f.limits.mem_scope();
         let g = match el {
             El::N(n) => DGeom::Point((n.pos.lat(), n.pos.lon())),
-            El::W(w) => {
-                let pos = self.eng.f.node_positions(&w.nodes)?;
-                let pts: Vec<Option<LatLon>> = w
-                    .nodes
-                    .iter()
-                    .map(|n| pos.get(n).map(|p| (p.lat(), p.lon())))
-                    .collect();
-                if pts.iter().all(|p| p.is_some()) {
-                    DGeom::LineString(pts.into_iter().flatten().collect())
-                } else {
-                    DGeom::PartialWay(pts)
-                }
-            }
-            El::R(r) => {
-                let nids: Vec<Id> = r
-                    .members
-                    .iter()
-                    .filter(|m| m.mtype == ElemType::Node)
-                    .map(|m| m.id)
-                    .collect();
-                let wids: Vec<Id> = r
-                    .members
-                    .iter()
-                    .filter(|m| m.mtype == ElemType::Way)
-                    .map(|m| m.id)
-                    .collect();
-                let npos = self.eng.f.node_positions(&nids)?;
-                let ways: FxHashMap<Id, Rc<Way>> = {
-                    let cache = self.way_cache.borrow();
-                    let missing: Vec<Id> = wids
-                        .iter()
-                        .filter(|id| !cache.contains_key(id))
-                        .copied()
-                        .collect();
-                    let mut ways: FxHashMap<Id, Rc<Way>> = wids
-                        .iter()
-                        .filter_map(|id| cache.get(id).map(|w| (*id, w.clone())))
-                        .collect();
-                    drop(cache);
-                    for w in self.eng.f.by_ids::<Way>(&missing)? {
-                        ways.insert(w.id, Rc::new(w));
-                    }
-                    ways
-                };
-                let all_nd: Vec<Id> = ways
-                    .values()
-                    .flat_map(|w| w.nodes.iter().copied())
-                    .collect();
-                let wpos = self.eng.f.node_positions(&all_nd)?;
-                let lists: Vec<Vec<Option<LatLon>>> = r
-                    .members
-                    .iter()
-                    .map(|m| match m.mtype {
-                        ElemType::Node => vec![npos.get(&m.id).map(|p| (p.lat(), p.lon()))],
-                        ElemType::Way => match ways.get(&m.id) {
-                            Some(w) => w
-                                .nodes
-                                .iter()
-                                .map(|n| wpos.get(n).map(|p| (p.lat(), p.lon())))
-                                .collect(),
-                            None => vec![],
-                        },
-                        _ => vec![],
-                    })
-                    .collect();
-                let complete = lists
-                    .iter()
-                    .all(|l| !l.is_empty() && l.iter().all(|p| p.is_some()));
-                if complete {
-                    DGeom::Collection(
-                        lists
-                            .into_iter()
-                            .map(|l| {
-                                let pts: Vec<LatLon> = l.into_iter().flatten().collect();
-                                if pts.len() == 1 {
-                                    DGeom::Point(pts[0])
-                                } else {
-                                    DGeom::LineString(pts)
-                                }
-                            })
-                            .collect(),
-                    )
-                } else {
-                    DGeom::PartialRel(
-                        lists
-                            .into_iter()
-                            .map(|l| {
-                                if l.is_empty() {
-                                    DGeom::Null
-                                } else if l.len() == 1 && l[0].is_some() {
-                                    DGeom::Point(l[0].unwrap())
-                                } else {
-                                    DGeom::PartialWay(l)
-                                }
-                            })
-                            .collect(),
-                    )
-                }
-            }
+            El::W(w) => self.way_geom(w)?,
+            El::R(r) => self.relation_geom(r)?,
             El::A(_) => DGeom::Null,
             El::D(d) => d.geom.clone().unwrap_or(DGeom::Null),
         };
@@ -636,6 +539,67 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
         self.hold(48 + 24 * g.points() as u64)?;
         self.geom_cache.borrow_mut().insert(key, g.clone());
         Ok(g)
+    }
+
+    fn way_geom(&self, w: &Way) -> Result<DGeom> {
+        let pos = self.eng.f.node_positions(&w.nodes)?;
+        let pts = way_points(w, &pos);
+        Ok(if pts.iter().all(Option::is_some) {
+            DGeom::LineString(pts.into_iter().flatten().collect())
+        } else {
+            DGeom::PartialWay(pts)
+        })
+    }
+
+    fn member_ways(&self, wids: &[Id]) -> Result<FxHashMap<Id, Rc<Way>>> {
+        let cache = self.way_cache.borrow();
+        let mut ways = FxHashMap::default();
+        let mut missing = Vec::new();
+        for &id in wids {
+            match cache.get(&id) {
+                Some(way) => {
+                    ways.insert(id, way.clone());
+                }
+                None => missing.push(id),
+            }
+        }
+        drop(cache);
+        for w in self.eng.f.by_ids::<Way>(&missing)? {
+            ways.insert(w.id, Rc::new(w));
+        }
+        Ok(ways)
+    }
+
+    fn relation_geom(&self, r: &Relation) -> Result<DGeom> {
+        let ids = |kind| {
+            r.members
+                .iter()
+                .filter(|m| m.mtype == kind)
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        let nids = ids(ElemType::Node);
+        let wids = ids(ElemType::Way);
+        let npos = self.eng.f.node_positions(&nids)?;
+        let ways = self.member_ways(&wids)?;
+        let all_nd: Vec<Id> = ways
+            .values()
+            .flat_map(|w| w.nodes.iter().copied())
+            .collect();
+        let wpos = self.eng.f.node_positions(&all_nd)?;
+        let lists: Vec<Vec<Option<LatLon>>> = r
+            .members
+            .iter()
+            .map(|m| match m.mtype {
+                ElemType::Node => vec![npos.get(&m.id).map(|p| (p.lat(), p.lon()))],
+                ElemType::Way => match ways.get(&m.id) {
+                    Some(w) => way_points(w, &wpos),
+                    None => vec![],
+                },
+                _ => vec![],
+            })
+            .collect();
+        Ok(relation_collection(lists))
     }
 
     /// `lat()` and `lon()` of a node as the numbers their printed forms
@@ -1285,6 +1249,33 @@ fn number_string(v: &str, abs: bool) -> String {
     }
 }
 
+fn way_points(w: &Way, pos: &FxHashMap<Id, crate::geo::Pt>) -> Vec<Option<LatLon>> {
+    w.nodes
+        .iter()
+        .map(|n| pos.get(n).map(|p| (p.lat(), p.lon())))
+        .collect()
+}
+
+fn relation_collection(lists: Vec<Vec<Option<LatLon>>>) -> DGeom {
+    let complete = lists
+        .iter()
+        .all(|l| !l.is_empty() && l.iter().all(Option::is_some));
+    let members = lists
+        .into_iter()
+        .map(|l| match l.as_slice() {
+            [] => DGeom::Null,
+            [Some(p)] => DGeom::Point(*p),
+            _ if complete => DGeom::LineString(l.into_iter().flatten().collect()),
+            _ => DGeom::PartialWay(l),
+        })
+        .collect();
+    if complete {
+        DGeom::Collection(members)
+    } else {
+        DGeom::PartialRel(members)
+    }
+}
+
 fn geometry_function(name: &str, gs: &[DGeom]) -> Option<DGeom> {
     Some(match name {
         "lstr" => DGeom::LineString(gs.iter().filter_map(|g| g.center()).collect()),
@@ -1430,47 +1421,32 @@ fn sum<'a>(vals: impl Iterator<Item = &'a str> + Clone) -> String {
 /// `min`/`max` state machine (docs/spec/evaluators.md §9.2). `start_int`
 /// skips the initial "void" state as `lrs_min`/`lrs_max` do.
 fn min_max<'a>(vals: impl Iterator<Item = &'a str>, max: bool, start_int: bool) -> String {
-    let mut ty = if start_int { 1 } else { 0 }; // 0 void, 1 int, 2 double, 3 string
-    let mut l: i64 = if max { i64::MIN } else { i64::MAX };
-    let mut d: f64 = if max { -f64::MAX } else { f64::MAX };
-    let mut s = String::new();
-    for v in vals {
-        if ty == 0 {
-            ty = 1;
-        }
-        if ty <= 1 {
-            match int(v) {
-                Some(i) => l = if max { l.max(i) } else { l.min(i) },
-                None => ty = 2,
-            }
-        }
-        if ty <= 2 {
-            match dbl(v) {
-                Some(x) => {
-                    if max {
-                        if d < x {
-                            d = x
-                        }
-                    } else if x < d {
-                        d = x
-                    }
-                }
-                None => ty = 3,
-            }
-        }
-        if !v.is_empty()
-            && (s.is_empty()
-                || (max && v.as_bytes() > s.as_bytes())
-                || (!max && v.as_bytes() < s.as_bytes()))
-        {
-            s = v.to_string();
+    fn best<T: PartialOrd>(a: T, b: T, max: bool) -> T {
+        match max {
+            true if a < b => b,
+            false if b < a => b,
+            _ => a,
         }
     }
-    match ty {
-        0 => String::new(),
-        1 => i_str(l),
-        2 => g14(d),
-        _ => s,
+    // A later value can force a switch to doubles or strings. Keep the
+    // best value for each interpretation that still fits all inputs.
+    let mut whole = Some(if max { i64::MIN } else { i64::MAX });
+    let mut real = Some(if max { -f64::MAX } else { f64::MAX });
+    let mut text = None;
+    let mut seen = start_int;
+    for v in vals {
+        seen = true;
+        whole = whole.and_then(|a| int(v).map(|b| best(a, b, max)));
+        real = real.and_then(|a| dbl(v).map(|b| best(a, b, max)));
+        if !v.is_empty() {
+            text = Some(best(text.unwrap_or(v), v, max));
+        }
+    }
+    match (seen, whole, real) {
+        (false, _, _) => String::new(),
+        (_, _, None) => text.unwrap_or_default().to_owned(),
+        (_, Some(n), _) => i_str(n),
+        (_, _, Some(x)) => g14(x),
     }
 }
 
