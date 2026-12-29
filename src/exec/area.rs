@@ -736,21 +736,21 @@ impl AreaCtx {
     /// when its tile is not read yet.
     fn db_vertex_read(&self, v: IC) -> Option<bool> {
         let areas = self.db.blocks(areageom::block_tile(v.0, v.1))?;
-        for (_, blocks) in areas {
-            let mut st = 0u8;
-            for b in blocks {
-                let c = b.check(v.0, v.1);
-                if c == HIT {
-                    st = HIT;
-                    break;
+        Some(Self::vertex_inside(v, areas))
+    }
+
+    fn vertex_inside(v: IC, areas: &[(u32, Vec<Block>)]) -> bool {
+        areas.iter().any(|(_, blocks)| {
+            let mut status = 0;
+            for block in blocks {
+                let crossing = block.check(v.0, v.1);
+                if crossing == HIT {
+                    return false;
                 }
-                st ^= c;
+                status ^= crossing;
             }
-            if st & (TOGGLE_EAST | TOGGLE_WEST) != 0 {
-                return Some(true);
-            }
-        }
-        Some(false)
+            status & (TOGGLE_EAST | TOGGLE_WEST) != 0
+        })
     }
 
     /// Way test against the DB areas (C++ `collect_ways`, add_border = false).
@@ -778,47 +778,44 @@ impl AreaCtx {
             if areas.is_empty() {
                 continue;
             }
-            if let Some(vs) = verts.get(tile) {
-                for v in vs {
-                    for (_, blocks) in areas {
-                        let mut st = 0u8;
-                        for b in blocks {
-                            let c = b.check(v.0, v.1);
-                            if c == HIT {
-                                st = HIT;
-                                break;
-                            }
-                            st ^= c;
-                        }
-                        if st & (TOGGLE_EAST | TOGGLE_WEST) != 0 {
-                            return Some(true);
-                        }
-                    }
-                }
+            if verts
+                .get(tile)
+                .is_some_and(|vs| vs.iter().any(|&v| Self::vertex_inside(v, areas)))
+            {
+                return Some(true);
             }
-            let Some(ps) = pieces.get(tile) else { continue };
-            let mut scratch = Vec::new();
-            for piece in ps {
-                let local: Vec<(u32, u32)> = piece.iter().map(areageom::local).collect();
-                let mut status: BTreeMap<u32, u8> = BTreeMap::new();
-                for (aid, blocks) in areas {
-                    for b in blocks {
-                        let r = b.intersects_inner(&local, &mut scratch);
-                        if r == INTERSECT {
-                            return Some(true);
-                        } else if r == HIT {
-                            status.insert(*aid, HIT);
-                            break;
-                        }
-                        b.has_inner_points(&local, status.entry(*aid).or_insert(0));
-                    }
-                }
-                if status.values().any(|s| *s != 0 && s & HIT == 0) {
-                    return Some(true);
-                }
+            if pieces
+                .get(tile)
+                .is_some_and(|ps| Self::pieces_inside(ps, areas))
+            {
+                return Some(true);
             }
         }
         Some(false)
+    }
+
+    fn pieces_inside(pieces: &[Vec<IC>], areas: &[(u32, Vec<Block>)]) -> bool {
+        let mut scratch = Vec::new();
+        for piece in pieces {
+            let local: Vec<(u32, u32)> = piece.iter().map(areageom::local).collect();
+            let mut status: BTreeMap<u32, u8> = BTreeMap::new();
+            for (aid, blocks) in areas {
+                for b in blocks {
+                    let r = b.intersects_inner(&local, &mut scratch);
+                    if r == INTERSECT {
+                        return true;
+                    } else if r == HIT {
+                        status.insert(*aid, HIT);
+                        break;
+                    }
+                    b.has_inner_points(&local, status.entry(*aid).or_insert(0));
+                }
+            }
+            if status.values().any(|s| *s != 0 && s & HIT == 0) {
+                return true;
+            }
+        }
+        false
     }
 }
 
