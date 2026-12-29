@@ -127,12 +127,16 @@ fn hex(s: &str) -> Option<(f64, usize, bool)> {
     Some((v, 2 + len + exp.len(), v.is_infinite()))
 }
 
-fn decimal(s: &str) -> Option<(f64, usize, bool)> {
+pub(crate) fn decimal_prefix(s: &str) -> Option<(usize, usize)> {
     let mant = mantissa(s, 10);
     if mant == 0 {
         return None;
     }
-    let len = mant + exponent(&s[mant..], ['e', 'E']);
+    Some((mant, mant + exponent(&s[mant..], ['e', 'E'])))
+}
+
+fn decimal(s: &str) -> Option<(f64, usize, bool)> {
+    let (mant, len) = decimal_prefix(s)?;
     let v: f64 = s[..len].parse().ok()?;
     let tiny = v == 0.0 || v.is_subnormal();
     let erange = v.is_infinite() || (tiny && s[..mant].contains(|c: char| matches!(c, '1'..='9')));
