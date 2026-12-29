@@ -798,16 +798,12 @@ impl<W: Write> Printer<W> {
         }
     }
 
-    /// Print many elements; large batches are formatted in parallel, in
-    /// chunks of CHUNK elements (`exec::par_map`).
+    /// Print large batches in parallel unless the elements belong to a diff action.
     pub fn items(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32) -> io::Result<()> {
         if let Some(f) = &mut self.pbf {
             let mut done = 0;
             if list.len() >= 2 * pbf::BLOCK {
-                if !self.buf.is_empty() {
-                    self.w.write_all(&self.buf)?;
-                    self.buf.clear();
-                }
+                Self::drain_buffer(&mut self.w, &mut self.buf)?;
                 done = f.add_blocks(list, fl, |blob| self.w.write_all(&blob))?;
             }
             for (it, _, m) in &list[done..] {
@@ -815,18 +811,27 @@ impl<W: Write> Printer<W> {
             }
             return self.flush_if_big();
         }
-        const CHUNK: usize = 512;
-        if list.len() < 4 * CHUNK || self.action.is_some() {
+        if list.len() < 4 * Self::CHUNK || self.action.is_some() {
             for (it, g, m) in list {
                 self.item(it, fl, g, m.as_ref())?;
             }
             return Ok(());
         }
+        self.parallel_items(list, fl)
+    }
+
+    const CHUNK: usize = 512;
+
+    fn parallel_items(
+        &mut self,
+        list: &[(Item, GeomOut, Option<MetaOut>)],
+        fl: u32,
+    ) -> io::Result<()> {
         let json = matches!(self.fmt, OutFormat::Json);
         // each chunk with whether an element comes before it in the document
         let lead = !std::mem::replace(&mut self.first_elem, false);
         let chunks: Vec<(bool, &[(Item, GeomOut, Option<MetaOut>)])> = list
-            .chunks(CHUNK)
+            .chunks(Self::CHUNK)
             .enumerate()
             .map(|(i, c)| (i > 0 || lead, c))
             .collect();
@@ -860,24 +865,33 @@ impl<W: Write> Printer<W> {
             },
             |p| {
                 bytes += p.len();
-                if p.len() < 1 << 15 {
-                    buf.extend_from_slice(&p);
-                    if buf.len() >= 1 << 16 {
-                        w.write_all(buf)?;
-                        buf.clear();
-                    }
-                    return Ok(());
-                }
-                // a large part goes to the writer as it is, after what waits
-                if !buf.is_empty() {
-                    w.write_all(buf)?;
-                    buf.clear();
-                }
-                w.write_all(&p)
+                Self::write_chunk(w, buf, &p)
             },
         );
         *per_item = (bytes / list.len()).clamp(64, 1 << 16);
         r
+    }
+
+    fn write_chunk(w: &mut W, buf: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
+        if chunk.len() < 1 << 15 {
+            buf.extend_from_slice(chunk);
+            if buf.len() >= 1 << 16 {
+                w.write_all(buf)?;
+                buf.clear();
+            }
+            return Ok(());
+        }
+        // Write large chunks directly after the buffered output.
+        Self::drain_buffer(w, buf)?;
+        w.write_all(chunk)
+    }
+
+    fn drain_buffer(w: &mut W, buf: &mut Vec<u8>) -> io::Result<()> {
+        if !buf.is_empty() {
+            w.write_all(buf)?;
+            buf.clear();
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------ XML
