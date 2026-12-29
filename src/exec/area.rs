@@ -5,7 +5,7 @@ use super::Engine;
 use super::areageom::{
     self, Block, HIT, IC, INTERSECT, RelPos, TOGGLE_EAST, TOGGLE_WEST, Tilewise,
 };
-use super::eval::{Cx, El, Evaluator};
+use super::eval::{El, Evaluator};
 use super::fetch::{ranges_for, ranges_for_many};
 use super::query::Plan;
 use super::set::{Set, sort_dedup};
@@ -1245,32 +1245,43 @@ impl<'s, W: Write> Engine<'s, W> {
 
     /// DB areas of an `area` query (spatial clauses never filter areas).
     pub fn query_areas(&mut self, plan: &Plan) -> Result<Vec<Area>> {
-        // `(pivot)` and the recursion clauses give elements, never areas:
-        // without this, `area(pivot.a)` read every area of the database.
-        if !plan.newer.is_empty()
-            || !plan.users.is_empty()
-            || !plan.uids.is_empty()
-            || !plan.changed.is_empty()
-            || !plan.touched_users.is_empty()
-            || !plan.touched_uids.is_empty()
-            || !plan.pivots.is_empty()
-            || !plan.recurse_ops.is_empty()
-        {
+        if plan.excludes_areas() {
             return Ok(Vec::new());
         }
-        let mut cands: Vec<Area> = if let Some(ids) = &plan.ids {
+        let mut cands = self.area_candidates(plan)?;
+        for name in &plan.inputs {
+            let s = self.get(name);
+            let ids: FxHashSet<Id> = s.areas.iter().map(|a| a.id).collect();
+            cands.retain(|a| ids.contains(&a.id));
+        }
+        cands.retain(|a| plan.tags.iter().all(|t| t.matches(&a.tags)));
+        if !plan.ifs.is_empty() {
+            let ev = Evaluator::new(self);
+            let mut keep = Vec::with_capacity(cands.len());
+            for a in &cands {
+                keep.push(ev.passes(El::A(a), &plan.ifs)?);
+            }
+            let mut keep = keep.into_iter();
+            cands.retain(|_| keep.next().unwrap());
+        }
+        sort_dedup(&mut cands);
+        Ok(cands)
+    }
+
+    fn area_candidates(&mut self, plan: &Plan) -> Result<Vec<Area>> {
+        if let Some(ids) = &plan.ids {
             let ids: Vec<Id> = ids
                 .iter()
                 .copied()
                 .filter(|i| *i <= u32::MAX as u64)
                 .collect();
-            self.f.by_ids::<Area>(&ids)?
+            self.f.by_ids::<Area>(&ids)
         } else if let Some(first) = plan.inputs.first() {
-            self.get(first).areas.clone()
+            Ok(self.get(first).areas.clone())
         } else if let Some((pairs, read)) = self.indexed_candidates(Kind::Area, plan, None)? {
             #[cfg(test)]
             AREA_SOURCE.set(Some(read[0].clone()));
-            self.at_tagged::<Area>(plan, pairs, &read)?
+            self.at_tagged::<Area>(plan, pairs, &read)
         } else if let Some(t) = plan
             .tags
             .iter()
@@ -1280,47 +1291,10 @@ impl<'s, W: Write> Engine<'s, W> {
             #[cfg(test)]
             AREA_SOURCE.set(Some(t.clone()));
             let pairs = self.f.tag_candidates(Kind::Area, t, None)?;
-            self.at_tagged::<Area>(plan, pairs, &[t])?
+            self.at_tagged::<Area>(plan, pairs, &[t])
         } else {
-            self.f.all::<Area>(|_| true)?
-        };
-        for name in &plan.inputs {
-            let s = self.get(name);
-            let ids: FxHashSet<Id> = s.areas.iter().map(|a| a.id).collect();
-            cands.retain(|a| ids.contains(&a.id));
+            self.f.all::<Area>(|_| true)
         }
-        cands.retain(|a| plan.tags.iter().all(|t| t.matches(&a.tags)));
-        if !plan.ifs.is_empty() {
-            let keep: Vec<bool> = {
-                let ev = Evaluator::new(self);
-                let mut keep = Vec::with_capacity(cands.len());
-                for a in &cands {
-                    let mut ok = true;
-                    for e in &plan.ifs {
-                        if !super::eval::num::truthy(&ev.s(
-                            e,
-                            Cx {
-                                el: Some(El::A(a)),
-                                pos: None,
-                                key: None,
-                            },
-                        )?) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    keep.push(ok);
-                }
-                keep
-            };
-            let mut i = 0;
-            cands.retain(|_| {
-                i += 1;
-                keep[i - 1]
-            });
-        }
-        sort_dedup(&mut cands);
-        Ok(cands)
     }
 
     pub fn is_in(&mut self, input: &str, coord: Option<(f64, f64)>) -> Result<Set> {

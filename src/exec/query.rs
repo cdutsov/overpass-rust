@@ -139,6 +139,15 @@ impl Plan {
         !self.touched_users.is_empty() || !self.touched_uids.is_empty()
     }
 
+    pub(super) fn excludes_areas(&self) -> bool {
+        // Pivot and recursion clauses select elements, never areas.
+        self.tests_meta()
+            || self.tests_touched()
+            || !self.changed.is_empty()
+            || !self.pivots.is_empty()
+            || !self.recurse_ops.is_empty()
+    }
+
     // An (if:) that needs neither geometry nor meta data is cheaper than
     // spatial tests. Run it first when it can save those tests.
     fn early_ifs(&self) -> bool {

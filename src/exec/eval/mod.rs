@@ -752,21 +752,54 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             (None, Some(r)) => (lit(a)?, r),
             _ => return None,
         };
-        use std::cmp::Ordering::*;
-        Some(match (op, l.partial_cmp(&r)) {
-            (_, None) => op == BinOp::Ne,
-            (BinOp::Eq, Some(o)) => o == Equal,
-            (BinOp::Ne, Some(o)) => o != Equal,
-            (BinOp::Lt, Some(o)) => o == Less,
-            (BinOp::Le, Some(o)) => o != Greater,
-            (BinOp::Gt, Some(o)) => o == Greater,
-            (_, Some(o)) => o != Less,
-        })
+        Some(compare(op, l, r))
     }
 
     /// Evaluate to a string; null tasks become "".
     pub fn s(&self, e: &Expr, cx: Cx) -> Result<String> {
         Ok(self.eval(e, cx)?.map(V::into_string).unwrap_or_default())
+    }
+
+    pub(super) fn passes(&self, el: El, exprs: &[Expr]) -> Result<bool> {
+        let cx = Cx {
+            el: Some(el),
+            pos: None,
+            key: None,
+        };
+        for e in exprs {
+            if !truthy(&self.s(e, cx)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn generic_tags(
+        &self,
+        from: Option<&str>,
+        value: &Expr,
+        cx: Cx,
+        declared: &[&str],
+        tags: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        let mut emit = |k: &str| -> Result<()> {
+            if !declared.contains(&k)
+                && let Some(v) = self.eval(value, Cx { key: Some(k), ..cx })?
+            {
+                tags.push((k.to_owned(), v.into_string()));
+            }
+            Ok(())
+        };
+        if let Some(set) = from {
+            for k in self.keys_of_set(set).iter() {
+                emit(k)?;
+            }
+        } else if let Some(e) = cx.el {
+            for k in e.keys() {
+                emit(k)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn eval(&self, e: &Expr, cx: Cx) -> Result<Option<V>> {
@@ -1266,52 +1299,67 @@ fn geometry_function(name: &str, gs: &[DGeom]) -> Option<DGeom> {
     })
 }
 
+fn declared_keys(entries: &[MakeEntry]) -> Vec<&str> {
+    entries
+        .iter()
+        .filter_map(|e| match &e.key {
+            MakeKey::Tag(k) | MakeKey::Remove(k) => Some(k.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Binary operators (docs/spec/evaluators.md §4).
 pub fn binary(op: BinOp, l: &str, r: &str) -> String {
-    let b = |x: bool| if x { "1".to_string() } else { "0".to_string() };
-    match op {
-        BinOp::And => b(truthy(l) && truthy(r)),
-        BinOp::Or => b(truthy(l) || truthy(r)),
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-            let ord = match (int(l), int(r)) {
-                (Some(a), Some(c)) => Some(a.cmp(&c)),
-                _ => match (dbl(l), dbl(r)) {
-                    (Some(a), Some(c)) => a.partial_cmp(&c),
-                    _ => Some(l.as_bytes().cmp(r.as_bytes())),
-                },
-            };
-            use std::cmp::Ordering::*;
-            b(match (op, ord) {
-                (_, None) => op == BinOp::Ne,
-                (BinOp::Eq, Some(o)) => o == Equal,
-                (BinOp::Ne, Some(o)) => o != Equal,
-                (BinOp::Lt, Some(o)) => o == Less,
-                (BinOp::Le, Some(o)) => o != Greater,
-                (BinOp::Gt, Some(o)) => o == Greater,
-                (BinOp::Ge, Some(o)) => o != Less,
-                _ => false,
-            })
-        }
-        BinOp::Add | BinOp::Sub | BinOp::Mul => match (int(l), int(r)) {
-            (Some(a), Some(c)) => i_str(match op {
-                BinOp::Add => a.wrapping_add(c),
-                BinOp::Sub => a.wrapping_sub(c),
-                _ => a.wrapping_mul(c),
-            }),
-            _ => match (dbl(l), dbl(r)) {
-                (Some(a), Some(c)) => g14(match op {
-                    BinOp::Add => a + c,
-                    BinOp::Sub => a - c,
-                    _ => a * c,
-                }),
-                _ if op == BinOp::Add => format!("{l}{r}"),
+    let result = match op {
+        BinOp::And => truthy(l) && truthy(r),
+        BinOp::Or => truthy(l) || truthy(r),
+        BinOp::Add | BinOp::Sub | BinOp::Mul => return arithmetic(op, l, r),
+        BinOp::Div => {
+            return match (dbl(l), dbl(r)) {
+                (Some(a), Some(b)) => g14(a / b),
                 _ => "NaN".into(),
+            };
+        }
+        _ => match (int(l), int(r)) {
+            (Some(a), Some(b)) => compare(op, a, b),
+            _ => match (dbl(l), dbl(r)) {
+                (Some(a), Some(b)) => compare(op, a, b),
+                _ => compare(op, l, r),
             },
         },
-        BinOp::Div => match (dbl(l), dbl(r)) {
-            (Some(a), Some(c)) => g14(a / c),
-            _ => "NaN".into(),
-        },
+    };
+    u8::from(result).to_string()
+}
+
+fn compare<T: PartialOrd>(op: BinOp, a: T, b: T) -> bool {
+    match op {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        BinOp::Lt => a < b,
+        BinOp::Le => a <= b,
+        BinOp::Gt => a > b,
+        BinOp::Ge => a >= b,
+        _ => unreachable!(),
+    }
+}
+
+fn arithmetic(op: BinOp, l: &str, r: &str) -> String {
+    if let (Some(a), Some(b)) = (int(l), int(r)) {
+        return i_str(match op {
+            BinOp::Add => a.wrapping_add(b),
+            BinOp::Sub => a.wrapping_sub(b),
+            _ => a.wrapping_mul(b),
+        });
+    }
+    match (dbl(l), dbl(r)) {
+        (Some(a), Some(b)) => g14(match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            _ => a * b,
+        }),
+        _ if op == BinOp::Add => format!("{l}{r}"),
+        _ => "NaN".into(),
     }
 }
 
@@ -1575,21 +1623,7 @@ impl<'s, W: Write> Engine<'s, W> {
             let mut keep = Vec::with_capacity(cands.len());
             for el in &els {
                 ev.tick()?;
-                let mut ok = true;
-                for e in exprs {
-                    if !truthy(&ev.s(
-                        e,
-                        Cx {
-                            el: Some(*el),
-                            pos: None,
-                            key: None,
-                        },
-                    )?) {
-                        ok = false;
-                        break;
-                    }
-                }
-                keep.push(ok);
+                keep.push(ev.passes(*el, exprs)?);
             }
             keep
         };
@@ -1610,21 +1644,10 @@ impl<'s, W: Write> Engine<'s, W> {
         el: Option<El>,
         counter: &mut u64,
     ) -> Result<Derived> {
-        let mut d = Derived {
-            tname: name.into(),
-            id: 0,
-            tags: Default::default(),
-            geom: None,
-        };
-        let mut tags: Vec<(String, String)> = Vec::new();
-        let mut id_set = false;
-        let declared: Vec<&str> = entries
-            .iter()
-            .filter_map(|e| match &e.key {
-                MakeKey::Tag(k) | MakeKey::Remove(k) => Some(k.as_str()),
-                _ => None,
-            })
-            .collect();
+        let mut tags = Vec::new();
+        let mut id = None;
+        let mut geom = None;
+        let declared = declared_keys(entries);
         let cx = Cx {
             el,
             pos: None,
@@ -1633,52 +1656,29 @@ impl<'s, W: Write> Engine<'s, W> {
         for entry in entries {
             let Some(value) = &entry.value else { continue };
             match &entry.key {
-                MakeKey::Tag(k) => {
-                    if let Some(v) = ev.eval(value, cx)? {
-                        tags.push((k.clone(), v.into_string()));
-                    }
-                }
-                MakeKey::Remove(_) => {}
-                MakeKey::Id => {
-                    if let Some(v) = ev.eval(value, cx)? {
-                        if let Some(i) = int(&v.into_string()) {
-                            d.id = i as u64;
-                            id_set = true;
-                        }
-                    }
-                }
-                MakeKey::Geom => {
-                    if let Some(V::G(g)) = ev.eval(value, cx)? {
-                        d.geom = Some(g);
-                    }
-                }
+                MakeKey::Remove(_) => continue,
                 MakeKey::Generic { from } => {
-                    let mut emit = |k: &str| -> Result<()> {
-                        if !declared.contains(&k)
-                            && let Some(v) = ev.eval(value, Cx { key: Some(k), ..cx })?
-                        {
-                            tags.push((k.to_owned(), v.into_string()));
-                        }
-                        Ok(())
-                    };
-                    if let Some(set) = from {
-                        for k in ev.keys_of_set(set).iter() {
-                            emit(k)?;
-                        }
-                    } else if let Some(e) = el {
-                        for k in e.keys() {
-                            emit(k)?;
-                        }
-                    }
+                    ev.generic_tags(from.as_deref(), value, cx, &declared, &mut tags)?;
+                    continue;
                 }
+                _ => {}
+            }
+            match (&entry.key, ev.eval(value, cx)?) {
+                (MakeKey::Tag(k), Some(v)) => tags.push((k.clone(), v.into_string())),
+                (MakeKey::Id, Some(v)) => id = int(&v.into_string()).map(|i| i as u64).or(id),
+                (MakeKey::Geom, Some(V::G(g))) => geom = Some(g),
+                _ => {}
             }
         }
-        if !id_set {
-            *counter += 1;
-            d.id = *counter;
-        }
-        d.tags = std::sync::Arc::new(tags);
-        Ok(d)
+        Ok(Derived {
+            tname: name.into(),
+            id: id.unwrap_or_else(|| {
+                *counter += 1;
+                *counter
+            }),
+            tags: std::sync::Arc::new(tags),
+            geom,
+        })
     }
 
     pub fn make(&mut self, name: &str, entries: &[MakeEntry]) -> Result<Set> {
