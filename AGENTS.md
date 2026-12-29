@@ -63,7 +63,8 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 ## Rules for the code
 
 - Parallel work inside a query goes through `par_run`, `par_map` or `par_parts` in `src/exec/mod.rs`, never
-  through rayon directly. They let a light query run beside a heavy one.
+  through rayon directly. They let a light query run beside a heavy one. Index reads that wait for the disk go
+  through `Snapshot::with_siblings`.
 - Long loops in the query engine call `Engine::check`, so that a timeout or a disconnected client stops the
   query. Code that collects much data also calls `Engine::check_memory`.
 - A change to the stored encoding makes existing databases unreadable, and importing the planet again takes

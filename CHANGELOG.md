@@ -11,6 +11,11 @@ work with overpass-rust; the README lists where the answers differ.
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 
+### Changed
+
+- Queries that read an index from disk reuse their threads. Version 0.5.0
+  started new ones for each lookup.
+
 ## 0.5.0 (2026-12-28)
 
 ### New

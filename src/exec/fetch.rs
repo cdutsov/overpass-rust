@@ -23,7 +23,7 @@ const PAR_THRESHOLD: usize = 8;
 
 /// Threads of a tag index scan over a key with many values: they mostly
 /// wait for the disk.
-const SCAN_THREADS: usize = 8;
+const SCAN_THREADS: usize = crate::store::LOOKUP_THREADS;
 
 /// Values of a key above which its tag index scan runs on `SCAN_THREADS`
 /// threads (`tag_candidates_par`).
