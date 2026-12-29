@@ -140,10 +140,113 @@ fn parse_tree(src: &str) -> Result<Vec<El>> {
     let offset = line_offset(src);
     let decl = src.starts_with("<?xml");
     let has_root = usize::from(!decl) == offset;
+    let mut line_at = xml_lines(src, offset);
+    let mut reader = Reader::from_str(src);
+    reader.config_mut().trim_text(true);
+    let mut stack: Vec<El> = vec![El {
+        name: String::new(),
+        attrs: vec![],
+        children: vec![],
+        line: 1,
+    }];
+
+    loop {
+        let line = line_at(reader.buffer_position() as usize);
+        let event = reader.read_event().map_err(|e| xml_error(e, line))?;
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        if matches!(event, Event::Start(_) | Event::Empty(_)) {
+            check_root(&stack, has_root, line)?;
+        }
+        read_element(&mut stack, event, line)?;
+    }
+    while stack.len() > 1 {
+        let el = stack.pop().unwrap();
+        stack.last_mut().unwrap().children.push(el);
+    }
+    Ok(stack.pop().unwrap().children)
+}
+
+fn read_element(stack: &mut Vec<El>, event: Event, line: usize) -> Result<()> {
+    match event {
+        Event::Start(b) => {
+            // Both stmt and check_sets recurse over the elements.
+            if stack.len() > MAX_DEPTH {
+                bail!("line {line}: parse error: Nesting of statements is limited to 1023 levels")
+            }
+            stack.push(xml_element(&b, line)?);
+        }
+        Event::Empty(b) => {
+            stack
+                .last_mut()
+                .unwrap()
+                .children
+                .push(xml_element(&b, line)?);
+        }
+        Event::End(_) => {
+            let el = stack.pop().unwrap();
+            stack.last_mut().unwrap().children.push(el);
+        }
+        Event::Text(t) => check_text(&t, line)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_root(stack: &[El], has_root: bool, line: usize) -> Result<()> {
+    if has_root && stack.len() == 1 && !stack[0].children.is_empty() {
+        bail!("line {line}: parse error: junk after document element");
+    }
+    Ok(())
+}
+
+fn xml_error(e: quick_xml::Error, line: usize) -> anyhow::Error {
+    let msg = match e {
+        quick_xml::Error::IllFormed(_) => "mismatched tag",
+        quick_xml::Error::Escape(_) => "undefined entity",
+        _ => "not well-formed (invalid token)",
+    };
+    anyhow::anyhow!("line {line}: parse error: {msg}")
+}
+
+fn check_text(t: &quick_xml::events::BytesText, line: usize) -> Result<()> {
+    if t.unescape().is_err() {
+        bail!("line {line}: parse error: undefined entity");
+    }
+    if !t.iter().all(|b| b.is_ascii_whitespace()) {
+        bail!("line {line}: parse error: not well-formed (invalid token)");
+    }
+    Ok(())
+}
+
+fn xml_element(b: &BytesStart, line: usize) -> Result<El> {
+    let mut attrs = Vec::new();
+    for a in b.attributes() {
+        let a = a.map_err(|_| {
+            anyhow::anyhow!("line {line}: parse error: not well-formed (invalid token)")
+        })?;
+        let v = a
+            .unescape_value()
+            .map_err(|_| anyhow::anyhow!("line {line}: parse error: undefined entity"))?;
+        attrs.push((
+            String::from_utf8_lossy(a.key.as_ref()).into_owned(),
+            v.into_owned(),
+        ));
+    }
+    Ok(El {
+        name: String::from_utf8_lossy(b.name().as_ref()).into_owned(),
+        attrs,
+        children: vec![],
+        line,
+    })
+}
+
+fn xml_lines(src: &str, offset: usize) -> impl FnMut(usize) -> usize + '_ {
     // The reader stands before the whitespace that precedes an element.
     // Positions only grow: the line breaks are counted once.
     let (mut counted, mut breaks) = (0usize, 0usize);
-    let mut line_at = |pos: usize| {
+    move |pos: usize| {
         let b = src.as_bytes();
         let mut p = pos.min(b.len());
         while p < b.len() && b[p].is_ascii_whitespace() {
@@ -154,82 +257,7 @@ fn parse_tree(src: &str) -> Result<Vec<El>> {
             counted = p;
         }
         breaks + 1 + offset
-    };
-    let mut reader = Reader::from_str(src);
-    reader.config_mut().trim_text(true);
-    let mut stack: Vec<El> = vec![El {
-        name: String::new(),
-        attrs: vec![],
-        children: vec![],
-        line: 1,
-    }];
-    let mut root_closed = false;
-    let start = |b: &BytesStart, line: usize| -> Result<El> {
-        let mut attrs = Vec::new();
-        for a in b.attributes() {
-            let a = a.map_err(|_| {
-                anyhow::anyhow!("line {line}: parse error: not well-formed (invalid token)")
-            })?;
-            let v = a
-                .unescape_value()
-                .map_err(|_| anyhow::anyhow!("line {line}: parse error: undefined entity"))?;
-            attrs.push((
-                String::from_utf8_lossy(a.key.as_ref()).into_owned(),
-                v.into_owned(),
-            ));
-        }
-        Ok(El {
-            name: String::from_utf8_lossy(b.name().as_ref()).into_owned(),
-            attrs,
-            children: vec![],
-            line,
-        })
-    };
-    loop {
-        let pos = reader.buffer_position() as usize;
-        let ev = reader.read_event();
-        let line = line_at(pos);
-        if root_closed && has_root && matches!(ev, Ok(Event::Start(_) | Event::Empty(_))) {
-            bail!("line {line}: parse error: junk after document element");
-        }
-        match ev {
-            // `stmt` and `check_sets` recurse over the elements
-            Ok(Event::Start(_)) if stack.len() > MAX_DEPTH => {
-                bail!("line {line}: parse error: Nesting of statements is limited to 1023 levels")
-            }
-            Ok(Event::Start(b)) => stack.push(start(&b, line)?),
-            Ok(Event::Empty(b)) => {
-                let el = start(&b, line)?;
-                stack.last_mut().unwrap().children.push(el);
-                root_closed |= stack.len() == 1;
-            }
-            Ok(Event::End(_)) => {
-                let el = stack.pop().unwrap();
-                stack.last_mut().unwrap().children.push(el);
-                root_closed |= stack.len() == 1;
-            }
-            Ok(Event::Eof) => break,
-            Ok(Event::Text(t)) => {
-                if t.unescape().is_err() {
-                    bail!("line {line}: parse error: undefined entity");
-                }
-                if !t.iter().all(|b| b.is_ascii_whitespace()) {
-                    bail!("line {line}: parse error: not well-formed (invalid token)");
-                }
-            }
-            Ok(_) => {}
-            Err(quick_xml::Error::IllFormed(_)) => {
-                bail!("line {line}: parse error: mismatched tag")
-            }
-            Err(quick_xml::Error::Escape(_)) => bail!("line {line}: parse error: undefined entity"),
-            Err(_) => bail!("line {line}: parse error: not well-formed (invalid token)"),
-        }
     }
-    while stack.len() > 1 {
-        let el = stack.pop().unwrap();
-        stack.last_mut().unwrap().children.push(el);
-    }
-    Ok(stack.pop().unwrap().children)
 }
 
 /// Set names are copied into the QL text: only QL identifiers pass.
