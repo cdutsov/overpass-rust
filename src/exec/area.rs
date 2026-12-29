@@ -1125,30 +1125,6 @@ impl<'s, W: Write> Engine<'s, W> {
     /// elsewhere. The ways of the relations a member node decides are not
     /// read.
     pub fn area_keep_rels(&self, ctx: &AreaCtx, all_rels: &[&Relation]) -> Result<Vec<bool>> {
-        let members = |t: ElemType, rels: &[&Relation]| -> Vec<Id> {
-            let mut v: Vec<Id> = rels
-                .iter()
-                .flat_map(|r| r.members.iter())
-                .filter(|m| m.mtype == t)
-                .map(|m| m.id)
-                .collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
-        #[cfg(not(test))]
-        let keep = |c: Cell, ranges: &[CodeRange]| cell_in_ranges(c, ranges);
-        #[cfg(test)]
-        let keep = |c: Cell, ranges: &[CodeRange]| MEMBERS_ALL.get() || cell_in_ranges(c, ranges);
-        let near = |kind: Kind, ids: &[Id], ranges: &[CodeRange]| -> Result<Vec<(Cell, Id)>> {
-            Ok(self
-                .f
-                .candidate_cells(kind, ids)?
-                .into_iter()
-                .filter(|(_, c)| keep(*c, ranges))
-                .map(|(id, c)| (c, id))
-                .collect())
-        };
         // A relation with a member that has a place (`spatial`: a node, or a
         // way with all its nodes) whose stored box lies in node tiles inside
         // an area as a whole passes by that member, which is not read.
@@ -1162,31 +1138,88 @@ impl<'s, W: Write> Engine<'s, W> {
             .filter(|(_, w)| !**w)
             .map(|(r, _)| *r)
             .collect();
-        let rels = &rels[..];
+        let mut ok = self.rels_by_node(ctx, &rels)?;
+        self.rels_by_way(ctx, &rels, &mut ok)?;
+        let mut ok = ok.into_iter();
+        Ok(whole
+            .iter()
+            .map(|w| *w || ok.next().unwrap_or(false))
+            .collect())
+    }
+
+    fn near_members(
+        &self,
+        kind: Kind,
+        ids: &[Id],
+        ranges: &[CodeRange],
+    ) -> Result<Vec<(Cell, Id)>> {
+        #[cfg(not(test))]
+        let keep = |c: Cell, ranges: &[CodeRange]| cell_in_ranges(c, ranges);
+        #[cfg(test)]
+        let keep = |c: Cell, ranges: &[CodeRange]| MEMBERS_ALL.get() || cell_in_ranges(c, ranges);
+
+        Ok(self
+            .f
+            .candidate_cells(kind, ids)?
+            .into_iter()
+            .filter(|(_, c)| keep(*c, ranges))
+            .map(|(id, c)| (c, id))
+            .collect())
+    }
+
+    fn rels_by_node(&self, ctx: &AreaCtx, rels: &[&Relation]) -> Result<Vec<bool>> {
+        let mut ids: Vec<Id> = rels
+            .iter()
+            .flat_map(|r| &r.members)
+            .filter(|m| m.mtype == ElemType::Node)
+            .map(|m| m.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
         // A node passes only inside the rectangles of the areas.
-        let nids: Vec<Id> = near(
-            Kind::Node,
-            &members(ElemType::Node, rels),
-            &ctx.cell_ranges(Kind::Node),
-        )?
-        .into_iter()
-        .map(|(_, id)| id)
-        .collect();
-        let mut nok: FxHashSet<Id> = FxHashSet::default();
+        let nids: Vec<Id> = self
+            .near_members(Kind::Node, &ids, &ctx.cell_ranges(Kind::Node))?
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect();
+        let mut matching_nodes: FxHashSet<Id> = FxHashSet::default();
         for (id, p) in self.f.node_positions(&nids)? {
             let q = ic(p);
             if ctx.implicit.point(q.0, q.1, false) == RelPos::Inside
                 || self.db_point(ctx, q, false)?
             {
-                nok.insert(id);
+                matching_nodes.insert(id);
             }
         }
         let by_node = |r: &Relation| {
             r.members
                 .iter()
-                .any(|m| m.mtype == ElemType::Node && nok.contains(&m.id))
+                .any(|m| m.mtype == ElemType::Node && matching_nodes.contains(&m.id))
         };
-        let mut ok: Vec<bool> = rels.iter().map(|r| by_node(r)).collect();
+        Ok(rels.iter().map(|r| by_node(r)).collect())
+    }
+
+    fn ways_in_area(
+        &self,
+        ctx: &AreaCtx,
+        ids: &[Id],
+        way_ranges: &[CodeRange],
+    ) -> Result<FxHashSet<Id>> {
+        let ways = self
+            .f
+            .ways_untagged_at(self.near_members(Kind::Way, ids, way_ranges)?)?;
+        #[cfg(test)]
+        MEMBER_WAYS_READ.set(MEMBER_WAYS_READ.get() + ways.len());
+        let wrefs: Vec<&Way> = ways.iter().collect();
+        Ok(ways
+            .iter()
+            .zip(self.area_keep_ways(ctx, &wrefs)?)
+            .filter(|(_, ok)| *ok)
+            .map(|(w, _)| w.id)
+            .collect())
+    }
+
+    fn rels_by_way(&self, ctx: &AreaCtx, rels: &[&Relation], ok: &mut [bool]) -> Result<()> {
         let way_ranges = ctx.way_ranges();
         // The member ways in rounds: the first 8 of each relation, the next
         // 32, the next 128, then the rest, each round for the relations no
@@ -1196,13 +1229,12 @@ impl<'s, W: Write> Engine<'s, W> {
         fn way_members(r: &Relation) -> impl Iterator<Item = &Member> {
             r.members.iter().filter(|m| m.mtype == ElemType::Way)
         }
-        let (mut from, mut size) = (0usize, 8usize);
-        loop {
+        let mut from = 0;
+        for size in [8, 32, 128, usize::MAX] {
             self.check()?;
-            let upto = from.saturating_add(size);
             let mut more = false;
             let mut ids: Vec<Id> = Vec::new();
-            for (r, _) in rels.iter().zip(&ok).filter(|(_, done)| !**done) {
+            for (r, _) in rels.iter().zip(ok.iter()).filter(|(_, done)| !**done) {
                 let mut left = way_members(r).skip(from);
                 ids.extend(left.by_ref().take(size).map(|m| m.id));
                 more |= left.next().is_some();
@@ -1210,37 +1242,22 @@ impl<'s, W: Write> Engine<'s, W> {
             ids.sort_unstable();
             ids.dedup();
             if !ids.is_empty() {
-                let ways = self
-                    .f
-                    .ways_untagged_at(near(Kind::Way, &ids, &way_ranges)?)?;
-                #[cfg(test)]
-                MEMBER_WAYS_READ.set(MEMBER_WAYS_READ.get() + ways.len());
-                let wrefs: Vec<&Way> = ways.iter().collect();
-                let wok: FxHashSet<Id> = ways
-                    .iter()
-                    .zip(self.area_keep_ways(ctx, &wrefs)?)
-                    .filter(|(_, ok)| *ok)
-                    .map(|(w, _)| w.id)
-                    .collect();
-                if !wok.is_empty() {
+                let matching_ways = self.ways_in_area(ctx, &ids, &way_ranges)?;
+                if !matching_ways.is_empty() {
                     for (r, done) in rels.iter().zip(ok.iter_mut()).filter(|(_, done)| !**done) {
                         *done = way_members(r)
                             .skip(from)
                             .take(size)
-                            .any(|m| wok.contains(&m.id));
+                            .any(|m| matching_ways.contains(&m.id));
                     }
                 }
             }
             if !more {
                 break;
             }
-            (from, size) = (upto, if upto >= 168 { usize::MAX } else { size * 4 });
+            from += size;
         }
-        let mut ok = ok.into_iter();
-        Ok(whole
-            .iter()
-            .map(|w| *w || ok.next().unwrap_or(false))
-            .collect())
+        Ok(())
     }
 
     /// DB areas of an `area` query (spatial clauses never filter areas).
