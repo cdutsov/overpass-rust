@@ -2268,7 +2268,7 @@ impl<'s, W: Write> Engine<'s, W> {
         plan: &'p Plan,
     ) -> Result<(Vec<(Cell, Id)>, Vec<&'p TagFilter>)> {
         const NARROW: usize = 1_000;
-        const STEPS: usize = 8;
+        const STEPS: usize = 64;
 
         #[cfg(not(test))]
         let narrow = NARROW;
@@ -7794,6 +7794,8 @@ mod tests {
             ("[kind]", "[email]", 100),
             ("[kind~\"mon\"]", "[brand]", 40),
             ("[kind~\"^c\"]", "[brand!=Shell][email]", 100),
+            // many index steps for few candidates
+            ("[brand=Shell]", "[kind]", 20),
         ] {
             for region in ["", "(9,9,11,11)", "(10.045,9,10.095,11)"] {
                 let reference = output(
