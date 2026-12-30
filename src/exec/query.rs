@@ -6264,7 +6264,7 @@ mod tests {
     #[test]
     fn small_region_reads_the_index_for_a_rare_key() {
         let way = "<way id=\"5000\" {m}><nd ref=\"200001\"/><nd ref=\"200002\"/><tag k=\"rare\" v=\"some value\"/></way>\n";
-        let (db, dir) = tagged_grid_with("rare-key", way, "");
+        let (db, dir) = tagged_grid_with("small-rare-key", way, "");
         let bbox = "(48.847,2.347,48.853,2.353)";
         {
             let snap = db.snapshot().unwrap();
