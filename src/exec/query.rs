@@ -10,6 +10,7 @@ use super::fetch::{Fetch, Source, arc_ranges, ranges_for, ranges_near, tile_runs
 use super::filter::TagFilter;
 use super::geom::{
     AroundSource, EGeom, PolyTest, Polygon, RectPos, rel_geoms, rel_geoms_near, way_geoms,
+    way_geoms_near,
 };
 use super::set::Set;
 use super::{Abort, Engine};
@@ -312,6 +313,16 @@ impl QElem for Way {
     fn geoms(f: &Fetch, elems: &[&Self]) -> Result<Vec<EGeom>> {
         way_geoms(f, elems)
     }
+    fn bbox_geoms(f: &Fetch, elems: &[&Self], rects: &[Rect]) -> Result<Vec<EGeom>> {
+        Self::near_geoms(f, elems, &|b| rects.iter().any(|r| grow(r).intersects(b)))
+    }
+    fn near_geoms(f: &Fetch, elems: &[&Self], near: &dyn Fn(&Rect) -> bool) -> Result<Vec<EGeom>> {
+        #[cfg(test)]
+        if tests::NEAR_GEOMS_OFF.get() {
+            return way_geoms(f, elems);
+        }
+        way_geoms_near(f, elems, near)
+    }
     fn as_el(&self) -> super::eval::El<'_> {
         super::eval::El::W(self)
     }
@@ -565,6 +576,9 @@ impl<'a> Spatial<'a> {
     fn geometries<T: QElem>(&self, f: &Fetch, part: &[&T]) -> Result<Vec<EGeom>> {
         if self.only_bbox && self.bbox_rects.len() == 1 {
             T::bbox_geoms(f, part, &self.bbox_rects[0])
+        } else if T::KIND == Kind::Way && !self.plan.polys.is_empty() {
+            // the polygon test takes a way as a whole
+            T::geoms(f, part)
         } else if reduce_rel_geoms(self.plan) {
             T::near_geoms(f, part, &|b| self.near(b))
         } else {
@@ -1715,7 +1729,8 @@ impl<'s, W: Write> Engine<'s, W> {
         for part in close.chunks(geom_batch()) {
             self.check()?;
             let scope = self.f.limits.mem_scope();
-            let geoms = way_geoms(&self.f, part)?;
+            let refs: Vec<&Way> = part.iter().collect();
+            let geoms = Way::near_geoms(&self.f, &refs, &|b| src.near_box(&rects, &b.arc_box()))?;
             let pass = self.around_pass(src, r, &geoms)?;
             way_ids.extend(part.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id));
             drop(geoms);
@@ -4584,6 +4599,118 @@ mod tests {
         );
         assert_eq!(out.lines().collect::<Vec<_>>(), ["21"]);
         assert_eq!(super::super::geom::NEAR_WAYS_READ.get(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A way across the edge of a region is tested on its segments near the
+    /// region, with the answers of the whole way: random ways of short and
+    /// long segments, with missing nodes, a single node, nodes used twice, or
+    /// across the antimeridian. Only the nodes near the region are read.
+    #[test]
+    fn long_ways_read_the_nodes_near_the_region() {
+        use super::super::geom::WAY_NODES_READ;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % n
+        };
+        // 2,000 nodes in a row at 47.9, from 1.0 to 5.0, and two beside the
+        // antimeridian
+        let mut nodes = String::new();
+        for k in 0..2000 {
+            nodes += &format!(
+                "<node id=\"{}\" lat=\"47.9\" lon=\"{:.3}\" {{m}}/>\n",
+                200_000 + k,
+                1.0 + k as f64 * 0.002
+            );
+        }
+        nodes += "<node id=\"203000\" lat=\"10.0\" lon=\"179.99\" {m}/>\n<node id=\"203001\" lat=\"10.0\" lon=\"-179.99\" {m}/>\n";
+        let way = |id: usize, nodes: &[usize]| {
+            let nds: String = nodes.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
+            format!("<way id=\"{id}\" {{m}}>{nds}<tag k=\"long\" v=\"yes\"/></way>\n")
+        };
+        let mut ways = way(4000, &(200_000..202_000).collect::<Vec<_>>());
+        ways += &way(4001, &[203_000, 203_001]);
+        ways += &way(4002, &[466]);
+        for id in 4003..4200 {
+            let nds: Vec<usize> = (0..2 + rnd(12))
+                .map(|_| match rnd(40) {
+                    0 => 999_999,
+                    1..=4 => 200_000 + rnd(2000),
+                    5..=9 => 100_000 + rnd(40_000),
+                    _ => 1 + rnd(900),
+                })
+                .collect();
+            ways += &way(id, &nds);
+        }
+        let rels = relation(1, &[("way", 4000)], &[("route", "bus")])
+            + &relation(2, &[("way", 4100), ("node", 466)], &[("route", "bus")]);
+        let (db, dir) = osm_db("near-ways", &grid_osm_with(&nodes, &ways, &rels));
+        let c = "[out:csv(::type,::id;false)];";
+        let mut found = 0;
+        let mut same = |q: &str| {
+            let got = output(&db, q);
+            NEAR_GEOMS_OFF.set(true);
+            let full = output(&db, q);
+            NEAR_GEOMS_OFF.set(false);
+            assert_eq!(got, full, "{q}");
+            found += got.lines().count();
+        };
+        for k in 0..240 {
+            // on the grid of the nodes, or between them
+            let off = [0.0, 0.0003][k % 2];
+            let (lat, lon) = if k % 4 == 0 {
+                (47.9 - off, 1.0 + 0.002 * rnd(2000) as f64)
+            } else {
+                (
+                    48.82 + 0.002 * rnd(30) as f64 + off,
+                    2.32 + 0.002 * rnd(30) as f64,
+                )
+            };
+            let (h, w) = (0.002 * rnd(8) as f64, 0.002 * rnd(8) as f64);
+            let bbox = format!("({lat:.4},{lon:.4},{:.4},{:.4})", lat + h, lon + w);
+            let near = format!("(around:{},{lat:.4},{lon:.4})", [0, 50, 700, 3000][rnd(4)]);
+            let q = match k % 6 {
+                0 | 1 => format!("way{bbox}"),
+                2 | 3 => format!("wr{near}"),
+                4 => format!("way{bbox}{near}"),
+                _ => format!(
+                    "way(id:{});way(around:{})",
+                    1000 + rnd(30),
+                    [0, 300][rnd(2)]
+                ),
+            };
+            same(&format!("{c}{q};out ids;"));
+        }
+        for bbox in [
+            "(9.9,179.9,10.1,-179.9)",
+            "(9.9,179.9,10.1,180)",
+            "(9.9,-1,10.1,1)",
+        ] {
+            same(&format!("{c}way{bbox};out ids;"));
+        }
+        same(&format!("{c}way(around:2000,10,-179.999);out ids;"));
+        let edge = format!("{c}way(around:100,10,179.999);out ids;");
+        same(&edge);
+        assert_eq!(output(&db, &edge), "way\t4001\n");
+        same(&format!(
+            "{c}way(poly:\"48.83 2.33 48.87 2.33 48.85 2.37\");out ids;"
+        ));
+        assert!(found > 2000, "{found}");
+        for region in ["(47.899,3.0,47.901,3.004)", "(around:100,47.9,3.0)"] {
+            WAY_NODES_READ.set(0);
+            assert_eq!(
+                output(&db, &format!("{c}way(id:4000){region};out ids;")),
+                "way\t4000\n"
+            );
+            assert!(
+                (2..20).contains(&WAY_NODES_READ.get()),
+                "{region}: {}",
+                WAY_NODES_READ.get()
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

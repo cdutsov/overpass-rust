@@ -12,6 +12,8 @@ use std::borrow::Borrow;
 thread_local! {
     /// Member ways the last reduced relation geometry lookup decoded.
     pub(super) static NEAR_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Way nodes that `way_geoms_near` looked up since a test reset it.
+    pub(super) static WAY_NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Resolved geometry of an element for spatial tests.
@@ -20,7 +22,8 @@ pub enum EGeom {
     Point(Pt),
     /// Way vertices; `None` for nodes missing from the database.
     Line(Vec<Option<Pt>>),
-    /// Relation members with geometry: points and lines.
+    /// Relation members with geometry: points and lines. Also the parts of a
+    /// way (`way_geoms_near`).
     Multi {
         points: Vec<Pt>,
         lines: Vec<Vec<Option<Pt>>>,
@@ -118,6 +121,83 @@ pub fn way_geoms<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<Vec<EGeom>> {
                     .map(|n| pos.get(n).copied())
                     .collect(),
             )
+        })
+        .collect())
+}
+
+/// Way geometry for tests that pass when one segment passes (bbox, around):
+/// only the segments that `near` accepts, by the tiles of their ends. The
+/// other nodes are not read: a long road or boundary passes a small region
+/// with a few of its nodes.
+pub fn way_geoms_near<W: Borrow<Way>>(
+    f: &Fetch,
+    ways: &[W],
+    near: impl Fn(&Rect) -> bool,
+) -> Result<Vec<EGeom>> {
+    if f.time() != NOW {
+        return way_geoms(f, ways);
+    }
+    // a way smaller than a tile has its nodes in few tiles
+    let long = |w: &Way| {
+        !w.missing
+            && w.nodes.len() > 1
+            && !w.bbox.is_empty()
+            && (w.bbox.y1 - w.bbox.y0).max(w.bbox.x1 - w.bbox.x0) >> 16 > 0
+    };
+    let ids: Vec<Id> = ways
+        .iter()
+        .map(|w| w.borrow())
+        .filter(|w| long(w))
+        .flat_map(|w| w.nodes.iter().copied())
+        .collect();
+    let places = f.node_places(&ids)?;
+    // many segments lie in the same tiles
+    let mut tested: HashMap<Rect, bool> = HashMap::default();
+    let mut near = |a: &Rect, b: &Rect| {
+        let mut r = *a;
+        r.union(b);
+        *tested.entry(r).or_insert_with(|| r.may_cross() || near(&r))
+    };
+    // the nodes of each part, or None for the whole way
+    let mut wanted = Vec::new();
+    let mut parts: Vec<Option<Vec<&[Id]>>> = Vec::with_capacity(ways.len());
+    for (i, w) in ways.iter().enumerate() {
+        if i % 256 == 0 {
+            f.limits.check()?;
+        }
+        let w = w.borrow();
+        let at: Option<Vec<&Rect>> = w.nodes.iter().map(|n| places.get(n)).collect();
+        let cut = at.filter(|_| long(w)).map(|at| {
+            let hits: Vec<bool> = at.windows(2).map(|s| near(s[0], s[1])).collect();
+            let mut start = 0;
+            let mut cut = Vec::new();
+            for run in hits.chunk_by(|a, b| a == b) {
+                if run[0] {
+                    cut.push(&w.nodes[start..=start + run.len()]);
+                }
+                start += run.len();
+            }
+            cut
+        });
+        match &cut {
+            Some(cut) => wanted.extend(cut.iter().flat_map(|c| c.iter().copied())),
+            None => wanted.extend(w.nodes.iter().copied()),
+        }
+        parts.push(cut);
+    }
+    #[cfg(test)]
+    WAY_NODES_READ.set(WAY_NODES_READ.get() + wanted.len());
+    let pos = f.node_positions(&wanted)?;
+    let line = |ids: &[Id]| ids.iter().map(|n| pos.get(n).copied()).collect();
+    Ok(ways
+        .iter()
+        .zip(parts)
+        .map(|(w, cut)| match cut {
+            Some(cut) => EGeom::Multi {
+                points: Vec::new(),
+                lines: cut.into_iter().map(line).collect(),
+            },
+            None => EGeom::Line(line(&w.borrow().nodes)),
         })
         .collect())
 }
