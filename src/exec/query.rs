@@ -9272,8 +9272,8 @@ mod tests {
 
     // ---- reviewer rv-eval: randomised differentials (bounded, #[ignore]) ----
 
-    /// The node positions for the ways of several windows are read at once, and
-    /// that takes no more memory than there is.
+    /// The node positions for the ways of several windows are read at once, for
+    /// fewer windows when little memory is left.
     #[test]
     fn way_positions_are_read_for_several_windows() {
         use crate::exec::{fetch::POSITION_READS, print::POINTS_MAX};
