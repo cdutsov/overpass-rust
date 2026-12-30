@@ -1123,19 +1123,31 @@ impl<'s> Fetch<'s> {
             },
         )?;
         if self.in_attic::<T>()? {
-            self.keep_current_at(&mut out)?;
-            let at = self.time();
-            let chunks = self.snap.attic_chunks_in_ranges(T::KIND, ranges)?;
-            let states = par_flat_map(&self.limits, &chunks, |v| {
-                let mut es = T::attic_states(v, Pick::Cells(ranges), at, true)?;
-                es.retain(|e| keep(&e.0));
-                Ok(es)
-            })?;
-            out.extend(self.note_states(states));
+            self.states_in_ranges(&mut out, ranges, keep)?;
         }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
+    }
+
+    /// Turns the current elements stored in the ranges into those of the read
+    /// time: without the later ones, and with the attic states that pass `keep`.
+    fn states_in_ranges<T: Stored>(
+        &self,
+        rows: &mut Vec<T>,
+        ranges: &[CodeRange],
+        keep: impl Fn(&T) -> bool + Sync + Send,
+    ) -> Result<()> {
+        self.keep_current_at(rows)?;
+        let at = self.time();
+        let chunks = self.snap.attic_chunks_in_ranges(T::KIND, ranges)?;
+        let states = par_flat_map(&self.limits, &chunks, |v| {
+            let mut es = T::attic_states(v, Pick::Cells(ranges), at, true)?;
+            es.retain(|e| keep(&e.0));
+            Ok(es)
+        })?;
+        rows.extend(self.note_states(states));
+        Ok(())
     }
 
     /// The current elements in the given cell ranges whose meta data pass
@@ -1234,9 +1246,7 @@ impl<'s> Fetch<'s> {
         chunk: &(dyn Fn(&[u8]) -> bool + Sync),
         keep: &(dyn Fn(&Tags) -> bool + Sync),
     ) -> Result<Vec<T>> {
-        if self.in_attic::<T>()? {
-            return self.in_ranges(ranges, |e: &T| keep(e.tags()));
-        }
+        let historical = self.in_attic::<T>()?;
         let chunks = self.snap.chunks_in_ranges(T::KIND, ranges)?;
         let keys = required_keys(filters);
         // A required key lies in the key table of a chunk as its bytes: where
@@ -1261,6 +1271,9 @@ impl<'s> Fetch<'s> {
             |v| *v,
             |v| T::decode_where(v, Pick::Cells(ranges), test),
         )?;
+        if historical {
+            self.states_in_ranges(&mut out, ranges, |e: &T| keep(e.tags()))?;
+        }
         sort_by_id(&mut out);
         out.dedup_by_key(|e| e.id());
         Ok(out)
