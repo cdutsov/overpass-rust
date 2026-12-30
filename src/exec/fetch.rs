@@ -1899,8 +1899,10 @@ impl<'s> Fetch<'s> {
         f: &TagFilter,
         mut scan: impl FnMut(&[u8], bool) -> Result<Scan>,
     ) -> Result<()> {
-        let key = match f {
-            TagFilter::KeyRegex { key, .. } => key,
+        let (key, prefixes) = match f {
+            TagFilter::KeyRegex {
+                key, key_prefixes, ..
+            } => (key, key_prefixes.as_deref()),
             TagFilter::HasKey(key) | TagFilter::Regex { key, .. } => {
                 let mut k = Vec::new();
                 crate::store::index_part(key, &mut k);
@@ -1908,7 +1910,7 @@ impl<'s> Fetch<'s> {
             }
             _ => unreachable!(),
         };
-        for k in self.snap.tag_keys(kind, index)? {
+        for k in self.snap.tag_keys(kind, index, prefixes)? {
             // Truncated or hashed keys cannot be tested here: take all
             // their entries and verify on the elements.
             let truncated = k.contains(&1);

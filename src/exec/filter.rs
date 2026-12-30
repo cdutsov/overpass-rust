@@ -637,6 +637,8 @@ pub enum TagFilter {
         key: Ere,
         value: Ere,
         value_prefixes: Option<Vec<Vec<u8>>>,
+        /// Byte strings one of which every key that passes starts with.
+        key_prefixes: Option<Vec<Vec<u8>>>,
     },
     NotKeyRegex(Ere),
 }
@@ -684,10 +686,13 @@ impl TagFilter {
             Filter::KeyRegex { key, value, flags } => {
                 let value = compile_regex(value, *flags)?;
                 let value_prefixes = anchored_prefixes(&value);
+                let key = compile_regex(key, *flags)?;
+                let key_prefixes = anchored_prefixes(&key);
                 TagFilter::KeyRegex {
-                    key: compile_regex(key, *flags)?,
+                    key,
                     value,
                     value_prefixes,
+                    key_prefixes,
                 }
             }
             Filter::NotKeyRegex(key) => {
