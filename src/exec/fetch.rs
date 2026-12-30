@@ -583,26 +583,10 @@ const PREFETCH_BATCH: usize = 64 << 20;
 /// chunk that is not in the page cache costs one synchronous 4 KiB read per
 /// page when it is decoded; a query decoding chunks on one thread (busy
 /// server) then waits for each read in turn. With the hint the reads of a
-/// batch overlap. Chunks less than 64 KiB apart are joined into one call;
-/// pages that are cached cost a page cache lookup.
+/// batch overlap. Pages that are cached cost a page cache lookup.
 fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
-    const PAGE: usize = 4096;
-    const GAP: usize = 16 * PAGE;
-    let mut spans: Vec<(usize, usize)> = slices
-        .filter(|s| s.len() >= PAGE)
-        .map(|s| {
-            (
-                s.as_ptr() as usize & !(PAGE - 1),
-                s.as_ptr() as usize + s.len(),
-            )
-        })
-        .collect();
-    if spans.is_empty() {
-        return;
-    }
-    spans.sort_unstable();
-    // The hint only starts reads: a failure changes nothing but the speed.
-    let flush = |(a, b): (usize, usize)| {
+    for (a, b) in page_spans(slices.map(|s| (s.as_ptr() as usize, s.len()))) {
+        // The hint only starts reads: a failure changes nothing but the speed.
         // SAFETY: WILLNEED does not change what the memory holds, and the
         // kernel answers with an error for addresses that are not mapped.
         let _ = unsafe {
@@ -612,17 +596,27 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
                 rustix::mm::Advice::WillNeed,
             )
         };
-    };
-    let mut cur = spans[0];
-    for &(a, b) in &spans[1..] {
-        if a <= cur.1 + GAP {
-            cur.1 = cur.1.max(b);
-        } else {
-            flush(cur);
-            cur = (a, b);
-        }
     }
-    flush(cur);
+}
+
+/// The address ranges, from the start of a page, of values given by address
+/// and length. Values on adjacent pages share a range. A value under half a
+/// page is left out: it lies in the tree page that was just read.
+fn page_spans(values: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    const PAGE: usize = 4096;
+    let mut spans: Vec<(usize, usize)> = values
+        .filter(|v| v.1 >= PAGE / 2)
+        .map(|(a, len)| (a & !(PAGE - 1), a + len))
+        .collect();
+    spans.sort_unstable();
+    spans.dedup_by(|next, cur| {
+        let join = next.0 <= cur.1.next_multiple_of(PAGE);
+        if join {
+            cur.1 = cur.1.max(next.1);
+        }
+        join
+    });
+    spans
 }
 
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
@@ -2290,6 +2284,30 @@ impl<'s> Fetch<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the pages of the chunks are requested, not those between them.
+    #[test]
+    fn pages_between_chunks_are_not_requested() {
+        let page = 4096;
+        let at = |p: usize, len: usize| (p * page + 16, len);
+        // out of order: two adjacent chunks, one after a gap of one page, a
+        // chunk below a page, and a value in a tree page
+        let chunks = [
+            at(14, 8000),
+            at(10, 8000),
+            at(12, 3000),
+            at(30, 2100),
+            at(40, 300),
+        ];
+        assert_eq!(
+            page_spans(chunks.into_iter()),
+            [
+                (10 * page, 12 * page + 3016),
+                (14 * page, 14 * page + 8016),
+                (30 * page, 30 * page + 2116),
+            ]
+        );
+    }
 
     #[test]
     fn change_scan_obeys_query_limits() {
