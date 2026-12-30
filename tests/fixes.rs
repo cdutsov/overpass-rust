@@ -427,6 +427,38 @@ fn failed_batch_keeps_the_previous_sequence_and_data() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A batch ends at 256 MB of downloads. That is not the end of the feed.
+#[test]
+fn replicate_once_goes_on_after_a_batch_of_large_diffs() {
+    let (url, files) = feed();
+    let (db, dir) = fresh("large-diffs");
+    minutes(&files, 101..=103);
+    let blank = " ".repeat(1 << 20) + "<!-- -->";
+    let mut large = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    large.write_all(&osc(&blank.repeat(256))).unwrap();
+    files
+        .lock()
+        .unwrap()
+        .insert("/minute/000/000/101.osc.gz".into(), large.finish().unwrap());
+    let opts = ReplicateOptions {
+        batch: 60,
+        timeout: Duration::from_secs(60),
+        ..once(&url)
+    };
+    run(&db, &opts).unwrap();
+    assert_eq!(
+        db.snapshot()
+            .unwrap()
+            .info("replication_sequence")
+            .unwrap()
+            .as_deref(),
+        Some("103")
+    );
+    assert_eq!(node(&db, 30).unwrap().1.unwrap().version, 103);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn replicate_once_from_a_given_sequence() {
     let (url, files) = feed();
