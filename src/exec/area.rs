@@ -7,11 +7,12 @@ use super::areageom::{
 };
 use super::eval::{El, Evaluator};
 use super::fetch::{ranges_for, ranges_for_many};
+use super::geom::wider_than_tile;
 use super::query::Plan;
 use super::set::{Set, sort_dedup};
 use crate::geo::{
     Cell, CodeRange, MAX_LEVEL, Pt, Rect, cell_in_ranges, ilat, ilon, level_ranges,
-    level_ranges_many, merge_ranges,
+    level_ranges_many, merge_ranges, x_of_ilon,
 };
 use crate::model::*;
 use crate::store::Kind;
@@ -184,6 +185,8 @@ thread_local! {
     pub(super) static IS_IN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The closed ways whose vertices the last `is_in` looked up.
     pub(super) static IS_IN_WAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Vertices of wide ways that `is_in` looked up since a test reset it.
+    pub(super) static IS_IN_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Rectangle around a closed way, including the parts of its great-circle
@@ -1357,7 +1360,8 @@ impl<'s, W: Write> Engine<'s, W> {
         self.f.by_ids::<Area>(&ids)
     }
 
-    fn closed_way_candidates(&self, points: &[IC]) -> Result<Vec<Way>> {
+    /// The closed ways whose box holds a point (sorted by `y`).
+    fn closed_way_candidates(&self, points: &[IC], pts: &[Pt]) -> Result<Vec<Way>> {
         // Closed ways covering a point (border included).
         let mut ranges = Vec::new();
         for p in points {
@@ -1371,12 +1375,6 @@ impl<'s, W: Write> Engine<'s, W> {
         // Most closed ways near a point are buildings beside it: only the
         // vertices of ways whose box holds a point are looked up. A box that
         // may cross the antimeridian does not tell.
-        let mut pts: Vec<Pt> = points
-            .iter()
-            .map(|p| Pt::from_ilat_ilon(p.0, p.1))
-            .collect();
-        pts.sort_unstable_by_key(|p| (p.y, p.x));
-        pts.dedup();
         #[cfg(not(test))]
         let all = false;
         #[cfg(test)]
@@ -1384,7 +1382,7 @@ impl<'s, W: Write> Engine<'s, W> {
         self.check()?;
         let cands = self.f.in_ranges::<Way>(&ranges, |w| {
             is_closed(w)
-                && (all || w.bbox.may_cross() || holds_any(&w.bbox.arc_box().grow(1_000), &pts))
+                && (all || w.bbox.may_cross() || holds_any(&w.bbox.arc_box().grow(1_000), pts))
         })?;
         self.check()?;
         #[cfg(test)]
@@ -1392,10 +1390,68 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(cands)
     }
 
+    /// The vertices of a closed way, exact on the edges that may touch one of
+    /// the points (sorted by `y`). Any other vertex is moved within its
+    /// tile, which the id index has: no edge passes a point on the way, so
+    /// the same points stay inside.
+    fn ring_near(&self, w: &Way, pts: &[Pt]) -> Result<Option<Vec<IC>>> {
+        #[cfg(test)]
+        if IS_IN_ALL.get() {
+            return self.complete_geom(w);
+        }
+        if self.f.time() != NOW || !wider_than_tile(w) {
+            return self.complete_geom(w);
+        }
+        let places = self.f.node_places(&w.nodes)?;
+        let at: Option<Vec<&Rect>> = w.nodes.iter().map(|n| places.get(n)).collect();
+        let Some(at) = at else {
+            return Ok(None);
+        };
+        let mut exact = Vec::new();
+        for (ends, ids) in at.windows(2).zip(w.nodes.windows(2)) {
+            let mut b = *ends[0];
+            b.union(ends[1]);
+            // the test treats edges along the antimeridian in its own way
+            let at_180 = b.x0 <= x_of_ilon(-1_800_000_000) || b.x1 >= x_of_ilon(1_800_000_000);
+            if at_180 || b.may_cross() || holds_any(&b.arc_box().grow(1_000), pts) {
+                exact.extend_from_slice(ids);
+            }
+        }
+        #[cfg(test)]
+        IS_IN_NODES.set(IS_IN_NODES.get() + exact.len());
+        let pos = self.f.node_positions(&exact)?;
+        let south_pole = Pt::from_ll(-90.0, 0.0).y;
+        // not the corner or the middle: edges through the corner of a tile are
+        // ambiguous for the test
+        let inner = |r: &Rect| Pt {
+            y: (r.y0 + 0x5a09).clamp(south_pole, r.y1),
+            x: (r.x0 + 0x2f3b).min(r.x1),
+        };
+        Ok(Some(
+            w.nodes
+                .iter()
+                .zip(at)
+                .map(|(n, r)| ic(pos.get(n).copied().unwrap_or_else(|| inner(r))))
+                .collect(),
+        ))
+    }
+
     fn covering_ways(&self, points: &[IC]) -> Result<Vec<Way>> {
-        let cands = self.closed_way_candidates(points)?;
-        let refs: Vec<&Way> = cands.iter().collect();
-        let (tw, _) = self.tilewise_of(&refs)?;
+        let mut pts: Vec<Pt> = points
+            .iter()
+            .map(|p| Pt::from_ilat_ilon(p.0, p.1))
+            .collect();
+        pts.sort_unstable_by_key(|p| (p.y, p.x));
+        pts.dedup();
+        let cands = self.closed_way_candidates(points, &pts)?;
+        let mut rings = Vec::new();
+        for (i, w) in cands.iter().enumerate() {
+            if i % 256 == 255 {
+                self.check()?;
+            }
+            rings.extend(self.ring_near(w, &pts)?.map(|g| (w.id, g)));
+        }
+        let tw = Tilewise::build(&rings);
         let mut hit: FxHashSet<Id> = FxHashSet::default();
         for (i, p) in points.iter().enumerate() {
             if i % 1024 == 1023 {

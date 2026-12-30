@@ -7513,6 +7513,8 @@ mod tests {
             (50.0151, 6.0151),
             (10.05, 179.99),
             (10.05, -179.99),
+            (10.0003, -179.99),
+            (9.9999, -179.99),
             (20.05, 180.0),
             (20.05, -180.0),
             (90.0, 0.0),
@@ -7552,6 +7554,97 @@ mod tests {
         run("node(20.0,-180.0,90.0,180.0);is_in;out ids;");
         let (n, near, read) = run("node(50.0,6.0,50.0021,6.0021);is_in;out ids;");
         assert!(n >= 25 && near > 2 * read, "{n} {near} {read}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `is_in` looks up the vertices of a long ring near the point only, with
+    /// the answers of looking them all up: random rings that cross themselves,
+    /// run along parallels and meridians or around the antimeridian; points
+    /// on vertices and edges, beside them and far from them.
+    #[test]
+    fn is_in_reads_the_vertices_near_a_point() {
+        use crate::exec::area::{IS_IN_ALL, IS_IN_NODES};
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        // a circle of 1,000 vertices, then random rings
+        let mut rings: Vec<Vec<(f64, f64)>> = vec![
+            (0..1000)
+                .map(|k| (k as f64 * std::f64::consts::TAU / 1000.0).sin_cos())
+                .map(|(s, c)| (48.0 + 0.2 * s, 9.0 + 0.3 * c))
+                .collect(),
+        ];
+        for i in 0..60 {
+            let d: f64 = [0.01, 0.03, 0.1, 3.0][i % 4];
+            let (la, lo) = [(48.5, 9.5), (-89.99, 20.0), (-33.0, 179.99), (0.0, 0.0)]
+                [rnd(8).saturating_sub(4) as usize];
+            // wide rings at the antimeridian are slow
+            let d = if la == 48.5 { d } else { d.min(0.1) };
+            let step = |r: u64| d * r as f64 / 12.0;
+            rings.push(
+                (0..4 + rnd(12))
+                    .map(|_| {
+                        let lon: f64 = lo + step(rnd(13));
+                        (
+                            la + step(rnd(13)),
+                            if lon > 180.0 { lon - 360.0 } else { lon },
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        let m = r#"version="1" timestamp="2020-01-01T00:00:00Z" uid="1" user="a" changeset="1""#;
+        let (mut nodes, mut ways, mut id) = (String::new(), String::new(), 0);
+        for (i, ring) in rings.iter().enumerate() {
+            let first = id + 1;
+            let mut refs = String::new();
+            for (la, lo) in ring {
+                id += 1;
+                nodes += &format!("<node id=\"{id}\" lat=\"{la:.7}\" lon=\"{lo:.7}\" {m}/>\n");
+                refs += &format!("<nd ref=\"{id}\"/>");
+            }
+            ways += &format!(
+                "<way id=\"{}\" {m}>{refs}<nd ref=\"{first}\"/><tag k=\"area\" v=\"yes\"/></way>\n",
+                i + 1
+            );
+        }
+        let (db, dir) = osm_db(
+            "is-in-near",
+            &format!("<osm version=\"0.6\">\n{nodes}{ways}</osm>\n"),
+        );
+        let c = "[out:csv(::type,::id;false)];";
+        let mut found = 0;
+        for ring in rings.iter().skip(1) {
+            for _ in 0..5 {
+                let k = rnd(ring.len() as u64) as usize;
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let t = [0.0, 0.5, 0.25][rnd(3) as usize];
+                let off = [0.0, 0.0, 1e-7, -2e-7, 1e-4, -0.004][rnd(6) as usize];
+                let la = (a.0 + t * (b.0 - a.0) + off).max(-90.0);
+                let lo = (a.1 + t * (b.1 - a.1) - off).clamp(-180.0, 180.0);
+                let q = format!("{c}is_in({la:.7},{lo:.7});out ids;");
+                IS_IN_ALL.set(true);
+                let want = output(&db, &q);
+                IS_IN_ALL.set(false);
+                assert_eq!(output(&db, &q), want, "{q}");
+                found += want.lines().count();
+            }
+        }
+        assert!(found > 300, "{found}");
+        for (at, want) in [
+            ("48.0,9.0", "way\t1\n"),
+            ("48.0,9.299", "way\t1\n"),
+            ("48.15,9.25", ""),
+        ] {
+            IS_IN_NODES.set(0);
+            assert_eq!(output(&db, &format!("{c}is_in({at});out ids;")), want);
+            assert!(IS_IN_NODES.get() < 200, "{at}: {}", IS_IN_NODES.get());
+        }
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

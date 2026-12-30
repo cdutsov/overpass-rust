@@ -304,6 +304,17 @@ pub fn tile_of(p: Pt) -> u32 {
     morton(p.y >> 16, p.x >> 16)
 }
 
+/// The rectangle of a level-16 quad-tile.
+pub fn tile_rect(tile: u32) -> Rect {
+    let (ty, tx) = unmorton(tile);
+    Rect {
+        y0: ty << 16,
+        x0: tx << 16,
+        y1: (ty << 16) | 0xffff,
+        x1: (tx << 16) | 0xffff,
+    }
+}
+
 /// A spatial cell of the loose quadtree. `code` is the level-16 Morton code of
 /// the cell's south-west tile; lower bits below the level are zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
