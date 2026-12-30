@@ -1,0 +1,230 @@
+HTTP 200
+{
+  "version": 0.6,
+  "generator": "Overpass API via overpass-rust v.x",
+  "osm3s": {
+    "timestamp_osm_base": "2026-01-01T21:21:30Z",
+    "timestamp_areas_base": "2026-01-01T21:21:30Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+
+{
+  "type": "e",
+  "id": 2887325,
+  "tags": {
+    "type": "relation",
+    "size": "908.056"
+  }
+},
+{
+  "type": "e",
+  "id": 3955392,
+  "tags": {
+    "type": "relation",
+    "size": "1124.634"
+  }
+},
+{
+  "type": "e",
+  "id": 3982999,
+  "tags": {
+    "type": "relation",
+    "size": "958.493"
+  }
+},
+{
+  "type": "e",
+  "id": 3998330,
+  "tags": {
+    "type": "relation",
+    "size": "15639.452"
+  }
+},
+{
+  "type": "e",
+  "id": 3998331,
+  "tags": {
+    "type": "relation",
+    "size": "874.818"
+  }
+},
+{
+  "type": "e",
+  "id": 3999171,
+  "tags": {
+    "type": "relation",
+    "size": "24164.727"
+  }
+},
+{
+  "type": "e",
+  "id": 3999441,
+  "tags": {
+    "type": "relation",
+    "size": "907.015"
+  }
+},
+{
+  "type": "e",
+  "id": 5217100,
+  "tags": {
+    "type": "relation",
+    "size": "NaN"
+  }
+},
+{
+  "type": "e",
+  "id": 5421776,
+  "tags": {
+    "type": "relation",
+    "size": "2996.650"
+  }
+},
+{
+  "type": "e",
+  "id": 6065796,
+  "tags": {
+    "type": "way",
+    "size": "NaN"
+  }
+},
+{
+  "type": "e",
+  "id": 6074091,
+  "tags": {
+    "type": "way",
+    "size": "13223.649"
+  }
+},
+{
+  "type": "e",
+  "id": 7034703,
+  "tags": {
+    "type": "relation",
+    "size": "5907.103"
+  }
+},
+{
+  "type": "e",
+  "id": 8889702,
+  "tags": {
+    "type": "relation",
+    "size": "3346720.900"
+  }
+},
+{
+  "type": "e",
+  "id": 9404214,
+  "tags": {
+    "type": "relation",
+    "size": "2380871.795"
+  }
+},
+{
+  "type": "e",
+  "id": 9412940,
+  "tags": {
+    "type": "relation",
+    "size": "2108.103"
+  }
+},
+{
+  "type": "e",
+  "id": 16613267,
+  "tags": {
+    "type": "relation",
+    "size": "6265.407"
+  }
+},
+{
+  "type": "e",
+  "id": 30045997,
+  "tags": {
+    "type": "way",
+    "size": "11260.077"
+  }
+},
+{
+  "type": "e",
+  "id": 46771726,
+  "tags": {
+    "type": "way",
+    "size": "1068.176"
+  }
+},
+{
+  "type": "e",
+  "id": 46777829,
+  "tags": {
+    "type": "way",
+    "size": "4890.041"
+  }
+},
+{
+  "type": "e",
+  "id": 91761953,
+  "tags": {
+    "type": "way",
+    "size": "4515.611"
+  }
+},
+{
+  "type": "e",
+  "id": 119489292,
+  "tags": {
+    "type": "way",
+    "size": "24864.000"
+  }
+},
+{
+  "type": "e",
+  "id": 126115739,
+  "tags": {
+    "type": "way",
+    "size": "1013.140"
+  }
+},
+{
+  "type": "e",
+  "id": 168332655,
+  "tags": {
+    "type": "way",
+    "size": "8743.493"
+  }
+},
+{
+  "type": "e",
+  "id": 298497740,
+  "tags": {
+    "type": "way",
+    "size": "1594.005"
+  }
+},
+{
+  "type": "e",
+  "id": 437424885,
+  "tags": {
+    "type": "way",
+    "size": "1110.486"
+  }
+},
+{
+  "type": "e",
+  "id": 1206237681,
+  "tags": {
+    "type": "way",
+    "size": "262.222"
+  }
+},
+{
+  "type": "e",
+  "id": 3601155954,
+  "tags": {
+    "type": "area",
+    "size": "NaN"
+  }
+}
+
+  ]
+}

@@ -330,6 +330,7 @@ element it yields `""` (`count_*` yield `"0"`).
 | `is_closed()` | `NaW` | `"1"` iff `nds` non-empty and `nds.first == nds.last` (a 1-node way is closed) else `"0"` | `NaW` | `NaW` | `NaW` | `item_geometry.h:51` |
 | `geom()` | geometry (§10.1) | ← | ← | Null geometry | its geometry or Null | `item_geometry.h:113` |
 | `length()` | `"0"` | `FIX(length(geom),3)` (or `"0"` if no geometry) | `FIX(…,3)` | `"0"` | **`"0"` always** | `item_geometry.h:184` |
+| `area_size()` | `"NaN"` | `FIX(area,3)` if closed and all nodes exist (§10.7) | `FIX(area,3)` for `type=multipolygon\|boundary` with closed rings (§10.7) | `"NaN"` | `"NaN"` | only in overpass-rust |
 | `lat()` / `lon()` | `FIX(center_lat/lon,7)` if geometry has a centre, else `"NaN"` | ← | ← | `"NaN"` | ← | `item_geometry.h:255-348` |
 
 Distinct-member counting for relations (`tag_value.cc:733-780`): filter members by criterion
@@ -645,6 +646,16 @@ The Rust server (`src/exec/eval/polygon.rs`) gives the same kind of polygon with
    ("erase a..b" is inclusive; empty when b < a.)
 6. Vertex list = `pt` of segments in order. `< 3` → Linestring(list); else RHR polygon of the single
    ring (closed, densified, oriented per §10.4).
+
+### 10.7 `area_size` (only in overpass-rust)
+
+Square metres on the WGS 84 ellipsoid with great circles as edges, while `length()` uses a sphere.
+- The rings are those of §10.4: the inside is what an odd number of lines surrounds. The roles of the members do
+  not matter.
+- A relation uses its member ways, each way once, joined where their ends have the same position. Members that are
+  nodes or relations do not count.
+- `NaN` if a ring stays open, or a member way or a node of one is missing. Comparisons of `NaN` with a number are false,
+  apart from `!=`.
 
 ---------------------------------------------------------------------------------------------------
 

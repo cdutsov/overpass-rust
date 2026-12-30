@@ -6,6 +6,11 @@ work with overpass-rust; the README lists where the answers differ.
 
 ## Unreleased
 
+### New
+
+- `area_size()` gives the size of a closed way or a multipolygon relation in
+  square metres, as in `wr[natural=water](if:area_size()>10000000)`.
+
 ### Faster
 
 - Queries without a region that combine a common `key=value` with a regular

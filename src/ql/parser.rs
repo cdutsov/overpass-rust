@@ -115,6 +115,7 @@ const ELEM_FUNCS: &[&str] = &[
     "is_closed",
     "geom",
     "length",
+    "area_size",
     "lat",
     "lon",
     "is_tag",
@@ -2302,8 +2303,8 @@ fn check_call(line: usize, name: &str, n: usize) -> Result<()> {
         | "center" | "trace" | "hull" | "per_member" | "per_vertex" => 1,
         "pt" | "lrs_in" | "lrs_isect" | "lrs_union" => 2,
         "lstr" | "poly" | "id" | "type" | "version" | "timestamp" | "changeset" | "uid"
-        | "user" | "keys" | "lat" | "lon" | "is_closed" | "length" | "geom" | "count_tags"
-        | "pos" | "mtype" | "ref" | "role" | "angle" => 0,
+        | "user" | "keys" | "lat" | "lon" | "is_closed" | "length" | "area_size" | "geom"
+        | "count_tags" | "pos" | "mtype" | "ref" | "role" | "angle" => 0,
         _ => bail!("line {line}: parse error: Function \"{name}\" not known"),
     };
     if n < need {
@@ -2814,6 +2815,7 @@ mod tests {
             ("is_tag(\"k\")", "is-tag"),
             ("count_tags()", "prop-count"),
             ("is_closed()", "is-closed"),
+            ("area_size()", "area-size"),
             ("per_member(1)", "per-member"),
             ("per_vertex(1)", "per-vertex"),
             ("is_number(1)", "is-number"),

@@ -528,6 +528,7 @@ Multi-argument calls to one-argument functions fail via `"," cannot be used as b
 | `count_members([w])`, `count_distinct_members([w])` | eval-prop-count | w ∈ nodes/ways/relations/rels | elem | |
 | `count_by_role(r[,w])`, `count_distinct_by_role(r[,w])` | eval-prop-count | literal role (+w) | elem | `… must have the name of the wanted role as argument` |
 | `is_closed()` `length()` `lat()` `lon()` | eval-is-closed, eval-length, eval-lat, eval-lon | → string | elem | |
+| `area_size()` | eval-area-size | → string | elem | only in overpass-rust |
 | `geom()` | eval-geometry | → geometry | elem | |
 | `per_member(e)`, `per_vertex(e)` | eval-per-member/-vertex | string → string | elem | e in member ctx |
 | `pos()` `mtype()` `ref()` `role()` `angle()` | eval-pos, eval-membertype, eval-ref, eval-role, eval-angle | → string | member | |
