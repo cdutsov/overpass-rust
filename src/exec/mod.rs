@@ -582,7 +582,7 @@ impl Drop for OnPool {
 
 /// Stops the other tasks of a section when a task panics (the panic
 /// reaches the caller when they have ended).
-struct StopOnPanic<'a>(&'a std::sync::atomic::AtomicBool);
+pub(crate) struct StopOnPanic<'a>(pub(crate) &'a std::sync::atomic::AtomicBool);
 
 impl Drop for StopOnPanic<'_> {
     fn drop(&mut self) {

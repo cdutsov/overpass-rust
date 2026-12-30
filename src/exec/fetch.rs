@@ -3078,6 +3078,8 @@ mod tests {
         let per = Fetch::new(&snap).all::<Node>(|_| true).unwrap()[0].mem_size();
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
+            // a failed assertion ends the section beside it too
+            let _stop = crate::exec::StopOnPanic(&stop);
             for beside in [false, true] {
                 if beside {
                     s.spawn(|| {
@@ -3122,8 +3124,10 @@ mod tests {
                 let e = f.all::<Node>(count).unwrap_err();
                 assert!(e.downcast_ref::<OutOfMemory>().is_some(), "{e}");
                 let n = seen.swap(0, Relaxed);
+                // each thread ends the chunk it works on
+                let most = 200 + 2 * rayon::current_num_threads() * 20_000 / chunks;
                 assert!(
-                    n < 1000,
+                    n < most,
                     "{n} nodes decoded with room for 100 (beside: {beside})"
                 );
             }
