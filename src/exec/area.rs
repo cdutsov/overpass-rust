@@ -35,6 +35,8 @@ thread_local! {
     static ON_DEMAND_OVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Area tiles read (blocks of one area in one tile).
     static TILES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// First nodes of ways looked up for the way test.
+    static FIRSTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Polygons of one `(area)` clause.
@@ -72,8 +74,9 @@ pub struct AreaDb {
     rects: Vec<Rect>,
     /// The block tiles as rectangles, one per area and tile (`tile_rects`).
     by_tile: std::sync::OnceLock<Vec<Rect>>,
-    /// Node tiles inside an area as a whole, by block tile (`fine_rects`).
-    inside: FxHashMap<u32, NodeTiles>,
+    /// Node tiles inside an area as a whole, by block tile (`fine_rects`);
+    /// for areas read on demand those asked for so far (`inside_of`).
+    inside: std::sync::Mutex<FxHashMap<u32, NodeTiles>>,
     /// `ranges_for` of `rects` for nodes, and for ways and relations (the
     /// same cells), once computed (`ranges`): the ranges of a country
     /// come from tens of thousands of rectangles, and the relation test
@@ -469,6 +472,26 @@ impl AreaDb {
         })
     }
 
+    /// The node tiles of a block tile that lie inside an area as a whole.
+    /// None are known while a tile of an area on demand is not read.
+    fn inside_of(&self, tile: u32) -> NodeTiles {
+        let mut inside = self.inside.lock().unwrap();
+        if let Some(whole) = inside.get(&tile) {
+            return *whole;
+        }
+        if !self.lazy() {
+            return NodeTiles::default();
+        }
+        let Some(areas) = self.tiles.get(tile).and_then(|slot| slot.get()) else {
+            return NodeTiles::default();
+        };
+        let whole = border_tiles(tile, areas)
+            .map(|border| self.tiles_inside(tile, &border))
+            .unwrap_or_default();
+        inside.insert(tile, whole);
+        whole
+    }
+
     /// The areas with their rectangles and inside tiles; `rects`: the
     /// block tiles. Also tells whether the rectangles follow the node tiles.
     fn build(
@@ -485,12 +508,12 @@ impl AreaDb {
             pending: Vec::new(),
             by_tile: std::sync::OnceLock::from(rects.clone()),
             rects,
-            inside: FxHashMap::default(),
+            inside: Default::default(),
             node_ranges: Default::default(),
             way_ranges: Default::default(),
         };
         let (fine, inside) = db.fine_rects(check)?;
-        db.inside = inside;
+        db.inside = inside.into();
         let is_fine = fine.is_some();
         if let Some(fine) = fine {
             db.rects = fine;
@@ -510,7 +533,7 @@ impl AreaDb {
             pending,
             by_tile: Default::default(),
             rects,
-            inside: FxHashMap::default(),
+            inside: Default::default(),
             node_ranges: Default::default(),
             way_ranges: Default::default(),
         }
@@ -646,21 +669,31 @@ impl AreaCtx {
     /// test, so a way with all its nodes in the box passes the way test by
     /// its vertices, and no node position is read for it.
     fn covers(&self, b: &Rect) -> bool {
-        if self.db.inside.is_empty() || b.is_empty() || b.may_cross() {
+        let Some(blocks) = self.blocks_of(b) else {
             return false;
+        };
+        blocks.into_iter().all(|tile| {
+            let (inside, block) = (self.db.inside_of(tile), tile_rect(tile));
+            let (y0, y1) = (b.y0.max(block.y0), b.y1.min(block.y1));
+            let (x0, x1) = (b.x0.max(block.x0), b.x1.min(block.x1));
+            let row = columns(x0 >> 16 & 15, x1 >> 16 & 15);
+            (y0 >> 16..=y1 >> 16).all(|ty| inside[(ty & 15) as usize] & row == row)
+        })
+    }
+
+    /// The block tiles of a box over at most 64 node tiles.
+    fn blocks_of(&self, b: &Rect) -> Option<Vec<u32>> {
+        if self.db.tiles.is_empty() || b.is_empty() || b.may_cross() {
+            return None;
         }
         let (ty0, ty1, tx0, tx1) = (b.y0 >> 16, b.y1 >> 16, b.x0 >> 16, b.x1 >> 16);
         if (ty1 - ty0 + 1) as u64 * (tx1 - tx0 + 1) as u64 > 64 {
-            return false;
+            return None;
         }
-        (ty0..=ty1).all(|ty| {
-            (tx0..=tx1).all(|tx| {
-                self.db
-                    .inside
-                    .get(&(crate::geo::morton(ty, tx) & 0xffff_ff00))
-                    .is_some_and(|rows| rows[(ty & 15) as usize] >> (tx & 15) & 1 == 1)
-            })
-        })
+        let tiles = (ty0 >> 4..=ty1 >> 4).flat_map(|ty| {
+            (tx0 >> 4..=tx1 >> 4).map(move |tx| crate::geo::morton(ty << 4, tx << 4))
+        });
+        Some(tiles.collect())
     }
 
     /// Whether the clause holds closed ways (implicit areas), whose way test
@@ -999,6 +1032,16 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok(out)
     }
 
+    /// `AreaCtx::covers` with the tiles of the box read.
+    fn covers(&self, ctx: &AreaCtx, b: &Rect) -> Result<bool> {
+        if ctx.db.lazy()
+            && let Some(tiles) = ctx.blocks_of(b)
+        {
+            ctx.db.load(self.f.snap, tiles)?;
+        }
+        Ok(ctx.covers(b))
+    }
+
     fn first_vertices_inside(&self, ctx: &AreaCtx, all: &[&Way]) -> Result<Vec<bool>> {
         // A way with its first vertex inside a DB area passes (the
         // vertex test of `db_way`), whatever the others are: most ways
@@ -1009,8 +1052,8 @@ impl<'s, W: Write> Engine<'s, W> {
         // inside an area as a whole passes without any position.
         let mut first_in: Vec<bool> = all
             .iter()
-            .map(|w| !w.missing && !w.nodes.is_empty() && ctx.covers(&w.bbox))
-            .collect();
+            .map(|w| Ok(!w.missing && !w.nodes.is_empty() && self.covers(ctx, &w.bbox)?))
+            .collect::<Result<_>>()?;
         if ctx.db.tiles.is_empty() {
             return Ok(first_in);
         }
@@ -1027,6 +1070,8 @@ impl<'s, W: Write> Engine<'s, W> {
             .filter(|(_, inside)| !**inside)
             .filter_map(|(w, _)| first(w))
             .collect();
+        #[cfg(test)]
+        FIRSTS_READ.set(FIRSTS_READ.get() + firsts.len());
         let pos = self.f.node_positions(&firsts)?;
         for (w, inside) in all
             .iter()
@@ -1127,8 +1172,8 @@ impl<'s, W: Write> Engine<'s, W> {
         // an area as a whole passes by that member, which is not read.
         let whole: Vec<bool> = all_rels
             .iter()
-            .map(|r| r.spatial && ctx.covers(&r.bbox))
-            .collect();
+            .map(|r| Ok(r.spatial && self.covers(ctx, &r.bbox)?))
+            .collect::<Result<_>>()?;
         let rels: Vec<&Relation> = all_rels
             .iter()
             .zip(&whole)
@@ -1557,7 +1602,7 @@ mod tests {
     /// than are read ahead, ones with a missing node), relations by member
     /// nodes and ways, one area, areas that overlap, and an area with a
     /// closed way beside it. A statement with a few candidates reads a
-    /// few tiles.
+    /// few tiles, and most ways inside an area pass by their boxes.
     #[test]
     fn tiles_on_demand_as_all_at_once() {
         // node tests on the pool
@@ -1752,6 +1797,15 @@ mod tests {
                 }
             }
         }
+        ON_DEMAND_OVER.set(Some(0));
+        FIRSTS_READ.set(0);
+        let (found, _) = output(&format!("{c}{}way(area.a);out ids;", sets[0]));
+        ON_DEMAND_OVER.set(None);
+        let (found, firsts) = (found.lines().count(), FIRSTS_READ.get());
+        assert!(
+            found > 300 && firsts < found,
+            "{found} ways, first nodes of {firsts} read"
+        );
         assert!(
             lines > 3000 && fewer >= 5,
             "{lines} lines, {fewer} queries with a quarter of the tiles"
@@ -2090,6 +2144,17 @@ mod tests {
                         "way {g:?} passes apart from the rectangles"
                     );
                 }
+            }
+            // read on demand, the same node tiles are inside
+            let blocks: BTreeMap<_, _> =
+                areageom::build_area(&rings).unwrap().into_iter().collect();
+            let tiles: Vec<u32> = blocks.keys().copied().collect();
+            let lazy = AreaDb::on_demand(tiles.iter().map(|&t| (t, 1)).collect(), tiles);
+            for (t, b) in blocks {
+                assert_eq!(lazy.inside_of(t), NodeTiles::default());
+                let blocks = vec![(1, b.into_iter().map(Block::new).collect())];
+                let _ = lazy.tiles.get(t).unwrap().set(blocks);
+                assert_eq!(lazy.inside_of(t), ctx.db.inside_of(t));
             }
             // boxes in node tiles inside as a whole: their corners and ways across them pass
             let mut covered = 0;
