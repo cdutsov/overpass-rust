@@ -1237,9 +1237,24 @@ impl<'s, W: Write> Engine<'s, W> {
         ranges: Option<&[CodeRange]>,
     ) -> Result<(Vec<T>, bool)> {
         let pairs = self.query_index(T::KIND, plan, ranges)?;
-        if let Some((pairs, read)) = pairs {
+        if let Some((mut pairs, read)) = pairs {
             self.check()?;
-            return Ok((self.at_tagged(plan, pairs, &read)?, false));
+            // Another filter on a value drops most candidates without their
+            // meta data.
+            let by_value = plan.tags.iter().any(|t| {
+                t.is_positive()
+                    && !matches!(t, TagFilter::HasKey(_))
+                    && !read.iter().any(|r| std::ptr::eq(*r, t))
+            });
+            let by_meta = plan.tests_meta() && !by_value && !self.f.in_attic::<T>()?;
+            #[cfg(test)]
+            tests::BY_META.set(by_meta);
+            if by_meta {
+                pairs = self
+                    .f
+                    .pairs_by_meta(T::KIND, &pairs, self.meta_test(plan)?)?;
+            }
+            return Ok((self.at_tagged(plan, pairs, &read)?, by_meta));
         }
         match ranges {
             Some(r) => self.scan_ranges(plan, r),
@@ -3535,6 +3550,9 @@ mod tests {
         pub(super) static READ: Cell<usize> = const { Cell::new(0) };
         /// Candidates over which `indexed_candidates` reads the other
         /// filters, in place of 20,000.
+        /// Whether the last index candidates were tested on their meta data
+        /// first (`read_candidates`).
+        pub(super) static BY_META: Cell<bool> = const { Cell::new(false) };
         pub(super) static NARROW: Cell<Option<usize>> = const { Cell::new(None) };
         /// Where `most_selective` stops counting, in place of 20,000.
         pub(super) static COUNT_CAP: Cell<Option<usize>> = const { Cell::new(None) };
@@ -6789,6 +6807,70 @@ mod tests {
             &opts,
         );
         assert!(end.is_ok(), "{}", end.err().unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `newer`, `user` and `uid` beside a tag filter: only the candidates of
+    /// the tag index that pass are read, on the planet and in a region.
+    #[test]
+    fn meta_filters_do_not_load_the_index_candidates() {
+        let nodes: String = (0..20_000u64)
+            .map(|i| {
+                format!(
+                    "<node id=\"{}\" lat=\"{:.2}\" lon=\"{:.2}\" version=\"1\" changeset=\"1\" timestamp=\"20{}-01-01T00:00:00Z\" uid=\"{}\" user=\"u{}\"><tag k=\"kind\" v=\"{}\"/></node>\n",
+                    i + 1,
+                    10.0 + (i % 140) as f64 * 0.01,
+                    20.0 + (i / 140) as f64 * 0.01,
+                    if i % 900 == 0 { 25 } else { 10 },
+                    1 + i % 500,
+                    1 + i % 500,
+                    ["common", "rare", "common", "common"][(i % 4) as usize],
+                )
+            })
+            .collect();
+        let (db, dir) = osm_db(
+            "meta-index",
+            &format!("<osm version=\"0.6\">\n{nodes}</osm>\n"),
+        );
+        let opts = crate::exec::RunOptions {
+            cli: true,
+            ..Default::default()
+        };
+        let ask = |q: String| {
+            let end = crate::exec::run(&db, &q, Vec::new(), &opts);
+            String::from_utf8(end.unwrap_or_else(|e| panic!("{q}: {}", e.1)).w).unwrap()
+        };
+        let c = "[out:csv(::id,::timestamp,::uid;false)]";
+        for (new, old) in [
+            (
+                "(newer:\"2020-01-01T00:00:00Z\")",
+                "(if:timestamp()>=\"2020-01-01T00:00:00Z\")",
+            ),
+            ("(uid:7,9)", "(if:uid()==7||uid()==9)"),
+            ("(user:\"u3\")", "(if:user()==\"u3\")"),
+        ] {
+            for tag in ["[kind=common]", "[kind]", "[kind~\"^c\"]"] {
+                for region in ["", "(10,20,11,21.2)"] {
+                    let want = ask(format!("{c};node{tag}{region}{old};out meta;"));
+                    let got = ask(format!(
+                        "{c}[maxsize:1000000];node{tag}{region}{new};out meta;"
+                    ));
+                    assert_eq!(got, want, "{tag}{new}{region}");
+                    assert!(!got.is_empty(), "{tag}{new}{region}");
+                }
+            }
+        }
+        // the other filter on a value is tested first
+        for (tag, by_meta) in [
+            ("[kind=common][kind~\"mm\"]", false),
+            ("[kind=common][!x]", true),
+        ] {
+            let q = |f: &str| format!("{c};node{tag}{f};out meta;");
+            let want = ask(q("(if:uid()==7)"));
+            assert_eq!(ask(q("(uid:7)")), want, "{tag}");
+            assert_eq!(BY_META.get(), by_meta, "{tag}");
+        }
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
