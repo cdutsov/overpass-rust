@@ -343,8 +343,10 @@ impl ValueScan<'_> {
         accept: &mut impl FnMut(&[u8]) -> Scan,
         f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
     ) -> Result<Scan> {
+        let mut ahead = ReadAhead::default();
         for item in entries {
             let (k, v) = item?;
+            ahead.at(k);
             match self.entry(k, value, accept) {
                 ValueStep::Ignore => continue,
                 ValueStep::End(result) => return Ok(result),
@@ -934,6 +936,69 @@ fn check_format(path: &Path, found: Option<&[u8]>) -> Result<()> {
 /// and none at or past `upper` is read. `visit` gets key and value, and
 /// stops the walk with false (which is then returned).
 ///
+/// Asks the kernel to read the next leaf pages of an index while a cursor
+/// walks it. The database is mapped without read-ahead, so each leaf that is
+/// not in the page cache is a read to wait for. An import writes the leaves
+/// one after the other; where updates have moved them, nothing is requested.
+#[derive(Default)]
+struct ReadAhead {
+    /// The page of the last entry.
+    page: usize,
+    /// The last page requested.
+    end: usize,
+    /// Pages to be ahead: twice as many each time, from none after a jump.
+    window: usize,
+}
+
+impl ReadAhead {
+    const PAGE: usize = 4096;
+    /// Pages a cursor may step over (a lookup skips ids) without a jump.
+    const STEP: usize = 4;
+    const WINDOW_MAX: usize = 64;
+
+    /// The cursor is at the entry with this key.
+    #[inline]
+    fn at(&mut self, key: &[u8]) {
+        let page = key.as_ptr() as usize / Self::PAGE;
+        if page != self.page {
+            let pages = self.turn(page);
+            if !pages.is_empty() {
+                Self::request(pages);
+            }
+        }
+    }
+
+    /// The pages to request when the cursor gets to `page`.
+    fn turn(&mut self, page: usize) -> std::ops::Range<usize> {
+        let near = page > self.page && page - self.page <= Self::STEP;
+        self.page = page;
+        if !near {
+            (self.end, self.window) = (page, 0);
+        } else if page + self.window / 2 >= self.end {
+            self.window = (2 * self.window).clamp(Self::STEP, Self::WINDOW_MAX);
+            let from = self.end.max(page) + 1;
+            self.end = page + self.window;
+            return from..self.end + 1;
+        }
+        0..0
+    }
+
+    fn request(pages: std::ops::Range<usize>) {
+        #[cfg(test)]
+        tests::REQUESTED.set(tests::REQUESTED.get() + pages.len());
+        // The hint only starts reads: a failure changes nothing but the speed.
+        // SAFETY: WILLNEED does not change what the memory holds, and the
+        // kernel answers with an error for addresses that are not mapped.
+        let _ = unsafe {
+            rustix::mm::madvise(
+                (pages.start * Self::PAGE) as *mut std::ffi::c_void,
+                pages.len() * Self::PAGE,
+                rustix::mm::Advice::WillNeed,
+            )
+        };
+    }
+}
+
 /// One cursor walks the entries along the ranges. A search per range
 /// (two, in fact) cost a statement over a country area tens of thousands
 /// of searches per tag value, also for a value with one entry, and a
@@ -967,6 +1032,7 @@ fn walk_ranges<'t>(
         iter: None,
         next: None,
         last: after,
+        ahead: ReadAhead::default(),
     };
     let (mut lo, mut hi) = (Vec::new(), Vec::new());
     let mut remaining = ranges;
@@ -998,6 +1064,7 @@ struct RangeCursor<'t, 'a> {
     iter: Option<heed::RoRange<'t, Bytes, Bytes>>,
     next: Option<(&'t [u8], &'t [u8])>,
     last: Option<&'a [u8]>,
+    ahead: ReadAhead,
 }
 
 impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
@@ -1032,6 +1099,17 @@ impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
         Some(r)
     }
 
+    fn step(&mut self) -> Result<()> {
+        self.next = match self.iter.as_mut() {
+            Some(it) => it.next().transpose()?,
+            None => None,
+        };
+        if let Some((k, _)) = self.next {
+            self.ahead.at(k);
+        }
+        Ok(())
+    }
+
     // Step over an entry only if its successor also precedes or equals lo.
     fn advance(
         &mut self,
@@ -1040,14 +1118,14 @@ impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
         visit: &mut impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>,
     ) -> Result<Position> {
         const STEPS: usize = 16;
-        let Some(it) = self.iter.as_mut() else {
+        if self.iter.is_none() {
             return Ok(Position::Seek);
-        };
+        }
         for _ in 0..STEPS {
             let Some((k, v)) = self.next.filter(|(k, _)| *k < lo) else {
                 return Ok(Position::Ready);
             };
-            self.next = it.next().transpose()?;
+            self.step()?;
             self.last = Some(k);
             if self.next.is_some_and(|(n, _)| n <= lo) {
                 continue;
@@ -1080,10 +1158,8 @@ impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
             Some(l) if l >= start => Bound::Excluded(l),
             _ => Bound::Included(start),
         };
-        let mut it = db.range(txn, &(lower, upper))?;
-        self.next = it.next().transpose()?;
-        self.iter = Some(it);
-        Ok(())
+        self.iter = Some(db.range(txn, &(lower, upper))?);
+        self.step()
     }
 
     fn visit_through(
@@ -1091,15 +1167,12 @@ impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
         hi: &[u8],
         visit: &mut impl FnMut(&'t [u8], &'t [u8]) -> Result<bool>,
     ) -> Result<bool> {
-        let Some(it) = self.iter.as_mut() else {
-            return Ok(true);
-        };
         while let Some((k, v)) = self.next {
             if k > hi {
                 break;
             }
             self.last = Some(k);
-            self.next = it.next().transpose()?;
+            self.step()?;
             if !visit(k, v)? {
                 return Ok(false);
             }
@@ -1258,6 +1331,7 @@ fn id_buckets<'t>(
     // a cursor after the bucket `at`
     let mut cursor: Option<heed::RoRange<Bytes, Bytes>> = None;
     let mut at = 0u64;
+    let mut ahead = ReadAhead::default();
     let mut i = 0;
     while i < sorted.len() {
         let (start, bucket) = (i, sorted[i] >> codec::ID_BUCKET_BITS);
@@ -1274,6 +1348,7 @@ fn id_buckets<'t>(
                 match it.next() {
                     Some(e) => {
                         let (k, v) = e?;
+                        ahead.at(k);
                         let k = u64::from_be_bytes(
                             k.try_into()
                                 .map_err(|_| anyhow::anyhow!("corrupt id index key"))?,
@@ -1302,6 +1377,7 @@ fn id_buckets<'t>(
             match it.next() {
                 Some(e) => {
                     let (k, v) = e?;
+                    ahead.at(k);
                     let k = u64::from_be_bytes(
                         k.try_into()
                             .map_err(|_| anyhow::anyhow!("corrupt id index key"))?,
@@ -2071,8 +2147,10 @@ impl<'e> Snapshot<'e> {
         f: &mut impl FnMut(&[u8], Cell, &[Id]) -> Result<Scan>,
     ) -> Result<Scan> {
         let Some(ranges) = ranges else {
+            let mut ahead = ReadAhead::default();
             for item in db.prefix_iter(&self.txn, p)? {
                 let (k, v) = item?;
+                ahead.at(k);
                 if k.len() != p.len() + 5 || after.is_some_and(|a| k <= a) {
                     continue;
                 }
@@ -3118,6 +3196,109 @@ fn area_block_key(tile: u32, id: u32) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Index pages requested ahead (`ReadAhead`).
+        pub(super) static REQUESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The window doubles while the pages follow each other, and a jump
+    /// ends it.
+    #[test]
+    fn read_ahead_follows_the_cursor() {
+        let mut a = ReadAhead::default();
+        let mut requested = |pages: &[usize]| -> Vec<(usize, usize)> {
+            pages
+                .iter()
+                .map(|p| a.turn(*p))
+                .filter(|r| !r.is_empty())
+                .map(|r| (r.start, r.end))
+                .collect()
+        };
+        assert!(requested(&[100, 200, 150, 90]).is_empty());
+        assert_eq!(requested(&[1000, 1001]), [(1002, 1006)]);
+        assert!(requested(&[1002]).is_empty());
+        assert_eq!(requested(&[1003, 1004, 1006]), [(1006, 1012)]);
+        // a gap of more than STEP pages, and a step back
+        assert!(requested(&[1011, 1010]).is_empty());
+        let long: Vec<usize> = (5000..6000).collect();
+        let r = requested(&long);
+        assert!(r.windows(2).all(|w| w[0].1 == w[1].0), "{r:?}");
+        assert!(
+            r.iter().all(|r| r.1 - r.0 <= ReadAhead::WINDOW_MAX),
+            "{r:?}"
+        );
+        assert!(r.len() < 40, "{r:?}");
+        assert!((6000..6064).contains(&r[r.len() - 1].1), "{r:?}");
+    }
+
+    /// Each walk over many leaves of an index requests pages ahead.
+    #[test]
+    fn index_walks_read_ahead() {
+        let dir = std::env::temp_dir().join(format!("store-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut osm = String::from("<osm version=\"0.6\">\n");
+        for i in 0..8000 {
+            osm += &format!(
+                "<node id=\"{}\" lat=\"{:.2}\" lon=\"{:.2}\"><tag k=\"kind\" v=\"common\"/><tag k=\"ref\" v=\"{i:030}\"/></node>\n",
+                1 + i * 600,
+                10.0 + (i / 100) as f64 * 0.1,
+                10.0 + (i % 100) as f64 * 0.1,
+            );
+        }
+        let file = dir.join("in.osm");
+        std::fs::write(&file, osm + "</osm>\n").unwrap();
+        let db = Db::open(&dir.join("db")).unwrap();
+        crate::import::import_file(&db, &file, &mut Default::default()).unwrap();
+        let snap = db.snapshot().unwrap();
+        let everywhere = [CodeRange {
+            level: 16,
+            lo: 0,
+            hi: u32::MAX,
+        }];
+        let scan = |key: &str, value: Option<&str>, ranges: Option<&[CodeRange]>| {
+            let mut n = 0;
+            snap.scan_tags(
+                Kind::Node,
+                Index::Current,
+                key,
+                value,
+                ranges,
+                |_, _, ids| {
+                    n += ids.len();
+                    Ok(Scan::Next)
+                },
+            )
+            .unwrap();
+            n
+        };
+        let ids: Vec<Id> = (0..8000).map(|i| 1 + i * 600).collect();
+        // each more than the steps of a cursor after the last
+        let apart: Vec<Id> = ids.iter().copied().step_by(5).collect();
+        let look_up = |ids: &[Id]| {
+            lookup_cells(db.k(Kind::Node).ids, &snap.txn, ids)
+                .unwrap()
+                .len()
+        };
+        let walks: [(&str, &dyn Fn() -> usize); 5] = [
+            ("a value", &|| scan("kind", Some("common"), None)),
+            ("a value in ranges", &|| {
+                scan("kind", Some("common"), Some(&everywhere))
+            }),
+            ("all values", &|| scan("ref", None, None)),
+            ("ids", &|| look_up(&ids)),
+            ("ids far apart", &|| 5 * look_up(&apart)),
+        ];
+        for (name, walk) in walks {
+            REQUESTED.set(0);
+            assert_eq!(walk(), 8000, "{name}");
+            assert!(REQUESTED.get() > 10, "{name}: {}", REQUESTED.get());
+        }
+        drop(snap);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tag_scan_stops_at_prefix_and_part_bounds() {
