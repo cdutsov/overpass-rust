@@ -9272,6 +9272,53 @@ mod tests {
 
     // ---- reviewer rv-eval: randomised differentials (bounded, #[ignore]) ----
 
+    /// The node positions for the ways of several windows are read at once, and
+    /// that takes no more memory than there is.
+    #[test]
+    fn way_positions_are_read_for_several_windows() {
+        use crate::exec::{fetch::POSITION_READS, print::POINTS_MAX};
+        const WAYS: usize = 7 * 8192;
+        let mut osm = String::from("<osm version=\"0.6\">\n");
+        for i in 0..=WAYS {
+            osm += &format!(
+                "<node id=\"{}\" lat=\"{:.3}\" lon=\"{:.3}\"/>\n",
+                i + 1,
+                10.0 + (i / 200) as f64 * 0.001,
+                10.0 + (i % 200) as f64 * 0.001
+            );
+        }
+        for i in 1..=WAYS {
+            osm += &format!(
+                "<way id=\"{i}\"><nd ref=\"{i}\"/><nd ref=\"{}\"/><tag k=\"a\" v=\"b\"/></way>\n",
+                i + 1
+            );
+        }
+        let (db, dir) = osm_db("way-positions", &(osm + "</osm>\n"));
+        let run = |points: Option<usize>, settings: &str| {
+            POINTS_MAX.set(points);
+            POSITION_READS.set(0);
+            let out = output(&db, &format!("[out:json]{settings};way[a];out geom;"));
+            POINTS_MAX.set(None);
+            (out, POSITION_READS.get())
+        };
+        // windows 1, 2 to 3 and 4 to 7
+        let (all, reads) = run(None, "");
+        assert_eq!(all.matches("\"lat\"").count(), 2 * WAYS);
+        assert_eq!(reads, 3);
+        // two windows have 32,768 nodes
+        for (points, reads) in [(1, 7), (32_767, 7), (32_768, 4)] {
+            assert!(run(Some(points), "") == (all.clone(), reads), "{points}");
+        }
+        // the least memory that is enough for one window at a time
+        let least = (1..400)
+            .map(|k| format!("[maxsize:{}]", k * 100_000))
+            .find(|m| run(Some(1), m).0 == all)
+            .unwrap();
+        assert!(run(None, &least).0 == all, "{least}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `output`, with a rejected query as its message (generated queries).
     fn output_or_rejected(db: &crate::store::Db, q: &str) -> String {
         let opts = crate::exec::RunOptions {
