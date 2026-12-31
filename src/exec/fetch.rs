@@ -578,14 +578,19 @@ pub fn tile_runs(rects: &[Rect]) -> Vec<Rect> {
 /// are decoded could be evicted again in a container short of memory.
 const PREFETCH_BATCH: usize = 64 << 20;
 
+/// Threads that request the next batch while the current one is decoded. To
+/// request a chunk takes about 10 us of CPU time in the kernel. With 8 threads
+/// most of it was spent on waiting for each other.
+const REQUEST_THREADS: usize = 2;
+
 /// Asks the kernel to read the pages of these chunks in the background
 /// (madvise WILLNEED). The database is mapped without read-ahead, so a
 /// chunk that is not in the page cache costs one synchronous 4 KiB read per
 /// page when it is decoded; a query decoding chunks on one thread (busy
 /// server) then waits for each read in turn. With the hint the reads of a
 /// batch overlap. Pages that are cached cost a page cache lookup.
-fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
-    for (a, b) in page_spans(slices.map(|s| (s.as_ptr() as usize, s.len()))) {
+fn prefetch(spans: &[(usize, usize)]) {
+    for &(a, b) in spans {
         // The hint only starts reads: a failure changes nothing but the speed.
         // SAFETY: WILLNEED does not change what the memory holds, and the
         // kernel answers with an error for addresses that are not mapped.
@@ -619,6 +624,17 @@ fn page_spans(values: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize
     spans
 }
 
+/// `work` while other threads request the pages of `spans`.
+fn prefetch_beside<R>(spans: &[(usize, usize)], work: impl FnOnce() -> R) -> R {
+    std::thread::scope(|s| {
+        for part in spans.chunks(spans.len().div_ceil(REQUEST_THREADS).max(1)) {
+            // Without the thread the pages are read when they are decoded.
+            let _ = std::thread::Builder::new().spawn_scoped(s, || prefetch(part));
+        }
+        work()
+    })
+}
+
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
 /// bytes: the pages of the next batch are requested while the current one
 /// is decoded.
@@ -643,16 +659,20 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(
     let Some(first) = batches.first() else {
         return Ok(Vec::new());
     };
-    prefetch(first.iter().map(&bytes));
+    let spans = |batch: &[I]| {
+        page_spans(batch.iter().map(|it| {
+            let value = bytes(it);
+            (value.as_ptr() as usize, value.len())
+        }))
+    };
+    prefetch(&spans(first));
     if batches.len() == 1 {
         return par_flat_map(limits, items, f);
     }
     let mut out = Vec::new();
     for (k, batch) in batches.iter().enumerate() {
-        if let Some(next) = batches.get(k + 1) {
-            prefetch(next.iter().map(&bytes));
-        }
-        out.extend(par_flat_map(limits, batch, &f)?);
+        let next = batches.get(k + 1).map_or(Vec::new(), |b| spans(b));
+        out.extend(prefetch_beside(&next, || par_flat_map(limits, batch, &f))?);
     }
     Ok(out)
 }
