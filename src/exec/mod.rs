@@ -337,22 +337,26 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
     }
     match next {
         None => st.into == into,
-        Some(n) => {
-            let stores = match &n.kind {
-                StmtKind::Query { .. }
-                | StmtKind::Recurse { .. }
-                | StmtKind::Union(_)
-                | StmtKind::Difference(..)
-                | StmtKind::Make { .. }
-                | StmtKind::Convert { .. }
-                | StmtKind::IsIn { .. }
-                | StmtKind::MapToArea { .. } => true,
-                StmtKind::Item { set } => *set != n.into,
-                _ => false,
-            };
-            stores && n.into == st.into && !query::reads_set(n, &st.into)
-        }
+        Some(n) => replaces(n, &st.into),
     }
+}
+
+/// Whether `st` stores its result under `name` and does not read the set that
+/// had the name before.
+fn replaces(st: &Stmt, name: &str) -> bool {
+    let stores = match &st.kind {
+        StmtKind::Query { .. }
+        | StmtKind::Recurse { .. }
+        | StmtKind::Union(_)
+        | StmtKind::Difference(..)
+        | StmtKind::Make { .. }
+        | StmtKind::Convert { .. }
+        | StmtKind::IsIn { .. }
+        | StmtKind::MapToArea { .. } => true,
+        StmtKind::Item { set } => *set != st.into,
+        _ => false,
+    };
+    stores && st.into == name && !query::reads_set(st, name)
 }
 
 /// Whether the script needs area support (decides area output and headers).
@@ -1305,6 +1309,12 @@ impl<'s, W: Write> Engine<'s, W> {
             if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
+            // The next member would merge the set while `parts` holds it too,
+            // and copy each element.
+            let next = stmts.get(i + 1);
+            if next.is_some_and(|n| query::reads_set(n, &st.into)) {
+                slot.whole();
+            }
             let start = parts.len();
             slot.append_to(&mut parts);
             last = Some(slot);
@@ -1316,6 +1326,11 @@ impl<'s, W: Write> Engine<'s, W> {
                 || !self.merge_early(acc.as_ref(), parts.len(), parts_len, parts_bytes)
             {
                 continue;
+            }
+            // A set that nothing else holds is moved, not copied.
+            if stmts.get(i + 1).is_some_and(|n| replaces(n, &st.into)) {
+                last = None;
+                self.frames.last_mut().unwrap().remove(&st.into);
             }
             let all = acc.take().into_iter().chain(parts.drain(..)).collect();
             acc = Some(Part::merged(all, self.f.has_read_history()));

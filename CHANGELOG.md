@@ -10,6 +10,8 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
+- Unions of hundreds of thousands of elements or more. They also need less of
+  the memory limit.
 
 ## 0.5.0 (2026-12-28)
 

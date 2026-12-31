@@ -5949,6 +5949,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A union copies no element of a set that nothing reads later.
+    #[test]
+    fn unions_move_large_parts() {
+        use crate::exec::{MEMORY_LIMIT, set::MOVED};
+        let (db, dir) = grid_db("moves", "");
+        let all = "node(48.8,2.3,48.9,2.4)";
+        let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
+        for (limit, q) in [
+            // A large part is merged before the last member runs.
+            (Some(3 * set), format!("(node(1);{all};node(2););")),
+            // The second union reads the first, which is not merged yet.
+            (None, format!("({all};node(1););(._;>;);")),
+        ] {
+            MEMORY_LIMIT.set(limit);
+            MOVED.set(0);
+            output(&db, &format!("{q}out count;"));
+            MEMORY_LIMIT.set(None);
+            assert_eq!(MOVED.get(), 4, "{q}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn stored_sets_count_as_memory() {
         use crate::exec::MEMORY_LIMIT;
