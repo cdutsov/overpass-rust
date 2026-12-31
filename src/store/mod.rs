@@ -1240,6 +1240,10 @@ const LOOKUP_PAR_MIN: usize = 512;
 const LOOKUP_PROBE: usize = 8;
 const LOOKUP_COLD: std::time::Duration = std::time::Duration::from_micros(20);
 
+/// Ids in this many buckets are read on several threads in any case: the few
+/// that are timed can be in memory by chance.
+const LOOKUP_MANY: usize = 4096;
+
 /// Threads that read the id index from disk at once.
 const LOOKUP_THREADS: usize = 8;
 
@@ -1660,8 +1664,11 @@ impl<'e> Snapshot<'e> {
         let buckets = 1 + sorted
             .windows(2)
             .filter(|w| w[0] >> bits != w[1] >> bits)
-            .take(LOOKUP_PROBE * 2)
+            .take(LOOKUP_MANY)
             .count();
+        if buckets >= LOOKUP_MANY {
+            return self.look_up_par(sorted, f);
+        }
         if buckets > LOOKUP_PROBE * 2 {
             let mut slow = 0;
             for id in sorted
@@ -3602,6 +3609,27 @@ mod tests {
         drop(snap);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_ids_are_looked_up_in_groups() {
+        let dir = std::env::temp_dir().join(format!("store-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir).unwrap();
+        let snap = db.snapshot().unwrap();
+        // one id in each bucket, and a lookup that never waits for the disk
+        let ids: Vec<Id> = (0..LOOKUP_MANY as Id).map(|i| i << 8).collect();
+        let largest = std::sync::Mutex::new(0);
+        let got = snap.look_up(&ids, 8, |_, part| {
+            let mut largest = largest.lock().unwrap();
+            *largest = part.len().max(*largest);
+            Ok(part.to_vec())
+        });
+        assert_eq!(got.unwrap(), ids);
+        assert_eq!(*largest.lock().unwrap(), LOOKUP_MANY / (LOOKUP_THREADS * 4));
+        drop(snap);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// `cells_of` finds what a search and a full decode of each bucket
