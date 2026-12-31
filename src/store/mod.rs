@@ -664,7 +664,7 @@ impl Db {
         let arelmembers = env.open_database::<Bytes, Bytes>(&rtxn, Some("arelmembers"))?;
         rtxn.commit()?;
         // The slots beyond the readers asked for, for parallel scans.
-        let sibling_cap = ((readers.max(126) - readers) as usize).min(SIBLING_CAP);
+        let sibling_cap = ((readers.max(READERS) - readers) as usize).min(SIBLING_CAP);
         Ok(Db {
             arelmembers,
             env,
@@ -3118,6 +3118,26 @@ fn area_block_key(tile: u32, id: u32) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that runs many queries at once still reads an index on several
+    /// threads (by default it runs two for each core).
+    #[test]
+    fn many_readers_leave_slots_for_parallel_scans() {
+        let dir = std::env::temp_dir().join(format!("store-slots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(Db::open(&dir).unwrap());
+        for readers in [1, 126, 208, 900] {
+            let db = Db::open_read(&dir, readers).unwrap();
+            assert_eq!(db.sibling_cap, SIBLING_CAP, "{readers}");
+            // the readers and the siblings fit into the lock file
+            let all: Vec<_> = (0..readers as usize + SIBLING_CAP)
+                .map(|_| db.snapshot().unwrap())
+                .collect();
+            drop(all);
+            drop(db);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tag_scan_stops_at_prefix_and_part_bounds() {
