@@ -6267,6 +6267,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Whether a region has more than a tenth of the chunks is known before
+    /// all of them are counted.
+    #[test]
+    fn large_regions_are_counted_in_part() {
+        let (db, dir) = tagged_grid("share");
+        let snap = db.snapshot().unwrap();
+        let world = BBox {
+            south: -90.0,
+            west: -180.0,
+            north: 90.0,
+            east: 180.0,
+        };
+        let (region, total) = Fetch::new(&snap)
+            .chunk_share(Kind::Node, &ranges_for(Kind::Node, &world.rects()))
+            .unwrap();
+        assert!(region * 10 > total as usize, "{region} of {total} chunks");
+        assert!(region < total as usize / 2, "{region} of {total} chunks");
+        drop(snap);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// An anchored regex in a region with few of the chunks reads the index
     /// entries of its prefixes in the region: the answers of decoding the
     /// region.

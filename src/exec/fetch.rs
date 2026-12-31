@@ -1552,13 +1552,15 @@ impl<'s> Fetch<'s> {
         ))
     }
 
-    /// Chunks of a kind in the cell ranges, and in all.
+    /// Chunks of a kind in the cell ranges, and in all. Counts only a few more
+    /// than a tenth of all: the rest of a country is then not read.
     pub fn chunk_share(&self, kind: Kind, ranges: &[CodeRange]) -> Result<(usize, u64)> {
         let total = self.snap.chunk_count(kind)?;
         if total == 0 {
             return Ok((0, 0));
         }
-        Ok((self.snap.chunks_in_ranges(kind, ranges)?.len(), total))
+        let most = total as usize / 10 + 2;
+        Ok((self.snap.count_in_ranges(kind, ranges, most)?, total))
     }
 
     /// Candidates from the tag index without ranges, kept when their cell
