@@ -163,7 +163,7 @@ pub trait MemSize {
 }
 
 pub fn tags_bytes(t: &Tags) -> u64 {
-    t.iter().map(|(k, v)| (k.len() + v.len() + 48) as u64).sum()
+    (t.byte_len() + 48 * t.len()) as u64
 }
 
 impl<T: MemSize> MemSize for (T, Meta) {
@@ -822,7 +822,7 @@ fn by_cell(elems: &[(Cell, Id)]) -> Vec<u32> {
 fn sort_by_id<T: Stored>(v: &mut [T]) {
     const RUNS: usize = 64;
     if T::KIND != Kind::Node {
-        v.sort_unstable_by_key(|e| e.id());
+        super::par_sort_by_key(v, |e| e.id());
         return;
     }
     let mut runs = 1;
@@ -844,7 +844,7 @@ fn sort_by_id<T: Stored>(v: &mut [T]) {
     if runs <= RUNS {
         v.sort_by_key(|e| e.id());
     } else {
-        v.sort_unstable_by_key(|e| e.id());
+        super::par_sort_by_key(v, |e| e.id());
     }
 }
 
@@ -1165,7 +1165,7 @@ impl<'s> Fetch<'s> {
             },
         )?;
         let held = pairs.len() as u64 * PAIR_BYTES;
-        pairs.sort_unstable();
+        super::par_sort_by_key(&mut pairs, |p| *p);
         pairs.dedup();
         let mut out = Vec::new();
         for part in pairs.chunks(BATCH) {
@@ -1433,7 +1433,7 @@ impl<'s> Fetch<'s> {
             usize::MAX,
         )? {
             self.limits.check()?;
-            out.sort_unstable();
+            super::par_sort_by_key(&mut out, |p| *p);
             out.dedup();
             return Ok(out);
         }
@@ -1456,7 +1456,7 @@ impl<'s> Fetch<'s> {
         )?;
         // sorting millions of candidates takes a second or more
         self.limits.check()?;
-        out.sort_unstable();
+        super::par_sort_by_key(&mut out, |p| *p);
         out.dedup();
         Ok(out)
     }
@@ -1495,7 +1495,7 @@ impl<'s> Fetch<'s> {
             return Ok(None);
         }
         self.limits.check()?;
-        out.sort_unstable();
+        super::par_sort_by_key(&mut out, |p| *p);
         out.dedup();
         Ok(Some(out))
     }
@@ -1670,7 +1670,7 @@ impl<'s> Fetch<'s> {
         }
         self.limits.check()?;
         self.limits.account_pairs(out.len())?;
-        out.sort_unstable();
+        super::par_sort_by_key(&mut out, |p| *p);
         out.dedup();
         Ok(Some(out))
     }
@@ -1974,7 +1974,7 @@ impl<'s> Fetch<'s> {
         if missing.is_empty() {
             return Ok(out);
         }
-        missing.sort_unstable();
+        super::par_sort_by_key(&mut missing, |id| *id);
         missing.dedup();
         let found = if self.in_attic::<Node>()? {
             self.nodes_untagged_at(&missing)?

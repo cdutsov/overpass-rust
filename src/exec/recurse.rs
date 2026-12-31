@@ -56,7 +56,7 @@ fn member_ids(rels: &[Relation], t: ElemType, role: Option<&str>) -> Vec<Id> {
         .filter(|m| m.mtype == t && role.is_none_or(|ro| &*m.role == ro))
         .map(|m| m.id)
         .collect();
-    v.sort_unstable();
+    super::par_sort_by_key(&mut v, |id| *id);
     v.dedup();
     v
 }
@@ -142,7 +142,7 @@ impl<'s, W: Write> Engine<'s, W> {
             .into_iter()
             .flat_map(|w| w.nodes.iter().copied())
             .collect();
-        ids.sort_unstable();
+        super::par_sort_by_key(&mut ids, |id| *id);
         ids.dedup();
         self.by_ids_new::<Node>(&ids)
     }

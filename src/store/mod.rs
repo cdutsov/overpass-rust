@@ -1360,7 +1360,7 @@ fn lookup_cells(db: Database<Bytes, Bytes>, txn: &RoTxn, sorted: &[Id]) -> Resul
 
 fn sorted_pairs(cells: impl IntoIterator<Item = (Id, Cell)>) -> Vec<(Cell, Id)> {
     let mut pairs: Vec<(Cell, Id)> = cells.into_iter().map(|(id, c)| (c, id)).collect();
-    pairs.sort_unstable();
+    crate::exec::par_sort_by_key(&mut pairs, |p| *p);
     pairs
 }
 
@@ -1740,7 +1740,7 @@ impl<'e> Snapshot<'e> {
         kind: Kind,
         mut pairs: Vec<(Cell, Id)>,
     ) -> Result<Vec<(&[u8], Vec<Id>)>> {
-        pairs.sort_unstable();
+        crate::exec::par_sort_by_key(&mut pairs, |p| *p);
         pairs.dedup();
         Ok(chunks_for_pairs(self.db.k(kind).data, &self.txn, &pairs)?
             .into_iter()
