@@ -6980,6 +6980,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Narrowing candidates with a key of 20,000 values on several threads
+    /// gives the same as on one thread, and stops at its limit of steps.
+    #[test]
+    fn candidates_are_narrowed_on_several_threads() {
+        use super::super::fetch::{PAR_SCAN_VALUES, PAR_SCANS};
+        let (db, dir) = tagged_grid("par-narrow");
+        let snap = db.snapshot().unwrap();
+        let f = Fetch::new(&snap);
+        let re = TagFilter::from_ast(&Filter::Regex {
+            key: "note".into(),
+            re: "number [0-9]*7$".into(),
+            flags: Flags::default(),
+            neg: false,
+        });
+        let all = f
+            .tag_candidates(Kind::Node, &TagFilter::HasKey("note".into()), None)
+            .unwrap();
+        let some: Vec<_> = all.iter().step_by(3).copied().collect();
+        for t in [TagFilter::HasKey("note".into()), re.unwrap().unwrap()] {
+            let narrowed = |limit, steps| {
+                PAR_SCAN_VALUES.set(Some(limit));
+                PAR_SCANS.set(0);
+                let pairs = f.tag_intersect(Kind::Node, &t, None, &some, steps);
+                (pairs.unwrap(), PAR_SCANS.get())
+            };
+            let (one, scans) = narrowed(usize::MAX, 1_000_000);
+            assert!(one.as_ref().is_some_and(|p| !p.is_empty()) && scans == 0);
+            assert_eq!(narrowed(100, 1_000_000), (one, 1), "{t:?}");
+            // 40,000 steps, which the threads count in blocks of 4,096
+            if matches!(t, TagFilter::HasKey(_)) {
+                assert_eq!(narrowed(100, 5_000), (None, 1));
+            }
+        }
+        PAR_SCAN_VALUES.set(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cancelled_tag_scan_leaves_values_unread() {
         let (db, dir) = tagged_grid("cancel_tag_scan");
@@ -6994,7 +7031,7 @@ mod tests {
                 None,
                 2,
                 usize::MAX,
-                || true,
+                |_| true,
                 |_| true,
                 |cell, ids, out| out.extend(ids.iter().map(|&id| (cell, id))),
             )

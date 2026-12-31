@@ -1880,7 +1880,8 @@ impl<'e> Snapshot<'e> {
     /// a thread without one takes the upper half of what another thread
     /// has left (by byte order of the values). The pairs are in no
     /// particular order. None when another transaction cannot be opened on
-    /// the same data. `stop` ends the scan early (out of time); so does a
+    /// the same data. `stop`, called with the number of values and entries a
+    /// thread visited since its last call, ends the scan early; so does a
     /// count of pairs over `max`, and then more than `max` are returned.
     #[allow(clippy::too_many_arguments)]
     pub fn scan_tags_par(
@@ -1891,7 +1892,7 @@ impl<'e> Snapshot<'e> {
         ranges: Option<&[CodeRange]>,
         threads: usize,
         max: usize,
-        stop: impl Fn() -> bool + Sync,
+        stop: impl Fn(usize) -> bool + Sync,
         accept: impl Fn(&[u8]) -> bool + Sync,
         keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
@@ -1917,14 +1918,14 @@ impl<'e> Snapshot<'e> {
         };
         // Pairs kept by all threads; past `max` every thread stops.
         let kept = AtomicUsize::new(0);
-        let halt = || kept.load(SeqCst) > max || stop();
+        let halt = |visits| kept.load(SeqCst) > max || stop(visits);
         self.scan_tag_parts(snaps, |i, snap| {
             let mut out = Vec::new();
             // Count both values and entries, checking the limits every 4096 visits.
             let visited = std::cell::Cell::new(0u32);
             let tick = || {
                 visited.set(visited.get().wrapping_add(1));
-                visited.get() % 4096 == 0 && halt()
+                visited.get() % 4096 == 0 && halt(4096)
             };
             let select = |val: &[u8]| match (tick(), accept(val)) {
                 (true, _) => Scan::Stop,
@@ -1943,7 +1944,7 @@ impl<'e> Snapshot<'e> {
                 }
                 Ok(Scan::Next)
             };
-            while let Some((lo, hi)) = parts.take(i, &halt) {
+            while let Some((lo, hi)) = parts.take(i, &|| halt(0)) {
                 let _active = ActivePart(&parts.running[i], &parts.busy);
                 {
                     let mut part = parts.running[i].lock().unwrap();
