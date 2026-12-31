@@ -600,6 +600,9 @@ fn matches_geometry(
     Ok(true)
 }
 
+/// From this many elements on, their tags are tested on the thread pool.
+const PAR_TAG_TESTS: usize = 4096;
+
 impl<'s, W: Write> Engine<'s, W> {
     pub fn query(&mut self, types: &Types, filters: &[Filter]) -> Result<Set> {
         if let [Filter::Pivot(set)] = filters
@@ -1198,7 +1201,11 @@ impl<'s, W: Write> Engine<'s, W> {
     ) -> Result<Vec<T>> {
         let (mut cands, meta_tested) = self.query_candidates::<T>(plan, area_ctxs, arounds)?;
         self.check()?;
-        cands.retain(|e| plan.tags.iter().all(|t| t.matches(e.tags_of())));
+        let keep = super::par_map(&cands, PAR_TAG_TESTS, |e| {
+            plan.tags.iter().all(|t| t.matches(e.tags_of()))
+        });
+        let mut keep = keep.into_iter();
+        cands.retain(|_| keep.next() == Some(true));
         let ifs_early = plan.early_ifs();
         if ifs_early && !cands.is_empty() {
             cands = self.filter_if(cands, &plan.ifs)?;
