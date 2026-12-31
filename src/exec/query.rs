@@ -6983,7 +6983,7 @@ mod tests {
                 2,
                 usize::MAX,
                 || true,
-                |_| true,
+                || |_: &[u8]| true,
                 |cell, ids, out| out.extend(ids.iter().map(|&id| (cell, id))),
             )
             .unwrap()
