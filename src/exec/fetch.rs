@@ -625,15 +625,13 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     flush(cur);
 }
 
-/// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
-/// bytes: the pages of the next batch are requested while the current one
-/// is decoded.
-fn decode_chunks<I: Sync, T: Send + MemSize>(
-    limits: &Limits,
+/// `work` on database chunks in batches of about PREFETCH_BATCH bytes: the
+/// pages of the next batch are requested while the current one is decoded.
+fn read_ahead<I>(
     items: &[I],
     bytes: impl Fn(&I) -> &[u8],
-    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
-) -> Result<Vec<T>> {
+    mut work: impl FnMut(&[I]) -> Result<()>,
+) -> Result<()> {
     let mut batches: Vec<&[I]> = Vec::new();
     let (mut start, mut size) = (0, 0);
     for (i, it) in items.iter().enumerate() {
@@ -646,20 +644,35 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(
     if start < items.len() {
         batches.push(&items[start..]);
     }
-    let Some(first) = batches.first() else {
-        return Ok(Vec::new());
-    };
-    prefetch(first.iter().map(&bytes));
-    if batches.len() == 1 {
-        return par_flat_map(limits, items, f);
+    if let Some(first) = batches.first() {
+        prefetch(first.iter().map(&bytes));
     }
-    let mut out = Vec::new();
     for (k, batch) in batches.iter().enumerate() {
         if let Some(next) = batches.get(k + 1) {
             prefetch(next.iter().map(&bytes));
         }
-        out.extend(par_flat_map(limits, batch, &f)?);
+        work(batch)?;
     }
+    Ok(())
+}
+
+/// `par_flat_map` over database chunks, read ahead.
+fn decode_chunks<I: Sync, T: Send + MemSize>(
+    limits: &Limits,
+    items: &[I],
+    bytes: impl Fn(&I) -> &[u8],
+    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
+) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    read_ahead(items, bytes, |batch| {
+        let part = par_flat_map(limits, batch, &f)?;
+        if out.is_empty() {
+            out = part;
+        } else {
+            out.extend(part);
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -2206,32 +2219,38 @@ impl<'s> Fetch<'s> {
             .collect();
         let limits = &self.limits;
         let mut found = 0;
-        super::par_run(
+        read_ahead(
             &work,
-            PAR_THRESHOLD,
-            |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
-                limits.check()?;
-                Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
-            },
-            |(recs, r)| {
-                // records and pairs of a chunk come in the same order
-                let mut j = r.start;
-                for m in recs {
-                    let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
-                        Some(k) => k,
-                        None => match r.clone().find(|&k| pairs[k].1 == m.id) {
-                            Some(k) => k,
-                            None => continue,
-                        },
-                    };
-                    // a slot counts once: a second record of an id (a stale copy
-                    // in the chunk) must not stand in for a missing element
-                    let slot = &mut out[order[at] as usize];
-                    found += slot.is_none() as usize;
-                    *slot = Some(m.meta);
-                    j = at + 1;
-                }
-                Ok(())
+            |w| w.0,
+            |batch| {
+                super::par_run(
+                    batch,
+                    PAR_THRESHOLD,
+                    |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
+                        limits.check()?;
+                        Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
+                    },
+                    |(recs, r)| {
+                        // records and pairs of a chunk come in the same order
+                        let mut j = r.start;
+                        for m in recs {
+                            let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
+                                Some(k) => k,
+                                None => match r.clone().find(|&k| pairs[k].1 == m.id) {
+                                    Some(k) => k,
+                                    None => continue,
+                                },
+                            };
+                            // a slot counts once: a second record of an id (a stale copy
+                            // in the chunk) must not stand in for a missing element
+                            let slot = &mut out[order[at] as usize];
+                            found += slot.is_none() as usize;
+                            *slot = Some(m.meta);
+                            j = at + 1;
+                        }
+                        Ok(())
+                    },
+                )
             },
         )?;
         if found < elems.len() {
@@ -2262,16 +2281,22 @@ impl<'s> Fetch<'s> {
         };
         let mut out = FxHashMap::with_capacity_and_hasher(n, Default::default());
         let limits = &self.limits;
-        super::par_run(
+        read_ahead(
             &chunks,
-            PAR_THRESHOLD,
-            |c| {
-                limits.check()?;
-                decode(c)
-            },
-            |part| {
-                out.extend(part);
-                Ok(())
+            |c| c.0,
+            |batch| {
+                super::par_run(
+                    batch,
+                    PAR_THRESHOLD,
+                    |c| {
+                        limits.check()?;
+                        decode(c)
+                    },
+                    |part| {
+                        out.extend(part);
+                        Ok(())
+                    },
+                )
             },
         )?;
         Ok(out)
