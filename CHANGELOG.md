@@ -6,6 +6,11 @@ work with overpass-rust; the README lists where the answers differ.
 
 ## Unreleased
 
+### New
+
+- Docker images at `ghcr.io/cdutsov/overpass-rust`, with a `compose.yaml` for the
+  server and `replicate`.
+
 ### Faster
 
 - Queries without a region that combine a common `key=value` with a regular
