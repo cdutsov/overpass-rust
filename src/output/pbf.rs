@@ -2,7 +2,7 @@
 //! those of `fileformat.proto` and `osmformat.proto`.
 
 use super::flags::{META, TAGS};
-use super::{Bounds, COPYRIGHT, GENERATOR, GeomOut, Item, MetaOut};
+use super::{Bounds, COPYRIGHT, GENERATOR, Item, MetaOut, Row};
 use crate::exec::fetch::{Interrupted, Limits};
 use crate::model::{ElemType, Node, Tags};
 use crate::ql::ast::{GeomMode, OutMode, OutOpts, Stmt, StmtKind};
@@ -485,7 +485,7 @@ impl File {
     /// the rest fits into one block.
     pub fn add_blocks(
         &mut self,
-        list: &[(Item, GeomOut, Option<MetaOut>)],
+        list: &[Row],
         fl: u32,
         mut sink: impl FnMut(Vec<u8>) -> io::Result<()>,
     ) -> io::Result<usize> {
@@ -537,8 +537,8 @@ impl File {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Printer;
     use super::super::flags::*;
+    use super::super::{NO_GEOMETRY, Printer};
     use super::*;
     use crate::geo::{Pt, Rect};
     use crate::model::*;
@@ -612,30 +612,25 @@ mod tests {
         }
     }
 
+    fn row((e, m): &One) -> Row<'_> {
+        let meta = m.as_ref().map(|(meta, user)| MetaOut {
+            meta: *meta,
+            user: *user,
+        });
+        (item(e), &NO_GEOMETRY, meta)
+    }
+
     /// `batch`: elements per print window, 0 for one by one.
     fn write(elems: &[One], fl: u32, batch: usize) -> io::Result<Vec<u8>> {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
-        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems
-            .iter()
-            .map(|(e, m)| {
-                (
-                    item(e),
-                    GeomOut::default(),
-                    m.as_ref().map(|(meta, user)| MetaOut {
-                        meta: *meta,
-                        user: *user,
-                    }),
-                )
-            })
-            .collect();
         if batch == 0 {
-            for (i, g, m) in &list {
-                p.item(i, fl, g, m.as_ref())?;
+            for (i, g, m) in elems.iter().map(row) {
+                p.item(&i, fl, g, m.as_ref())?;
             }
         } else {
-            for win in list.chunks(batch) {
-                p.items(win, fl)?;
+            for win in elems.chunks(batch) {
+                p.items(win.len(), |k| row(&win[k]), fl)?;
             }
         }
         p.footer()?;
@@ -1013,13 +1008,8 @@ mod tests {
     fn remark_leaves_the_file_out() {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
-        p.item(
-            &item(&node(1, 1.0, 2.0, &[])),
-            BODY,
-            &GeomOut::default(),
-            None,
-        )
-        .unwrap();
+        p.item(&item(&node(1, 1.0, 2.0, &[])), BODY, &NO_GEOMETRY, None)
+            .unwrap();
         p.remark("runtime error: first");
         p.remark("runtime error: second");
         p.footer().unwrap();
@@ -1032,17 +1022,19 @@ mod tests {
         let elems: Vec<One> = (1..=20_000)
             .map(|i| (node(i, 1.0, 2.0, &[]), None))
             .collect();
-        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = elems
-            .iter()
-            .map(|(e, _)| (item(e), GeomOut::default(), None))
-            .collect();
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.set_limits(&Limits {
             deadline: Some(std::time::Instant::now()),
             ..Default::default()
         });
         std::thread::sleep(std::time::Duration::from_millis(2));
-        let e = p.items(&list, BODY).unwrap_err();
+        let e = p
+            .items(
+                elems.len(),
+                |k| (item(&elems[k].0), &NO_GEOMETRY, None),
+                BODY,
+            )
+            .unwrap_err();
         assert!(crate::exec::fetch::is_interrupted(&e.into()));
     }
 

@@ -7,7 +7,8 @@ use crate::geo::{BBox, Pt, Rect, ilon_of_x, lat_of, lon_of};
 use crate::model::*;
 use crate::output::flags::*;
 use crate::output::{
-    GeomOut, Item, LatLon, MemberGeom, MetaOut, TagList, calc_bounds, combine_bounds, pbf,
+    GeomOut, Item, LatLon, MemberGeom, MetaOut, NO_GEOMETRY, TagList, calc_bounds, combine_bounds,
+    pbf,
 };
 use crate::ql::ast::{GeomMode, Order, OutFormat, OutMode, OutOpts};
 use anyhow::Result;
@@ -371,16 +372,17 @@ impl<'s, W: Write> Engine<'s, W> {
 
     fn write_window<'a>(
         &mut self,
-        items: impl Iterator<Item = (Item<'a>, GeomOut)>,
+        len: usize,
+        item: impl Fn(usize) -> (Item<'a>, &'a GeomOut) + Sync,
         fl: u32,
         mw: &[Option<Meta>],
-        users: &HashMap<u32, String>,
+        users: &'a HashMap<u32, String>,
     ) -> Result<()> {
-        let list: Vec<_> = items
-            .enumerate()
-            .map(|(k, (item, geom))| (item, geom, meta_out(mw, k, users)))
-            .collect();
-        self.p.items(&list, fl)?;
+        let row = |k| {
+            let (item, geom) = item(k);
+            (item, geom, meta_out(mw, k, users))
+        };
+        self.p.items(len, row, fl)?;
         self.check()
     }
 
@@ -389,8 +391,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut metas = Vec::new();
         for (i, win) in nodes.chunks(out.window).enumerate() {
             let (mw, users) = self.window_meta(out, &nodes, i, win.len(), &mut metas)?;
-            let items = win.iter().map(|n| (Item::Node(n), GeomOut::default()));
-            self.write_window(items, out.fl, mw, &users)?;
+            let item = |k: usize| (Item::Node(win[k]), &NO_GEOMETRY);
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }
@@ -402,18 +404,21 @@ impl<'s, W: Write> Engine<'s, W> {
             let _scope = self.f.limits.mem_scope();
             let mut points = self.print_way_points(win, out)?;
             let (mw, users) = self.window_meta(out, &ways, i, win.len(), &mut metas)?;
-            let items = win.iter().map(|w| {
-                let g = match out.geometry(w.expires) {
-                    Geometry::Skip => GeomOut::default(),
-                    Geometry::Box => box_geom(&w.bbox, out.fl),
-                    Geometry::Read => points
-                        .take(w)
-                        .map(|v| way_geom(&v, out.fl, out.clip))
-                        .unwrap_or_default(),
-                };
-                (Item::Way(w), g)
-            });
-            self.write_window(items, out.fl, mw, &users)?;
+            let geom = |w: &&Way| match out.geometry(w.expires) {
+                Geometry::Skip => GeomOut::default(),
+                Geometry::Box => box_geom(&w.bbox, out.fl),
+                Geometry::Read => points
+                    .take(w)
+                    .map(|v| way_geom(&v, out.fl, out.clip))
+                    .unwrap_or_default(),
+            };
+            let geoms: Vec<_> = if out.fl & (GEOMETRY | BOUNDS | CENTER) == 0 {
+                Vec::new()
+            } else {
+                win.iter().map(geom).collect()
+            };
+            let item = |k: usize| (Item::Way(win[k]), geoms.get(k).unwrap_or(&NO_GEOMETRY));
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }
@@ -449,15 +454,14 @@ impl<'s, W: Write> Engine<'s, W> {
             } else {
                 self.member_geometry(&open)?
             };
-            let items = win.iter().map(|r| {
-                let g = match out.relation_geometry(r) {
-                    Geometry::Skip => GeomOut::default(),
-                    Geometry::Box => box_geom(&r.bbox, out.fl),
-                    Geometry::Read => rel_geom(r, out.fl, out.clip, &npos, &wverts),
-                };
-                (Item::Relation(r), g)
-            });
-            self.write_window(items, out.fl, mw, &users)?;
+            let geom = |r: &&Relation| match out.relation_geometry(r) {
+                Geometry::Skip => GeomOut::default(),
+                Geometry::Box => box_geom(&r.bbox, out.fl),
+                Geometry::Read => rel_geom(r, out.fl, out.clip, &npos, &wverts),
+            };
+            let geoms: Vec<_> = win.iter().map(geom).collect();
+            let item = |k: usize| (Item::Relation(win[k]), &geoms[k]);
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }
