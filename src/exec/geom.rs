@@ -10,6 +10,8 @@ use std::borrow::Borrow;
 
 #[cfg(test)]
 thread_local! {
+    /// Read whole geometries, to compare the answers.
+    pub(super) static NEAR_GEOMS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Member ways the last reduced relation geometry lookup decoded.
     pub(super) static NEAR_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Way nodes that `way_geoms_near` looked up since a test reset it.
@@ -134,70 +136,58 @@ pub fn way_geoms_near<W: Borrow<Way>>(
     ways: &[W],
     near: impl Fn(&Rect) -> bool,
 ) -> Result<Vec<EGeom>> {
+    #[cfg(test)]
+    if NEAR_GEOMS_OFF.get() {
+        return way_geoms(f, ways);
+    }
     if f.time() != NOW {
         return way_geoms(f, ways);
     }
     // a way smaller than a tile has its nodes in few tiles
-    let long = |w: &Way| {
-        !w.missing
-            && w.nodes.len() > 1
-            && !w.bbox.is_empty()
-            && (w.bbox.y1 - w.bbox.y0).max(w.bbox.x1 - w.bbox.x0) >> 16 > 0
-    };
+    let long = |b: &Rect| b.y1.saturating_sub(b.y0).max(b.x1.saturating_sub(b.x0)) > 0xffff;
     let ids: Vec<Id> = ways
         .iter()
         .map(|w| w.borrow())
-        .filter(|w| long(w))
+        .filter(|w| long(&w.bbox))
         .flat_map(|w| w.nodes.iter().copied())
         .collect();
     let places = f.node_places(&ids)?;
     // many segments lie in the same tiles
     let mut tested: HashMap<Rect, bool> = HashMap::default();
-    let mut near = |a: &Rect, b: &Rect| {
+    let mut near_segment = |a: &Rect, b: &Rect| {
         let mut r = *a;
         r.union(b);
         *tested.entry(r).or_insert_with(|| r.may_cross() || near(&r))
     };
-    // the nodes of each part, or None for the whole way
-    let mut wanted = Vec::new();
-    let mut parts: Vec<Option<Vec<&[Id]>>> = Vec::with_capacity(ways.len());
+    let mut parts: Vec<Vec<&[Id]>> = Vec::with_capacity(ways.len());
     for (i, w) in ways.iter().enumerate() {
         if i % 256 == 0 {
             f.limits.check()?;
         }
         let w = w.borrow();
         let at: Option<Vec<&Rect>> = w.nodes.iter().map(|n| places.get(n)).collect();
-        let cut = at.filter(|_| long(w)).map(|at| {
-            let hits: Vec<bool> = at.windows(2).map(|s| near(s[0], s[1])).collect();
-            let mut start = 0;
-            let mut cut = Vec::new();
-            for run in hits.chunk_by(|a, b| a == b) {
-                if run[0] {
-                    cut.push(&w.nodes[start..=start + run.len()]);
-                }
-                start += run.len();
+        parts.push(match at {
+            Some(at) if long(&w.bbox) => {
+                let hits: Vec<usize> = (1..at.len())
+                    .filter(|&k| near_segment(at[k - 1], at[k]))
+                    .collect();
+                hits.chunk_by(|a, b| a + 1 == *b)
+                    .map(|run| &w.nodes[run[0] - 1..=run[run.len() - 1]])
+                    .collect()
             }
-            cut
+            _ => vec![&w.nodes[..]],
         });
-        match &cut {
-            Some(cut) => wanted.extend(cut.iter().flat_map(|c| c.iter().copied())),
-            None => wanted.extend(w.nodes.iter().copied()),
-        }
-        parts.push(cut);
     }
+    let wanted: Vec<Id> = parts.iter().flatten().copied().flatten().copied().collect();
+    let pos = f.node_positions(&wanted)?;
     #[cfg(test)]
     WAY_NODES_READ.set(WAY_NODES_READ.get() + wanted.len());
-    let pos = f.node_positions(&wanted)?;
     let line = |ids: &[Id]| ids.iter().map(|n| pos.get(n).copied()).collect();
-    Ok(ways
-        .iter()
-        .zip(parts)
-        .map(|(w, cut)| match cut {
-            Some(cut) => EGeom::Multi {
-                points: Vec::new(),
-                lines: cut.into_iter().map(line).collect(),
-            },
-            None => EGeom::Line(line(&w.borrow().nodes)),
+    Ok(parts
+        .into_iter()
+        .map(|part| EGeom::Multi {
+            points: Vec::new(),
+            lines: part.into_iter().map(line).collect(),
         })
         .collect())
 }
@@ -259,6 +249,10 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(
     rels: &[R],
     near: impl Fn(&Rect) -> bool,
 ) -> Result<Vec<EGeom>> {
+    #[cfg(test)]
+    if NEAR_GEOMS_OFF.get() {
+        return rel_geoms(f, rels);
+    }
     let members = |t: ElemType| -> Vec<Id> {
         let mut v: Vec<Id> = rels
             .iter()

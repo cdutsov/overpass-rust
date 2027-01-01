@@ -236,8 +236,8 @@ pub trait QElem: Stored {
     fn etype() -> ElemType;
     fn geoms(f: &Fetch, elems: &[&Self]) -> Result<Vec<EGeom>>;
     /// Geometry sufficient for a test against one bbox only (`rects`).
-    fn bbox_geoms(f: &Fetch, elems: &[&Self], _rects: &[Rect]) -> Result<Vec<EGeom>> {
-        Self::geoms(f, elems)
+    fn bbox_geoms(f: &Fetch, elems: &[&Self], rects: &[Rect]) -> Result<Vec<EGeom>> {
+        Self::near_geoms(f, elems, &|b| rects.iter().any(|r| grow(r).intersects(b)))
     }
     /// Geometry sufficient for bbox, around and poly tests whose regions
     /// meet the stored boxes `near` accepts (relations: see
@@ -313,14 +313,7 @@ impl QElem for Way {
     fn geoms(f: &Fetch, elems: &[&Self]) -> Result<Vec<EGeom>> {
         way_geoms(f, elems)
     }
-    fn bbox_geoms(f: &Fetch, elems: &[&Self], rects: &[Rect]) -> Result<Vec<EGeom>> {
-        Self::near_geoms(f, elems, &|b| rects.iter().any(|r| grow(r).intersects(b)))
-    }
     fn near_geoms(f: &Fetch, elems: &[&Self], near: &dyn Fn(&Rect) -> bool) -> Result<Vec<EGeom>> {
-        #[cfg(test)]
-        if tests::NEAR_GEOMS_OFF.get() {
-            return way_geoms(f, elems);
-        }
         way_geoms_near(f, elems, near)
     }
     fn as_el(&self) -> super::eval::El<'_> {
@@ -579,10 +572,8 @@ impl<'a> Spatial<'a> {
         } else if T::KIND == Kind::Way && !self.plan.polys.is_empty() {
             // the polygon test takes a way as a whole
             T::geoms(f, part)
-        } else if reduce_rel_geoms(self.plan) {
-            T::near_geoms(f, part, &|b| self.near(b))
         } else {
-            T::geoms(f, part)
+            T::near_geoms(f, part, &|b| self.near(b))
         }
     }
 }
@@ -1729,8 +1720,7 @@ impl<'s, W: Write> Engine<'s, W> {
         for part in close.chunks(geom_batch()) {
             self.check()?;
             let scope = self.f.limits.mem_scope();
-            let refs: Vec<&Way> = part.iter().collect();
-            let geoms = Way::near_geoms(&self.f, &refs, &|b| src.near_box(&rects, &b.arc_box()))?;
+            let geoms = way_geoms_near(&self.f, part, |b| src.near_box(&rects, &b.arc_box()))?;
             let pass = self.around_pass(src, r, &geoms)?;
             way_ids.extend(part.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id));
             drop(geoms);
@@ -3187,15 +3177,6 @@ fn geom_batch() -> usize {
     1 << 16
 }
 
-/// Whether relation geometry for the spatial tests may leave out the
-/// members far from every region; off in tests to compare.
-fn reduce_rel_geoms(_plan: &Plan) -> bool {
-    #[cfg(test)]
-    return !tests::NEAR_GEOMS_OFF.get();
-    #[cfg(not(test))]
-    true
-}
-
 /// Cost of reading a region, for choosing where to read: the level-16
 /// tiles of its rectangles (see `tile_runs`: those of small rectangles
 /// count once, larger ones count whole), and a sixteenth of a tile for
@@ -3478,6 +3459,7 @@ impl<'a> AroundTest<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::geom::NEAR_GEOMS_OFF;
     use super::*;
     use crate::geo::Pt;
     use std::cell::Cell;
@@ -3507,8 +3489,6 @@ mod tests {
         pub(super) static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
         /// Elements per batch of the geometry tests, in place of 65,536.
         pub(super) static GEOM_BATCH: Cell<Option<usize>> = const { Cell::new(None) };
-        /// Turns off the reduced relation geometry (`rel_geoms_near`).
-        pub(super) static NEAR_GEOMS_OFF: Cell<bool> = const { Cell::new(false) };
         /// Ways and relations of `query_type` that a polygon decided by
         /// their box, passed or failed (counted on).
         pub(super) static POLY_BOXES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
