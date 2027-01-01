@@ -6,11 +6,26 @@ work with overpass-rust; the README lists where the answers differ.
 
 ## Unreleased
 
+### New
+
+- `serve --index-threads` (or `OVERPASS_INDEX_THREADS`) sets how many threads
+  help the queries to read indexes that are not in memory. The default is 16.
+
 ### Faster
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 - Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.
+
+### Changed
+
+- Queries share one pool of threads for reading indexes from disk. Version
+  0.5.0 started new threads for each lookup.
+
+### Fixed
+
+- Indexes are also read on several threads when `--max-concurrent` is 110 or
+  more, which is the default from 55 CPUs on.
 
 ## 0.5.0 (2026-12-28)
 

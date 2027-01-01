@@ -6971,6 +6971,8 @@ mod tests {
     #[test]
     fn cancelled_tag_scan_leaves_values_unread() {
         let (db, dir) = tagged_grid("cancel_tag_scan");
+        drop(db);
+        let db = crate::store::Db::open_read(&dir.join("db"), 1, 1).unwrap();
         let snap = db.snapshot().unwrap();
         // Each of the 20,000 notes has a distinct value. Both workers
         // should see cancellation before they read all of them.
@@ -6980,7 +6982,6 @@ mod tests {
                 b"note",
                 None,
                 None,
-                2,
                 usize::MAX,
                 || true,
                 |_| true,
