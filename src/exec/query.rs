@@ -432,7 +432,6 @@ struct Spatial<'a> {
     areas: &'a [std::rc::Rc<super::area::AreaCtx>],
     arounds: &'a [(AroundSource, f64)],
     bbox_rects: Vec<Vec<Rect>>,
-    around_rects: Vec<Cow<'a, [Rect]>>,
     poly_rects: Vec<Vec<Rect>>,
     polys: std::cell::OnceCell<Vec<PolyTest>>,
     poly_boxes: bool,
@@ -460,7 +459,6 @@ impl<'a> Spatial<'a> {
             areas,
             arounds,
             bbox_rects: plan.bboxes.iter().map(|b| b.rects()).collect(),
-            around_rects: arounds.iter().map(|(s, r)| s.bbox_rects(*r)).collect(),
             poly_rects: plan.polys.iter().map(|p| p.bbox().rects()).collect(),
             polys: std::cell::OnceCell::new(),
             poly_boxes: !plan.polys.is_empty() && way_boxes_on() && rel_boxes_on(),
@@ -494,10 +492,7 @@ impl<'a> Spatial<'a> {
 
     fn outside_bounds(&self, b: &Rect) -> bool {
         let arc = if self.arcs { b.arc_box() } else { *b };
-        self.arounds
-            .iter()
-            .zip(&self.around_rects)
-            .any(|((s, _), rs)| !s.near_box(rs, &arc))
+        self.arounds.iter().any(|(s, _)| !s.near_box(&arc))
             || self
                 .poly_rects
                 .iter()
@@ -560,10 +555,7 @@ impl<'a> Spatial<'a> {
             return false;
         }
         let arc = b.arc_box();
-        self.arounds
-            .iter()
-            .zip(&self.around_rects)
-            .any(|((s, _), rs)| s.near_box(rs, &arc))
+        self.arounds.iter().any(|(s, _)| s.near_box(&arc))
     }
 
     fn geometries<T: QElem>(&self, f: &Fetch, part: &[&T]) -> Result<Vec<EGeom>> {
@@ -1689,7 +1681,7 @@ impl<'s, W: Write> Engine<'s, W> {
             |v, p| codec::decode_nodes(v, p, false),
             |n| {
                 if lazy {
-                    src.near_box(&rects, &Rect::point(n.pos))
+                    src.near_box(&Rect::point(n.pos))
                 } else {
                     around_match(src, &EGeom::Point(n.pos), r)
                 }
@@ -1711,7 +1703,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut close = self.f.in_ranges_by::<Way>(
             &arc_ranges(Kind::Way, &rects),
             |v, p| codec::decode_ways(v, p, false),
-            |w| around_way(w, src, &rects),
+            |w| around_way(w, src),
         )?;
         if close.len() > geom_batch() {
             close.sort_by_cached_key(|w| crate::geo::morton(w.bbox.y0 >> 16, w.bbox.x0 >> 16));
@@ -1720,7 +1712,7 @@ impl<'s, W: Write> Engine<'s, W> {
         for part in close.chunks(geom_batch()) {
             self.check()?;
             let scope = self.f.limits.mem_scope();
-            let geoms = way_geoms_near(&self.f, part, |b| src.near_box(&rects, &b.arc_box()))?;
+            let geoms = way_geoms_near(&self.f, part, |b| src.near_box(&b.arc_box()))?;
             let pass = self.around_pass(src, r, &geoms)?;
             way_ids.extend(part.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id));
             drop(geoms);
@@ -1944,7 +1936,7 @@ impl<'s, W: Write> Engine<'s, W> {
         match (test, members) {
             (MemberTest::Around(src, r), CandidateMembers::ById(positions, ways)) => {
                 let nodes = self.around_nodes(src, *r, positions)?;
-                let close: Vec<_> = ways.iter().filter(|w| around_way(w, src, rs)).collect();
+                let close: Vec<_> = ways.iter().filter(|w| around_way(w, src)).collect();
                 let pass = self.around_pass(src, *r, &way_geoms(&self.f, &close)?)?;
                 Ok(MemberIds::matching(nodes, &close, pass))
             }
@@ -3003,7 +2995,7 @@ impl MemberTest<'_> {
     fn near(&self, b: &Rect, rs: &[Rect]) -> bool {
         match self {
             // Around follows great-circle edges.
-            Self::Around(src, _) => b.may_cross() || src.near_box(rs, &b.arc_box()),
+            Self::Around(src, _) => b.may_cross() || src.near_box(&b.arc_box()),
             Self::Poly(_) => meets_region(b, rs),
         }
     }
@@ -3040,8 +3032,8 @@ fn keep_relation(
         && bbox.is_none_or(|rs| meets_region(&r.bbox, rs))
 }
 
-fn around_way(w: &Way, src: &AroundSource, rs: &[Rect]) -> bool {
-    !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(rs, &w.bbox.arc_box()))
+fn around_way(w: &Way, src: &AroundSource) -> bool {
+    !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(&w.bbox.arc_box()))
 }
 
 fn needs_members(r: &Relation, tests: &[SpatialClause]) -> bool {
@@ -4694,10 +4686,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The grid test of stored boxes never rejects a box that meets the
-    /// rectangles of the source, and rejects boxes far from it.
+    /// The test of stored boxes finds the boxes that meet the rectangles of
+    /// the source, and no others.
     #[test]
-    fn around_near_box_is_conservative() {
+    fn around_near_box_meets_the_cover() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut rnd = move || {
             seed ^= seed << 13;
@@ -4751,8 +4743,8 @@ mod tests {
                     continue;
                 }
                 let linear = rects.iter().any(|r| grow(r).intersects(&b));
-                let near = src.near_box(&rects, &b);
-                assert!(near || !linear, "{b:?} radius {radius}");
+                let near = src.near_box(&b);
+                assert_eq!(near, linear, "{b:?} radius {radius}");
                 met += linear as usize;
                 rejected += !near as usize;
             }
@@ -4881,7 +4873,6 @@ mod tests {
             plain.segments = many.segments.clone();
             many.prepare(radius);
             assert!(many.index.is_some());
-            let many_rects = many.bbox_rects(radius);
             let deg = radius * 360.0 / 40_000_000.0;
             let mut hits = 0;
             for k in 0..3000 {
@@ -4925,10 +4916,7 @@ mod tests {
                             rects.iter().any(|r| grow(r).intersects(&bx)),
                             "{g:?} outside the cover of {a:?} {b:?}"
                         );
-                        assert!(
-                            many.near_box(&many_rects, &bx),
-                            "{g:?} outside the cells of {a:?} {b:?}"
-                        );
+                        assert!(many.near_box(&bx), "{g:?} outside the tree of {a:?} {b:?}");
                     }
                     assert_eq!(
                         around_match(&plain, &g, radius),
@@ -10076,8 +10064,8 @@ mod rv_tests {
                                     "outside the cover: place {clat},{clon} radius {r}: {g:?}"
                                 );
                                 assert!(
-                                    lazy.near_box(&rects, &a),
-                                    "outside the cells: place {clat},{clon} radius {r}: {g:?}"
+                                    lazy.near_box(&a),
+                                    "outside the tree: place {clat},{clon} radius {r}: {g:?}"
                                 );
                             }
                         }
@@ -10214,7 +10202,6 @@ mod rv_tests {
             many.prepare(r);
             let rects = line.bbox_rects(r).into_owned();
             cut += (rects.len() > 6) as usize;
-            let many_rects = many.bbox_rects(r).into_owned();
             let (ca, cb, cm) = (
                 crate::geo::cartesian(a.0, a.1),
                 crate::geo::cartesian(b.0, b.1),
@@ -10262,8 +10249,8 @@ mod rv_tests {
                                 "outside the cover: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
                             );
                             assert!(
-                                many.near_box(&many_rects, &bx),
-                                "outside the cells: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
+                                many.near_box(&bx),
+                                "outside the tree: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
                             );
                         }
                     }

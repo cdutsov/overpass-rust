@@ -1,7 +1,7 @@
 //! Element geometry: resolving coordinates and spatial predicates.
 
 use super::fetch::Fetch;
-use crate::geo::{BBox, Cell, Pt, Rect, Segment};
+use crate::geo::{BBox, Cell, Pt, Rect, RectTree, Segment};
 use crate::model::*;
 use crate::store::Kind;
 use anyhow::Result;
@@ -160,10 +160,8 @@ pub fn way_geoms_near<W: Borrow<Way>>(
         *tested.entry(r).or_insert_with(|| r.may_cross() || near(&r))
     };
     let mut parts: Vec<Vec<&[Id]>> = Vec::with_capacity(ways.len());
-    for (i, w) in ways.iter().enumerate() {
-        if i % 256 == 0 {
-            f.limits.check()?;
-        }
+    for w in ways {
+        f.limits.check()?;
         let w = w.borrow();
         let at: Option<Vec<&Rect>> = w.nodes.iter().map(|n| places.get(n)).collect();
         parts.push(match at {
@@ -446,7 +444,7 @@ pub struct AroundSource {
     /// `bbox_rects` of the radius given to `prepare`, for the clauses of
     /// every element type: 82 000 forests in a country are 1.5 x 10^7
     /// points and segments, which take most of a second to cover.
-    cover: Option<(f64, Vec<crate::geo::Rect>)>,
+    cover: Option<(f64, RectTree)>,
     /// Cost of reading the region of the cover, set by its first use.
     pub cost: std::sync::OnceLock<u64>,
     /// Per segment, whether its first end is the second end of the segment
@@ -663,37 +661,6 @@ impl AroundIndex {
             .chain(cell.into_iter().flatten().copied())
     }
 
-    /// Whether the box of an item may meet the box (degrees, west <= east):
-    /// the cells of the box are looked up when there are at most `probe`,
-    /// else the cells in use are compared when there are at most `scan`.
-    /// None if unknown: items across the antimeridian or at a pole, or both
-    /// limits passed.
-    fn box_hit(
-        &self,
-        south: f64,
-        west: f64,
-        north: f64,
-        east: f64,
-        probe: usize,
-        scan: usize,
-    ) -> Option<bool> {
-        if !self.wide.is_empty() {
-            return None;
-        }
-        if let Some((y0, y1, x0, x1)) = grid_span(self.cell, south, west, north, east, probe) {
-            return Some((y0..=y1).any(|y| (x0..=x1).any(|x| self.cells.contains_key(&(y, x)))));
-        }
-        if self.cells.len() > scan {
-            return None;
-        }
-        let (y0, y1, x0, x1) = grid_span(self.cell, south, west, north, east, usize::MAX)?;
-        Some(
-            self.cells
-                .keys()
-                .any(|&(y, x)| (y0..=y1).contains(&y) && (x0..=x1).contains(&x)),
-        )
-    }
-
     /// Items whose box may meet the segment; false if all items must be tested.
     pub fn near_segment(&self, s: &Segment, out: &mut Vec<u32>) -> bool {
         out.clear();
@@ -841,7 +808,7 @@ impl AroundSource {
     /// and the cover of the radius.
     pub fn prepare(&mut self, radius: f64) {
         self.prepare_index(radius);
-        self.cover = Some((radius, self.cover_rects(radius)));
+        self.cover = Some((radius, RectTree::new(self.cover_rects(radius))));
     }
 
     /// `prepare` without the cover, for a source that only answers tests.
@@ -1030,43 +997,19 @@ impl AroundSource {
     }
 
     /// Whether a stored element box (key space, not `Rect::may_cross`) may
-    /// come within the radius: it meets one of `rects` (from
-    /// `bbox_rects`, grown by one unit). With a grid index, its cells answer
-    /// instead of every rectangle when the box covers fewer cells than an
-    /// eighth of the rectangles (a cell lookup costs more than a rectangle
-    /// test); the boxes of the cells' items contain the rectangles. A box
-    /// over more cells (a large cell of the store) is compared with the
-    /// cells in use when they are fewer than an eighth of the rectangles.
-    pub fn near_box(&self, rects: &[crate::geo::Rect], b: &crate::geo::Rect) -> bool {
-        use crate::geo::{ilon_of_x, lat_of, lon_of};
-        if let Some(ix) = &self.index {
-            let m = 1e-6;
-            let (s, w, n, e) = (
-                lat_of(b.y0) - m,
-                lon_of(ilon_of_x(b.x0)) - m,
-                lat_of(b.y1) + m,
-                lon_of(ilon_of_x(b.x1)) + m,
-            );
-            if let Some(hit) = ix.box_hit(s, w, n, e, (rects.len() / 8).min(4096), rects.len() / 8)
-            {
-                return hit;
-            }
-        }
-        let grow = |r: &crate::geo::Rect| crate::geo::Rect {
-            y0: r.y0.saturating_sub(1),
-            x0: r.x0.saturating_sub(1),
-            y1: r.y1.saturating_add(1),
-            x1: r.x1.saturating_add(1),
-        };
-        rects.iter().any(|r| grow(r).intersects(b))
+    /// come within the radius given to `prepare`.
+    pub fn near_box(&self, b: &Rect) -> bool {
+        self.cover
+            .as_ref()
+            .is_none_or(|(_, cover)| cover.meets(&b.grow(1)))
     }
 
     /// Conservative rectangles covering everything within `radius`; those
     /// of `prepare` when it had the same radius.
     pub fn bbox_rects(&self, radius: f64) -> std::borrow::Cow<'_, [crate::geo::Rect]> {
         match &self.cover {
-            Some((r, rects)) if r.to_bits() == radius.to_bits() => {
-                std::borrow::Cow::Borrowed(rects)
+            Some((r, cover)) if r.to_bits() == radius.to_bits() => {
+                std::borrow::Cow::Borrowed(cover.rects())
             }
             _ => std::borrow::Cow::Owned(self.cover_rects(radius)),
         }

@@ -8,10 +8,12 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
-- Queries without a region that combine a common `key=value` with a regular
-  expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 - Ways in a small box or near a point read only the nodes near it from the
   disk.
+- `around` with a large set and a small radius, such as
+  `way[highway](around.crossings:5)`.
+- Queries without a region that combine a common `key=value` with a regular
+  expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 
 ## 0.5.0 (2026-12-28)
 
