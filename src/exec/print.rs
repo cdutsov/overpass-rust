@@ -140,6 +140,10 @@ pub fn way_geom(v: &[Option<Pt>], fl: u32, clip: Option<&BBox>) -> GeomOut {
 thread_local! {
     /// Turns off `bb` and `center` from stored boxes.
     pub(super) static BOXES_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The same for past states only.
+    pub(super) static PAST_BOXES_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Decisions to print a past state from its box.
+    pub(super) static PAST_BOXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `bb` and `center` from a stored box, which is the box of the positions
@@ -211,6 +215,9 @@ struct Print<'a> {
     clip: Option<&'a BBox>,
     now: bool,
     history: bool,
+    /// Past states that end after this time have the box of the time of
+    /// printing.
+    box_time: Option<Stamp>,
 }
 
 impl Print<'_> {
@@ -246,11 +253,20 @@ impl Print<'_> {
         if BOXES_OFF.get() {
             return Geometry::Read;
         }
-        if self.fl & GEOMETRY == 0 && expires == NOW {
+        if self.fl & GEOMETRY == 0 && (expires == NOW || self.has_past_box(expires)) {
             Geometry::Box
         } else {
             Geometry::Read
         }
+    }
+
+    fn has_past_box(&self, expires: Stamp) -> bool {
+        let yes = self.box_time.is_some_and(|at| at < expires);
+        #[cfg(test)]
+        let yes = yes && !PAST_BOXES_OFF.get();
+        #[cfg(test)]
+        PAST_BOXES.set(PAST_BOXES.get() + yes as usize);
+        yes
     }
 
     fn relation_geometry(&self, r: &Relation) -> Geometry {
@@ -322,6 +338,7 @@ impl<'s, W: Write> Engine<'s, W> {
             clip: o.geom_bbox.as_ref(),
             now: self.f.time() == NOW,
             history: self.f.has_read_history(),
+            box_time: self.f.latest_past_time(),
         };
         self.print_nodes(&s.nodes, &mut out)?;
         self.print_ways(&s.ways, &mut out)?;

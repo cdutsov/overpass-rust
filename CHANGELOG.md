@@ -13,6 +13,8 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### Faster
 
+- `out center` and `out bb` for a past date, with `[date:]` or `retro`, read
+  less from the disk, mostly for relations.
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
 - Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.

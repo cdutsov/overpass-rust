@@ -54,6 +54,7 @@ pub struct Fetch<'s> {
     /// The time data is read at; `NOW` for current data.
     time: TimeCell<Stamp>,
     read_history: TimeCell<bool>,
+    latest_past: TimeCell<Stamp>,
     /// Meta data of the attic states read so far.
     attic_meta: RefCell<FxHashMap<(Kind, Id, Stamp), Meta>>,
 }
@@ -854,6 +855,7 @@ impl<'s> Fetch<'s> {
             limits: Limits::default(),
             time: TimeCell::new(NOW),
             read_history: TimeCell::new(false),
+            latest_past: TimeCell::new(0),
             attic_meta: RefCell::new(FxHashMap::default()),
         }
     }
@@ -868,10 +870,18 @@ impl<'s> Fetch<'s> {
         self.read_history.get()
     }
 
+    /// The past read time, if the query has not read a later one: a state
+    /// read so far that ends after it is the state at that time.
+    pub fn latest_past_time(&self) -> Option<Stamp> {
+        let at = self.time();
+        (at != NOW && self.latest_past.get() <= at).then_some(at)
+    }
+
     /// Read data as of `at` from now on.
     pub fn set_time(&self, at: Stamp) {
         if at != NOW {
             self.read_history.set(true);
+            self.latest_past.set(self.latest_past.get().max(at));
         }
         if at != self.time.replace(at) {
             self.pos_cache.borrow_mut().clear();
