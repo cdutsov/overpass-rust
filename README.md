@@ -253,7 +253,8 @@ an upgrade.
 
 If an import stops while it builds the areas, the data is complete. The next `replicate`, or `update`
 without files, builds the areas, with temporary files in the database directory. If you used `--tmp`, delete
-the files that the import left there. `overpass <command> --help` lists the options of each command.
+the files that the import left there. `overpass <command> --help` lists the options of each command, with the
+environment variables that set them. An option on the command line wins over its variable.
 
 Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 queries, most of them on an
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull
