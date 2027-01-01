@@ -304,6 +304,62 @@ pub fn tile_of(p: Pt) -> u32 {
     morton(p.y >> 16, p.x >> 16)
 }
 
+/// The rectangle of a level-16 quad-tile.
+pub fn tile_rect(tile: u32) -> Rect {
+    let (ty, tx) = unmorton(tile);
+    Rect {
+        y0: ty << 16,
+        x0: tx << 16,
+        y1: (ty << 16) | 0xffff,
+        x1: (tx << 16) | 0xffff,
+    }
+}
+
+/// Rectangles in groups of near ones, with the box of each group, the box of
+/// each group of groups and so on: a test looks at a few of them, however
+/// many there are.
+pub struct RectTree(Vec<Vec<Rect>>);
+
+impl RectTree {
+    const GROUP: usize = 16;
+
+    pub fn new(mut rects: Vec<Rect>) -> Self {
+        rects.sort_by_cached_key(|r| {
+            let (y, x) = (r.y0 / 2 + r.y1 / 2, r.x0 / 2 + r.x1 / 2);
+            (morton(y >> 16, x >> 16), morton(y & 0xffff, x & 0xffff))
+        });
+        let mut levels = vec![rects];
+        while let Some(last) = levels.last().filter(|l| l.len() > Self::GROUP) {
+            let boxes = last.chunks(Self::GROUP).map(|group| {
+                let mut b = Rect::EMPTY;
+                group.iter().for_each(|r| b.union(r));
+                b
+            });
+            levels.push(boxes.collect());
+        }
+        Self(levels)
+    }
+
+    pub fn rects(&self) -> &[Rect] {
+        &self.0[0]
+    }
+
+    /// Whether one of the rectangles meets the box.
+    pub fn meets(&self, b: &Rect) -> bool {
+        self.group_meets(self.0.len() - 1, 0, b)
+    }
+
+    fn group_meets(&self, level: usize, group: usize, b: &Rect) -> bool {
+        #[cfg(test)]
+        tests::GROUPS_TESTED.set(tests::GROUPS_TESTED.get() + 1);
+        let first = group * Self::GROUP;
+        let boxes = self.0[level][first..].iter().take(Self::GROUP);
+        boxes.enumerate().any(|(i, r)| {
+            r.intersects(b) && (level == 0 || self.group_meets(level - 1, first + i, b))
+        })
+    }
+}
+
 /// A spatial cell of the loose quadtree. `code` is the level-16 Morton code of
 /// the cell's south-west tile; lower bits below the level are zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -919,6 +975,53 @@ impl Segment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Groups of a `RectTree` that `meets` looked at.
+        pub(super) static GROUPS_TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The tree gives the answers of a test of every rectangle, and looks at
+    /// few of them: small ones, large ones over many others, and boxes of
+    /// every size.
+    #[test]
+    fn rect_tree_finds_what_a_scan_finds() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as u32 % n
+        };
+        let mut rect = |size: u32| {
+            let (y, x) = (1_400_000_000 + rnd(40_000_000), rnd(40_000_000));
+            Rect {
+                y0: y,
+                x0: x,
+                y1: y + rnd(size),
+                x1: x + rnd(size),
+            }
+        };
+        for n in [0, 1, 16, 17, 300, 20_000] {
+            let rects: Vec<Rect> = (0..n)
+                .map(|k| rect(if k % 100 == 99 { 2_000_000 } else { 1_000 }))
+                .collect();
+            let tree = RectTree::new(rects.clone());
+            assert_eq!(tree.rects().len(), n);
+            GROUPS_TESTED.set(0);
+            let mut met = 0;
+            for k in 0..2_000 {
+                let b = rect([1, 1_000, 65_536, 5_000_000][k % 4]);
+                let scan = rects.iter().any(|r| r.intersects(&b));
+                assert_eq!(tree.meets(&b), scan, "{n}: {b:?}");
+                met += scan as usize;
+            }
+            assert!(!tree.meets(&Rect::EMPTY));
+            assert!(n < 300 || (100..1_900).contains(&met), "{n}: {met}");
+            let groups = GROUPS_TESTED.get() / 2_000;
+            assert!(groups < 40, "{n}: {groups} groups for a box");
+        }
+    }
 
     // Clip the lower end to the south edge and the upper end to the north
     // edge. Compare with both directions, including points exactly at 180°.

@@ -10,6 +10,7 @@ use super::fetch::{Fetch, Source, arc_ranges, ranges_for, ranges_near, tile_runs
 use super::filter::TagFilter;
 use super::geom::{
     AroundSource, EGeom, PolyTest, Polygon, RectPos, rel_geoms, rel_geoms_near, way_geoms,
+    way_geoms_near,
 };
 use super::set::Set;
 use super::{Abort, Engine};
@@ -235,8 +236,8 @@ pub trait QElem: Stored {
     fn etype() -> ElemType;
     fn geoms(f: &Fetch, elems: &[&Self]) -> Result<Vec<EGeom>>;
     /// Geometry sufficient for a test against one bbox only (`rects`).
-    fn bbox_geoms(f: &Fetch, elems: &[&Self], _rects: &[Rect]) -> Result<Vec<EGeom>> {
-        Self::geoms(f, elems)
+    fn bbox_geoms(f: &Fetch, elems: &[&Self], rects: &[Rect]) -> Result<Vec<EGeom>> {
+        Self::near_geoms(f, elems, &|b| rects.iter().any(|r| grow(r).intersects(b)))
     }
     /// Geometry sufficient for bbox, around and poly tests whose regions
     /// meet the stored boxes `near` accepts (relations: see
@@ -311,6 +312,9 @@ impl QElem for Way {
     }
     fn geoms(f: &Fetch, elems: &[&Self]) -> Result<Vec<EGeom>> {
         way_geoms(f, elems)
+    }
+    fn near_geoms(f: &Fetch, elems: &[&Self], near: &dyn Fn(&Rect) -> bool) -> Result<Vec<EGeom>> {
+        way_geoms_near(f, elems, near)
     }
     fn as_el(&self) -> super::eval::El<'_> {
         super::eval::El::W(self)
@@ -428,7 +432,6 @@ struct Spatial<'a> {
     areas: &'a [std::rc::Rc<super::area::AreaCtx>],
     arounds: &'a [(AroundSource, f64)],
     bbox_rects: Vec<Vec<Rect>>,
-    around_rects: Vec<Cow<'a, [Rect]>>,
     poly_rects: Vec<Vec<Rect>>,
     polys: std::cell::OnceCell<Vec<PolyTest>>,
     poly_boxes: bool,
@@ -456,7 +459,6 @@ impl<'a> Spatial<'a> {
             areas,
             arounds,
             bbox_rects: plan.bboxes.iter().map(|b| b.rects()).collect(),
-            around_rects: arounds.iter().map(|(s, r)| s.bbox_rects(*r)).collect(),
             poly_rects: plan.polys.iter().map(|p| p.bbox().rects()).collect(),
             polys: std::cell::OnceCell::new(),
             poly_boxes: !plan.polys.is_empty() && way_boxes_on() && rel_boxes_on(),
@@ -490,10 +492,7 @@ impl<'a> Spatial<'a> {
 
     fn outside_bounds(&self, b: &Rect) -> bool {
         let arc = if self.arcs { b.arc_box() } else { *b };
-        self.arounds
-            .iter()
-            .zip(&self.around_rects)
-            .any(|((s, _), rs)| !s.near_box(rs, &arc))
+        self.arounds.iter().any(|(s, _)| !s.near_box(&arc))
             || self
                 .poly_rects
                 .iter()
@@ -556,19 +555,17 @@ impl<'a> Spatial<'a> {
             return false;
         }
         let arc = b.arc_box();
-        self.arounds
-            .iter()
-            .zip(&self.around_rects)
-            .any(|((s, _), rs)| s.near_box(rs, &arc))
+        self.arounds.iter().any(|(s, _)| s.near_box(&arc))
     }
 
     fn geometries<T: QElem>(&self, f: &Fetch, part: &[&T]) -> Result<Vec<EGeom>> {
         if self.only_bbox && self.bbox_rects.len() == 1 {
             T::bbox_geoms(f, part, &self.bbox_rects[0])
-        } else if reduce_rel_geoms(self.plan) {
-            T::near_geoms(f, part, &|b| self.near(b))
-        } else {
+        } else if T::KIND == Kind::Way && !self.plan.polys.is_empty() {
+            // the polygon test takes a way as a whole
             T::geoms(f, part)
+        } else {
+            T::near_geoms(f, part, &|b| self.near(b))
         }
     }
 }
@@ -1684,7 +1681,7 @@ impl<'s, W: Write> Engine<'s, W> {
             |v, p| codec::decode_nodes(v, p, false),
             |n| {
                 if lazy {
-                    src.near_box(&rects, &Rect::point(n.pos))
+                    src.near_box(&Rect::point(n.pos))
                 } else {
                     around_match(src, &EGeom::Point(n.pos), r)
                 }
@@ -1706,7 +1703,7 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut close = self.f.in_ranges_by::<Way>(
             &arc_ranges(Kind::Way, &rects),
             |v, p| codec::decode_ways(v, p, false),
-            |w| around_way(w, src, &rects),
+            |w| around_way(w, src),
         )?;
         if close.len() > geom_batch() {
             close.sort_by_cached_key(|w| crate::geo::morton(w.bbox.y0 >> 16, w.bbox.x0 >> 16));
@@ -1715,7 +1712,7 @@ impl<'s, W: Write> Engine<'s, W> {
         for part in close.chunks(geom_batch()) {
             self.check()?;
             let scope = self.f.limits.mem_scope();
-            let geoms = way_geoms(&self.f, part)?;
+            let geoms = way_geoms_near(&self.f, part, |b| src.near_box(&b.arc_box()))?;
             let pass = self.around_pass(src, r, &geoms)?;
             way_ids.extend(part.iter().zip(pass).filter(|(_, p)| *p).map(|(w, _)| w.id));
             drop(geoms);
@@ -1939,7 +1936,7 @@ impl<'s, W: Write> Engine<'s, W> {
         match (test, members) {
             (MemberTest::Around(src, r), CandidateMembers::ById(positions, ways)) => {
                 let nodes = self.around_nodes(src, *r, positions)?;
-                let close: Vec<_> = ways.iter().filter(|w| around_way(w, src, rs)).collect();
+                let close: Vec<_> = ways.iter().filter(|w| around_way(w, src)).collect();
                 let pass = self.around_pass(src, *r, &way_geoms(&self.f, &close)?)?;
                 Ok(MemberIds::matching(nodes, &close, pass))
             }
@@ -2998,7 +2995,7 @@ impl MemberTest<'_> {
     fn near(&self, b: &Rect, rs: &[Rect]) -> bool {
         match self {
             // Around follows great-circle edges.
-            Self::Around(src, _) => b.may_cross() || src.near_box(rs, &b.arc_box()),
+            Self::Around(src, _) => b.may_cross() || src.near_box(&b.arc_box()),
             Self::Poly(_) => meets_region(b, rs),
         }
     }
@@ -3035,8 +3032,8 @@ fn keep_relation(
         && bbox.is_none_or(|rs| meets_region(&r.bbox, rs))
 }
 
-fn around_way(w: &Way, src: &AroundSource, rs: &[Rect]) -> bool {
-    !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(rs, &w.bbox.arc_box()))
+fn around_way(w: &Way, src: &AroundSource) -> bool {
+    !w.missing && !w.bbox.is_empty() && (w.bbox.may_cross() || src.near_box(&w.bbox.arc_box()))
 }
 
 fn needs_members(r: &Relation, tests: &[SpatialClause]) -> bool {
@@ -3170,15 +3167,6 @@ fn geom_batch() -> usize {
         return n;
     }
     1 << 16
-}
-
-/// Whether relation geometry for the spatial tests may leave out the
-/// members far from every region; off in tests to compare.
-fn reduce_rel_geoms(_plan: &Plan) -> bool {
-    #[cfg(test)]
-    return !tests::NEAR_GEOMS_OFF.get();
-    #[cfg(not(test))]
-    true
 }
 
 /// Cost of reading a region, for choosing where to read: the level-16
@@ -3463,6 +3451,7 @@ impl<'a> AroundTest<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::geom::NEAR_GEOMS_OFF;
     use super::*;
     use crate::geo::Pt;
     use std::cell::Cell;
@@ -3492,8 +3481,6 @@ mod tests {
         pub(super) static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
         /// Elements per batch of the geometry tests, in place of 65,536.
         pub(super) static GEOM_BATCH: Cell<Option<usize>> = const { Cell::new(None) };
-        /// Turns off the reduced relation geometry (`rel_geoms_near`).
-        pub(super) static NEAR_GEOMS_OFF: Cell<bool> = const { Cell::new(false) };
         /// Ways and relations of `query_type` that a polygon decided by
         /// their box, passed or failed (counted on).
         pub(super) static POLY_BOXES: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
@@ -4587,10 +4574,122 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The grid test of stored boxes never rejects a box that meets the
-    /// rectangles of the source, and rejects boxes far from it.
+    /// A way across the edge of a region is tested on its segments near the
+    /// region, with the answers of the whole way: random ways of short and
+    /// long segments, with missing nodes, a single node, nodes used twice, or
+    /// across the antimeridian. Only the nodes near the region are read.
     #[test]
-    fn around_near_box_is_conservative() {
+    fn long_ways_read_the_nodes_near_the_region() {
+        use super::super::geom::WAY_NODES_READ;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % n
+        };
+        // 2,000 nodes in a row at 47.9, from 1.0 to 5.0, and two beside the
+        // antimeridian
+        let mut nodes = String::new();
+        for k in 0..2000 {
+            nodes += &format!(
+                "<node id=\"{}\" lat=\"47.9\" lon=\"{:.3}\" {{m}}/>\n",
+                200_000 + k,
+                1.0 + k as f64 * 0.002
+            );
+        }
+        nodes += "<node id=\"203000\" lat=\"10.0\" lon=\"179.99\" {m}/>\n<node id=\"203001\" lat=\"10.0\" lon=\"-179.99\" {m}/>\n";
+        let way = |id: usize, nodes: &[usize]| {
+            let nds: String = nodes.iter().map(|n| format!("<nd ref=\"{n}\"/>")).collect();
+            format!("<way id=\"{id}\" {{m}}>{nds}<tag k=\"long\" v=\"yes\"/></way>\n")
+        };
+        let mut ways = way(4000, &(200_000..202_000).collect::<Vec<_>>());
+        ways += &way(4001, &[203_000, 203_001]);
+        ways += &way(4002, &[466]);
+        for id in 4003..4200 {
+            let nds: Vec<usize> = (0..2 + rnd(12))
+                .map(|_| match rnd(40) {
+                    0 => 999_999,
+                    1..=4 => 200_000 + rnd(2000),
+                    5..=9 => 100_000 + rnd(40_000),
+                    _ => 1 + rnd(900),
+                })
+                .collect();
+            ways += &way(id, &nds);
+        }
+        let rels = relation(1, &[("way", 4000)], &[("route", "bus")])
+            + &relation(2, &[("way", 4100), ("node", 466)], &[("route", "bus")]);
+        let (db, dir) = osm_db("near-ways", &grid_osm_with(&nodes, &ways, &rels));
+        let c = "[out:csv(::type,::id;false)];";
+        let mut found = 0;
+        let mut same = |q: &str| {
+            let got = output(&db, q);
+            NEAR_GEOMS_OFF.set(true);
+            let full = output(&db, q);
+            NEAR_GEOMS_OFF.set(false);
+            assert_eq!(got, full, "{q}");
+            found += got.lines().count();
+        };
+        for k in 0..240 {
+            // on the grid of the nodes, or between them
+            let off = [0.0, 0.0003][k % 2];
+            let (lat, lon) = if k % 4 == 0 {
+                (47.9 - off, 1.0 + 0.002 * rnd(2000) as f64)
+            } else {
+                (
+                    48.82 + 0.002 * rnd(30) as f64 + off,
+                    2.32 + 0.002 * rnd(30) as f64,
+                )
+            };
+            let (h, w) = (0.002 * rnd(8) as f64, 0.002 * rnd(8) as f64);
+            let bbox = format!("({lat:.4},{lon:.4},{:.4},{:.4})", lat + h, lon + w);
+            let near = format!("(around:{},{lat:.4},{lon:.4})", [0, 50, 700, 3000][rnd(4)]);
+            let q = match k % 6 {
+                0 | 1 => format!("way{bbox}"),
+                2 | 3 => format!("wr{near}"),
+                4 => format!("way{bbox}{near}"),
+                _ => format!(
+                    "way(id:{});way(around:{})",
+                    1000 + rnd(30),
+                    [0, 300][rnd(2)]
+                ),
+            };
+            same(&format!("{c}{q};out ids;"));
+        }
+        for bbox in [
+            "(9.9,179.9,10.1,-179.9)",
+            "(9.9,179.9,10.1,180)",
+            "(9.9,-1,10.1,1)",
+        ] {
+            same(&format!("{c}way{bbox};out ids;"));
+        }
+        same(&format!("{c}way(around:2000,10,-179.999);out ids;"));
+        let edge = format!("{c}way(around:100,10,179.999);out ids;");
+        same(&edge);
+        assert_eq!(output(&db, &edge), "way\t4001\n");
+        same(&format!(
+            "{c}way(poly:\"48.83 2.33 48.87 2.33 48.85 2.37\");out ids;"
+        ));
+        assert!(found > 2000, "{found}");
+        for region in ["(47.899,3.0,47.901,3.004)", "(around:100,47.9,3.0)"] {
+            WAY_NODES_READ.set(0);
+            assert_eq!(
+                output(&db, &format!("{c}way(id:4000){region};out ids;")),
+                "way\t4000\n"
+            );
+            assert!(
+                (2..20).contains(&WAY_NODES_READ.get()),
+                "{region}: {}",
+                WAY_NODES_READ.get()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The test of stored boxes finds the boxes that meet the rectangles of
+    /// the source, and no others.
+    #[test]
+    fn around_near_box_meets_the_cover() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut rnd = move || {
             seed ^= seed << 13;
@@ -4644,8 +4743,8 @@ mod tests {
                     continue;
                 }
                 let linear = rects.iter().any(|r| grow(r).intersects(&b));
-                let near = src.near_box(&rects, &b);
-                assert!(near || !linear, "{b:?} radius {radius}");
+                let near = src.near_box(&b);
+                assert_eq!(near, linear, "{b:?} radius {radius}");
                 met += linear as usize;
                 rejected += !near as usize;
             }
@@ -4774,7 +4873,6 @@ mod tests {
             plain.segments = many.segments.clone();
             many.prepare(radius);
             assert!(many.index.is_some());
-            let many_rects = many.bbox_rects(radius);
             let deg = radius * 360.0 / 40_000_000.0;
             let mut hits = 0;
             for k in 0..3000 {
@@ -4818,10 +4916,7 @@ mod tests {
                             rects.iter().any(|r| grow(r).intersects(&bx)),
                             "{g:?} outside the cover of {a:?} {b:?}"
                         );
-                        assert!(
-                            many.near_box(&many_rects, &bx),
-                            "{g:?} outside the cells of {a:?} {b:?}"
-                        );
+                        assert!(many.near_box(&bx), "{g:?} outside the tree of {a:?} {b:?}");
                     }
                     assert_eq!(
                         around_match(&plain, &g, radius),
@@ -10037,8 +10132,8 @@ mod rv_tests {
                                     "outside the cover: place {clat},{clon} radius {r}: {g:?}"
                                 );
                                 assert!(
-                                    lazy.near_box(&rects, &a),
-                                    "outside the cells: place {clat},{clon} radius {r}: {g:?}"
+                                    lazy.near_box(&a),
+                                    "outside the tree: place {clat},{clon} radius {r}: {g:?}"
                                 );
                             }
                         }
@@ -10175,7 +10270,6 @@ mod rv_tests {
             many.prepare(r);
             let rects = line.bbox_rects(r).into_owned();
             cut += (rects.len() > 6) as usize;
-            let many_rects = many.bbox_rects(r).into_owned();
             let (ca, cb, cm) = (
                 crate::geo::cartesian(a.0, a.1),
                 crate::geo::cartesian(b.0, b.1),
@@ -10223,8 +10317,8 @@ mod rv_tests {
                                 "outside the cover: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
                             );
                             assert!(
-                                many.near_box(&many_rects, &bx),
-                                "outside the cells: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
+                                many.near_box(&bx),
+                                "outside the tree: case {case} {a:?} {b:?} {mid:?} r {r}: {g:?}"
                             );
                         }
                     }

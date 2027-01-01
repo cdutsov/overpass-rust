@@ -2008,6 +2008,30 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// A rectangle that holds each current node, without reading the node: its
+    /// tile from the id index, or the position when it is known. Missing nodes
+    /// are absent.
+    pub fn node_places(&self, ids: &[Id]) -> Result<FxHashMap<Id, Rect>> {
+        let mut out = FxHashMap::default();
+        let mut unknown = Vec::new();
+        {
+            let cache = self.pos_cache.borrow();
+            for id in ids {
+                match cache.get(id) {
+                    Some(p) => out.extend(p.map(|p| (*id, Rect::point(p)))),
+                    None => unknown.push(*id),
+                }
+            }
+        }
+        let cells = self.snap.cells_of(Kind::Node, &unknown)?;
+        out.extend(
+            cells
+                .into_iter()
+                .map(|(id, c)| (id, crate::geo::tile_rect(c.code))),
+        );
+        Ok(out)
+    }
+
     pub fn note_positions(&self, nodes: &[Node]) {
         let mut cache = self.pos_cache.borrow_mut();
         for n in nodes {
@@ -2025,13 +2049,7 @@ impl<'s> Fetch<'s> {
         // Group nodes by tile to keep the range list small.
         let tiles: FxHashSet<u32> = nodes.iter().map(|(_, p)| crate::geo::tile_of(*p)).collect();
         for t in tiles {
-            let (ty, tx) = crate::geo::unmorton(t);
-            let r = Rect {
-                y0: ty << 16,
-                x0: tx << 16,
-                y1: (ty << 16) | 0xffff,
-                x1: (tx << 16) | 0xffff,
-            };
+            let r = crate::geo::tile_rect(t);
             for level in 0..=MAX_LEVEL {
                 ranges.extend(level_ranges(level, &r, true));
             }
