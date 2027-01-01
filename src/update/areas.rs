@@ -1121,6 +1121,7 @@ mod tests {
         let before = commits(&db);
         let stop = AtomicBool::new(false);
         let seen = std::thread::scope(|s| {
+            let _stop = crate::exec::StopOnPanic(&stop);
             let reader = s.spawn(|| {
                 let mut seen = std::collections::BTreeSet::new();
                 while !stop.load(Ordering::Relaxed) {

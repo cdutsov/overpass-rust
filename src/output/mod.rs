@@ -1663,6 +1663,7 @@ mod tests {
         // beside a long section of another thread
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
+            let _stop = crate::exec::StopOnPanic(&stop);
             s.spawn(|| {
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                     let items: Vec<u64> = (0..4000).collect();
