@@ -5,9 +5,9 @@ use overpass::model::Way;
 use overpass::store::codec::{self, Pick};
 use overpass::store::{Db, Kind};
 use overpass::update::ElemEditor;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 
 fn overpass(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_overpass"));
@@ -57,6 +57,103 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A running `serve`, stopped when dropped.
+struct Server {
+    child: Child,
+    addr: String,
+    _log: BufReader<ChildStderr>,
+}
+
+impl Server {
+    fn start(command: &mut Command) -> Server {
+        let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        let addr = log
+            .by_ref()
+            .lines()
+            .find_map(|l| {
+                l.unwrap()
+                    .strip_prefix("listening on http://")
+                    .map(String::from)
+            })
+            .unwrap();
+        Server {
+            child,
+            addr,
+            _log: log,
+        }
+    }
+
+    fn answer(&self, request: &str) -> String {
+        let mut client = std::net::TcpStream::connect(&self.addr).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        answer
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn options_from_the_environment() {
+    let dir = scratch("environment");
+    let file = dir.join("in.osm");
+    std::fs::write(&file, data(3)).unwrap();
+    ok(&dir, &["import", file.to_str().unwrap()]);
+
+    let status = |args: &[&str]| {
+        let mut c = overpass(&dir, args);
+        c.env("OVERPASS_LISTEN", "127.0.0.1:0")
+            .env("OVERPASS_MAX_CONCURRENT", "3");
+        Server::start(&mut c).answer("GET /api/status HTTP/1.0\r\n\r\n")
+    };
+    let s = status(&["serve"]);
+    assert!(s.contains("\n3 slots available now.\n"), "{s}");
+    let s = status(&["serve", "--max-concurrent", "4"]);
+    assert!(s.contains("\n4 slots available now.\n"), "{s}");
+
+    for (command, variable, option) in [
+        ("serve", "OVERPASS_MAX_TIMEOUT", "--max-timeout"),
+        ("serve", "OVERPASS_MAX_MAXSIZE", "--max-maxsize"),
+        ("serve", "OVERPASS_MAX_SPACE", "--max-space"),
+        ("serve", "OVERPASS_MAX_QUERY_SIZE", "--max-query-size"),
+        ("serve", "OVERPASS_SPOOL_MAX", "--spool-max"),
+        ("replicate", "OVERPASS_REPLICATE_INTERVAL", "--interval"),
+        ("replicate", "OVERPASS_REPLICATE_BATCH", "--batch"),
+        ("replicate", "OVERPASS_REPLICATE_TIMEOUT", "--timeout"),
+    ] {
+        // a path below a file: a command that ignores the variable fails too, with another message
+        let run =
+            |args: &[&str]| text(&overpass(&file, args).env(variable, "10s").output().unwrap()).1;
+        let invalid = format!("invalid value '10s' for '{option} ");
+        let err = run(&[command]);
+        assert!(err.contains(&invalid), "{variable}: {err}");
+        // not read when the command line has the option
+        let err = run(&[command, option, "10"]);
+        assert!(!err.contains("invalid value"), "{variable}: {err}");
+    }
+
+    let o = overpass(&dir, &["replicate", "--once"])
+        .env("OVERPASS_REPLICATE_URL", "http://127.0.0.1:1/minute")
+        .output()
+        .unwrap();
+    assert!(
+        text(&o).1.contains("http://127.0.0.1:1/minute"),
+        "{}",
+        text(&o).1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -132,16 +229,7 @@ fn files_and_queries_from_every_source() {
 #[cfg(target_os = "linux")]
 #[test]
 fn index_threads_set_the_threads_of_a_scan() {
-    use std::io::{BufRead, BufReader, Read};
     use std::time::{Duration, Instant};
-
-    struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
 
     let dir = scratch("index-threads");
     // enough values of `name` for a scan on several threads
@@ -149,33 +237,14 @@ fn index_threads_set_the_threads_of_a_scan() {
     ok(&dir, &["import", dir.join("in.osm").to_str().unwrap()]);
     let args = "serve --listen 127.0.0.1:0 --max-concurrent 500 --index-threads 5";
     let args: Vec<&str> = args.split(' ').collect();
-    let mut server = overpass(&dir, &args);
-    let mut server = Server(server.stderr(Stdio::piped()).spawn().unwrap());
-    let mut log = BufReader::new(server.0.stderr.take().unwrap());
-    let addr = log
-        .by_ref()
-        .lines()
-        .find_map(|l| {
-            l.unwrap()
-                .strip_prefix("listening on http://")
-                .map(String::from)
-        })
-        .unwrap();
+    let server = Server::start(&mut overpass(&dir, &args));
     let query = "[out:csv(::count;false)];node[name~\"77$\"];out count;";
-    let mut client = std::net::TcpStream::connect(addr).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
-    write!(
-        client,
+    let answer = server.answer(&format!(
         "POST /api/interpreter HTTP/1.0\r\nContent-Length: {}\r\n\r\n{query}",
         query.len()
-    )
-    .unwrap();
-    let mut answer = String::new();
-    client.read_to_string(&mut answer).unwrap();
+    ));
     let count = || {
-        std::fs::read_dir(format!("/proc/{}/task", server.0.id()))
+        std::fs::read_dir(format!("/proc/{}/task", server.child.id()))
             .unwrap()
             .filter(|t| {
                 let comm = t.as_ref().unwrap().path().join("comm");

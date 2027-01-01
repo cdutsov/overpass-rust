@@ -10,6 +10,8 @@ work with overpass-rust; the README lists where the answers differ.
 
 - `serve --index-threads` (or `OVERPASS_INDEX_THREADS`) sets how many threads
   help the queries to read indexes that are not in memory. The default is 16.
+- The options of `serve` and `replicate` can be set with environment variables,
+  such as `OVERPASS_MAX_TIMEOUT`. `--help` shows the name for each option.
 
 ### Faster
 

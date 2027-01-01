@@ -106,7 +106,7 @@ struct ImportArgs {
 #[derive(Args)]
 struct ReplicateArgs {
     /// Replication base URL (default: from the header of the imported .pbf).
-    #[arg(long)]
+    #[arg(long, env = "OVERPASS_REPLICATE_URL")]
     url: Option<String>,
     /// Continue after this sequence number (default: the last applied one,
     /// else derived from the data timestamp).
@@ -116,39 +116,40 @@ struct ReplicateArgs {
     #[arg(long)]
     once: bool,
     /// Seconds between checks for new diffs.
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 60, env = "OVERPASS_REPLICATE_INTERVAL")]
     interval: u64,
     /// Diffs applied per transaction.
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 60, env = "OVERPASS_REPLICATE_BATCH")]
     batch: usize,
     /// Seconds one download (a state file or a diff) may take.
-    #[arg(long, default_value_t = 180)]
+    #[arg(long, default_value_t = 180, env = "OVERPASS_REPLICATE_TIMEOUT")]
     timeout: u64,
 }
 
 #[derive(Args)]
 struct ServeArgs {
-    #[arg(long, default_value = "127.0.0.1:8080")]
+    /// Address and port to listen on.
+    #[arg(long, default_value = "127.0.0.1:8080", env = "OVERPASS_LISTEN")]
     listen: String,
     /// Maximum number of queries running at the same time.
-    #[arg(long)]
+    #[arg(long, env = "OVERPASS_MAX_CONCURRENT")]
     max_concurrent: Option<usize>,
     /// Threads that read indexes from disk beside the threads of the queries, shared by all of them (0 = none).
     #[arg(long, env = "OVERPASS_INDEX_THREADS", default_value_t = INDEX_THREADS)]
     index_threads: usize,
     /// Upper bound for the [timeout:] a query may request, in seconds.
-    #[arg(long, default_value_t = 1800)]
+    #[arg(long, default_value_t = 1800, env = "OVERPASS_MAX_TIMEOUT")]
     max_timeout: u32,
     /// Upper bound for the [maxsize:] a query may request, in bytes.
-    #[arg(long, default_value_t = 4 << 30)]
+    #[arg(long, default_value_t = 4 << 30, env = "OVERPASS_MAX_MAXSIZE")]
     max_maxsize: u64,
     /// Upper bound for the sum of [maxsize:] over the running queries,
     /// in bytes, like the --space of the C++ dispatcher. A query waits
     /// for room as for a slot. Default: no bound.
-    #[arg(long)]
+    #[arg(long, env = "OVERPASS_MAX_SPACE")]
     max_space: Option<u64>,
     /// Largest accepted query text, in bytes.
-    #[arg(long, default_value_t = 1 << 20)]
+    #[arg(long, default_value_t = 1 << 20, env = "OVERPASS_MAX_QUERY_SIZE")]
     max_query_size: usize,
     /// Bytes of answers that may wait on disk (in TMPDIR) for clients that
     /// read slower than the query writes, over all queries. The query does
@@ -157,7 +158,7 @@ struct ServeArgs {
     /// Before that, up to 16 MiB of each answer wait in memory. Without the
     /// first 1 MiB of each, all answers together take at most a quarter of
     /// `--spool-max` there.
-    #[arg(long, default_value_t = 4 << 30)]
+    #[arg(long, default_value_t = 4 << 30, env = "OVERPASS_SPOOL_MAX")]
     spool_max: u64,
 }
 
