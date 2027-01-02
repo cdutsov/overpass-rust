@@ -1253,10 +1253,10 @@ const LOOKUP_GROUP: usize = 64;
 /// Fewer buckets than this are picked on the calling thread.
 const LOOKUP_PAR_MIN: usize = 512;
 
-/// `look_up` first times the lookups of this many ids, spread over all of
-/// them, when they lie in more than twice as many buckets. It reads on several
-/// threads when more than one took longer than `LOOKUP_COLD`: a lookup in
-/// memory takes about a microsecond, a read from an SSD 50 or more.
+/// When the ids lie in more than twice this many buckets, `look_up` first
+/// times about 8 to 64 lookups spread over the list. It reads on several
+/// threads as soon as two took longer than `LOOKUP_COLD`: a lookup in memory
+/// takes about a microsecond, a read from an SSD 50 or more.
 const LOOKUP_PROBE: usize = 8;
 const LOOKUP_COLD: std::time::Duration = std::time::Duration::from_micros(20);
 
@@ -1665,18 +1665,15 @@ impl<'e> Snapshot<'e> {
             .count();
         if buckets > LOOKUP_PROBE * 2 {
             let mut slow = 0;
-            for id in sorted
-                .iter()
-                .step_by(sorted.len() / LOOKUP_PROBE)
-                .take(LOOKUP_PROBE)
-            {
+            let probes = (sorted.len() >> bits).clamp(LOOKUP_PROBE, LOOKUP_PROBE * 8);
+            for id in sorted.iter().step_by(sorted.len() / probes) {
                 let start = std::time::Instant::now();
                 f(self, std::slice::from_ref(id))?;
                 slow += usize::from(start.elapsed() > LOOKUP_COLD);
-            }
-            // one alone can be a thread that had to wait for its turn
-            if slow > 1 {
-                return self.look_up_par(sorted, f);
+                // one alone can be a thread that had to wait for its turn
+                if slow > 1 {
+                    return self.look_up_par(sorted, f);
+                }
             }
         }
         f(self, sorted)
@@ -3686,6 +3683,30 @@ mod tests {
         drop(snap);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_ids_of_a_long_list_are_found() {
+        let dir = std::env::temp_dir().join(format!("store-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = Db::open(&dir).unwrap();
+        let snap = db.snapshot().unwrap();
+        let ids: Vec<Id> = (0..100_000).map(|i| i << 8).collect();
+        let largest = Mutex::new(0);
+        // a tenth of the ids wait for the disk, none of 8 spread evenly
+        let got = snap.look_up(&ids, 8, |_, part| {
+            if part.len() == 1 && (part[0] >> 8) / 1000 % 10 == 4 {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            let mut largest = largest.lock().unwrap();
+            *largest = part.len().max(*largest);
+            Ok(part.to_vec())
+        });
+        assert_eq!(got.unwrap(), ids);
+        assert!(*largest.lock().unwrap() < ids.len());
+        drop(snap);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
