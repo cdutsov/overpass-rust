@@ -21,12 +21,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// Chunks below this count are decoded on the calling thread.
 const PAR_THRESHOLD: usize = 8;
 
-/// Threads of a tag index scan over a key with many values: they mostly
-/// wait for the disk.
-const SCAN_THREADS: usize = 8;
-
-/// Values of a key above which its tag index scan runs on `SCAN_THREADS`
-/// threads (`tag_candidates_par`).
+/// Values of a key above which its tag index scan runs on several threads
+/// (`tag_candidates_par`), which mostly wait for the disk.
 fn par_scan_values() -> usize {
     #[cfg(test)]
     if let Some(n) = PAR_SCAN_VALUES.get() {
@@ -1761,7 +1757,6 @@ impl<'s> Fetch<'s> {
             &k,
             prefixes,
             ranges,
-            SCAN_THREADS,
             max.min(limits.pairs_room()),
             || limits.expired(),
             accept,
