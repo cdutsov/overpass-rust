@@ -312,6 +312,8 @@ fn merge_parts<T: HasId + Clone>(a: Part<'_, T>, b: Part<'_, T>) -> Vec<T> {
 thread_local! {
     /// Parts of unions whose elements were moved (`Set::union_all`).
     pub static MOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Parts that `Set::union_all` merged.
+    pub static MERGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Elements of `a` whose id is not in `b`.
@@ -431,6 +433,8 @@ impl Set {
                 }
             }
         }
+        #[cfg(test)]
+        MERGED.set(MERGED.get() + parts.len());
         let mut parts: Vec<Result<Set, std::rc::Rc<Set>>> =
             parts.into_iter().map(std::rc::Rc::try_unwrap).collect();
         #[cfg(test)]

@@ -337,21 +337,33 @@ fn union_only_reads(st: &Stmt, next: Option<&Stmt>, into: &str) -> bool {
     }
     match next {
         None => st.into == into,
-        Some(n) => {
-            let stores = match &n.kind {
-                StmtKind::Query { .. }
-                | StmtKind::Recurse { .. }
-                | StmtKind::Union(_)
-                | StmtKind::Difference(..)
-                | StmtKind::Make { .. }
-                | StmtKind::Convert { .. }
-                | StmtKind::IsIn { .. }
-                | StmtKind::MapToArea { .. } => true,
-                StmtKind::Item { set } => *set != n.into,
-                _ => false,
-            };
-            stores && n.into == st.into && !query::reads_set(n, &st.into)
-        }
+        Some(n) => replaces(n, &st.into),
+    }
+}
+
+/// Whether `st` stores its result under `name` and does not read the set that
+/// had the name before.
+fn replaces(st: &Stmt, name: &str) -> bool {
+    let stores = match &st.kind {
+        StmtKind::Query { .. }
+        | StmtKind::Recurse { .. }
+        | StmtKind::Union(_)
+        | StmtKind::Difference(..)
+        | StmtKind::Make { .. }
+        | StmtKind::Convert { .. }
+        | StmtKind::IsIn { .. }
+        | StmtKind::MapToArea { .. } => true,
+        StmtKind::Item { set } => *set != st.into,
+        _ => false,
+    };
+    stores && st.into == name && !query::reads_set(st, name)
+}
+
+/// Merges the result of the union member `st` if the next one reads it: that
+/// one would do it while the union holds the parts too, and copy each element.
+fn merge_for(next: Option<&Stmt>, st: &Stmt, slot: &Slot) {
+    if next.is_some_and(|n| query::reads_set(n, &st.into)) {
+        slot.whole();
     }
 }
 
@@ -1305,6 +1317,8 @@ impl<'s, W: Write> Engine<'s, W> {
             if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
+            let next = stmts.get(i + 1);
+            merge_for(next, st, &slot);
             let start = parts.len();
             slot.append_to(&mut parts);
             last = Some(slot);
@@ -1317,6 +1331,7 @@ impl<'s, W: Write> Engine<'s, W> {
             {
                 continue;
             }
+            self.release(st, next, &mut last);
             let all = acc.take().into_iter().chain(parts.drain(..)).collect();
             acc = Some(Part::merged(all, self.f.has_read_history()));
             (parts_len, parts_bytes) = (0, 0);
@@ -1334,6 +1349,17 @@ impl<'s, W: Write> Engine<'s, W> {
         let slot = self.union_slot(parts);
         self.set_slot(into, slot);
         Ok(())
+    }
+
+    /// Drops the result of a union member that the next one replaces: when
+    /// nothing else holds the set, it is moved, not copied. A stored set is
+    /// held by its variable.
+    fn release(&mut self, st: &Stmt, next: Option<&Stmt>, last: &mut Option<Slot>) {
+        if !matches!(st.kind, StmtKind::Item { .. }) && next.is_some_and(|n| replaces(n, &st.into))
+        {
+            *last = None;
+            self.frames.last_mut().unwrap().remove(&st.into);
+        }
     }
 
     fn union_member(
