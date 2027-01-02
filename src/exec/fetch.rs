@@ -574,31 +574,20 @@ pub fn tile_runs(rects: &[Rect]) -> Vec<Rect> {
 /// are decoded could be evicted again in a container short of memory.
 const PREFETCH_BATCH: usize = 64 << 20;
 
+/// Threads that request the next batch while the current one is decoded. To
+/// request a chunk takes about 10 us of CPU time in the kernel. With 8 threads
+/// most of it was spent on waiting for each other.
+const REQUEST_THREADS: usize = 2;
+
 /// Asks the kernel to read the pages of these chunks in the background
 /// (madvise WILLNEED). The database is mapped without read-ahead, so a
 /// chunk that is not in the page cache costs one synchronous 4 KiB read per
 /// page when it is decoded; a query decoding chunks on one thread (busy
 /// server) then waits for each read in turn. With the hint the reads of a
-/// batch overlap. Chunks less than 64 KiB apart are joined into one call;
-/// pages that are cached cost a page cache lookup.
-fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
-    const PAGE: usize = 4096;
-    const GAP: usize = 16 * PAGE;
-    let mut spans: Vec<(usize, usize)> = slices
-        .filter(|s| s.len() >= PAGE)
-        .map(|s| {
-            (
-                s.as_ptr() as usize & !(PAGE - 1),
-                s.as_ptr() as usize + s.len(),
-            )
-        })
-        .collect();
-    if spans.is_empty() {
-        return;
-    }
-    spans.sort_unstable();
-    // The hint only starts reads: a failure changes nothing but the speed.
-    let flush = |(a, b): (usize, usize)| {
+/// batch overlap. Pages that are cached cost a page cache lookup.
+fn prefetch(spans: &[(usize, usize)]) {
+    for &(a, b) in spans {
+        // The hint only starts reads: a failure changes nothing but the speed.
         // SAFETY: WILLNEED does not change what the memory holds, and the
         // kernel answers with an error for addresses that are not mapped.
         let _ = unsafe {
@@ -608,17 +597,38 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
                 rustix::mm::Advice::WillNeed,
             )
         };
-    };
-    let mut cur = spans[0];
-    for &(a, b) in &spans[1..] {
-        if a <= cur.1 + GAP {
-            cur.1 = cur.1.max(b);
-        } else {
-            flush(cur);
-            cur = (a, b);
-        }
     }
-    flush(cur);
+}
+
+/// The address ranges, from the start of a page, of values given by address
+/// and length. Values on adjacent pages share a range. A value under half a
+/// page is left out: it lies in the tree page that was just read.
+fn page_spans(values: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    const PAGE: usize = 4096;
+    let mut spans: Vec<(usize, usize)> = values
+        .filter(|v| v.1 >= PAGE / 2)
+        .map(|(a, len)| (a & !(PAGE - 1), a + len))
+        .collect();
+    spans.sort_unstable();
+    spans.dedup_by(|next, cur| {
+        let join = next.0 <= cur.1.next_multiple_of(PAGE);
+        if join {
+            cur.1 = cur.1.max(next.1);
+        }
+        join
+    });
+    spans
+}
+
+/// `work` while other threads request the pages of `spans`.
+fn prefetch_beside<R>(spans: &[(usize, usize)], work: impl FnOnce() -> R) -> R {
+    std::thread::scope(|s| {
+        for part in spans.chunks(spans.len().div_ceil(REQUEST_THREADS).max(1)) {
+            // Without the thread the pages are read when they are decoded.
+            let _ = std::thread::Builder::new().spawn_scoped(s, || prefetch(part));
+        }
+        work()
+    })
 }
 
 /// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
@@ -645,16 +655,20 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(
     let Some(first) = batches.first() else {
         return Ok(Vec::new());
     };
-    prefetch(first.iter().map(&bytes));
+    let spans = |batch: &[I]| {
+        page_spans(batch.iter().map(|it| {
+            let value = bytes(it);
+            (value.as_ptr() as usize, value.len())
+        }))
+    };
+    prefetch(&spans(first));
     if batches.len() == 1 {
         return par_flat_map(limits, items, f);
     }
     let mut out = Vec::new();
     for (k, batch) in batches.iter().enumerate() {
-        if let Some(next) = batches.get(k + 1) {
-            prefetch(next.iter().map(&bytes));
-        }
-        out.extend(par_flat_map(limits, batch, &f)?);
+        let next = batches.get(k + 1).map_or(Vec::new(), |b| spans(b));
+        out.extend(prefetch_beside(&next, || par_flat_map(limits, batch, &f))?);
     }
     Ok(out)
 }
@@ -2285,6 +2299,30 @@ impl<'s> Fetch<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the pages of the chunks are requested, not those between them.
+    #[test]
+    fn pages_between_chunks_are_not_requested() {
+        let page = 4096;
+        let at = |p: usize, len: usize| (p * page + 16, len);
+        // out of order: two adjacent chunks, one after a gap of one page, a
+        // chunk below a page, and a value in a tree page
+        let chunks = [
+            at(14, 8000),
+            at(10, 8000),
+            at(12, 3000),
+            at(30, 2100),
+            at(40, 300),
+        ];
+        assert_eq!(
+            page_spans(chunks.into_iter()),
+            [
+                (10 * page, 12 * page + 3016),
+                (14 * page, 14 * page + 8016),
+                (30 * page, 30 * page + 2116),
+            ]
+        );
+    }
 
     #[test]
     fn change_scan_obeys_query_limits() {
