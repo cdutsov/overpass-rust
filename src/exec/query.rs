@@ -346,6 +346,10 @@ impl QElem for Relation {
         rel_geoms(f, elems)
     }
     fn bbox_geoms(f: &Fetch, elems: &[&Self], rects: &[Rect]) -> Result<Vec<EGeom>> {
+        #[cfg(test)]
+        if tests::NEAR_GEOMS_OFF.get() {
+            return rel_geoms(f, elems);
+        }
         super::geom::rel_geoms_for_bbox(f, elems, rects)
     }
     fn near_geoms(f: &Fetch, elems: &[&Self], near: &dyn Fn(&Rect) -> bool) -> Result<Vec<EGeom>> {
@@ -3492,7 +3496,8 @@ mod tests {
         pub(super) static REGION: Cell<Option<&'static str>> = const { Cell::new(None) };
         /// Elements per batch of the geometry tests, in place of 65,536.
         pub(super) static GEOM_BATCH: Cell<Option<usize>> = const { Cell::new(None) };
-        /// Turns off the reduced relation geometry (`rel_geoms_near`).
+        /// Turns off the reduced relation geometry (`rel_geoms_near`,
+        /// `rel_geoms_for_bbox`).
         pub(super) static NEAR_GEOMS_OFF: Cell<bool> = const { Cell::new(false) };
         /// Ways and relations of `query_type` that a polygon decided by
         /// their box, passed or failed (counted on).
@@ -4584,6 +4589,132 @@ mod tests {
         );
         assert_eq!(out.lines().collect::<Vec<_>>(), ["21"]);
         assert_eq!(super::super::geom::NEAR_WAYS_READ.get(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Relations in a box read the members near the box, and the nodes of
+    /// relations that a way inside the box does not decide, with the answers
+    /// of the full geometry:
+    /// random relations of short and long ways and of nodes, one with 300
+    /// ways, across the antimeridian, with missing members; boxes of all
+    /// sizes, also with their edges on nodes.
+    #[test]
+    fn rel_bbox_reads_the_members_near_the_box() {
+        use super::super::geom::{NEAR_NODES_READ, NEAR_WAYS_READ, OPEN_WAYS_READ};
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % n
+        };
+        // 300 ways of two nodes in a row at 47.9, 1.9 to 2.2, and one across
+        // the antimeridian
+        let (mut nodes, mut ways) = (String::new(), String::new());
+        for k in 0..=300 {
+            nodes += &format!(
+                "<node id=\"{}\" lat=\"47.9\" lon=\"{:.3}\" {{m}}/>\n",
+                200_000 + k,
+                1.9 + k as f64 * 0.001
+            );
+        }
+        nodes += "<node id=\"200400\" lat=\"10.0\" lon=\"179.999\" {m}/>\n<node id=\"200401\" lat=\"10.0\" lon=\"-179.999\" {m}/>\n";
+        for k in 0..300 {
+            ways += &format!(
+                "<way id=\"{}\" {{m}}><nd ref=\"{}\"/><nd ref=\"{}\"/></way>\n",
+                4000 + k,
+                200_000 + k,
+                200_001 + k
+            );
+        }
+        ways += "<way id=\"4400\" {m}><nd ref=\"200400\"/><nd ref=\"200401\"/></way>\n";
+        let line: Vec<(&str, usize)> = (0..300).map(|k| ("way", 4000 + k)).collect();
+        let far: Vec<(&str, usize)> = (0..200)
+            .map(|k| ("node", 200_000 + k))
+            .chain([("node", 466)])
+            .collect();
+        let mut rels =
+            relation(1, &line, &[("route", "bus")]) + &relation(2, &far, &[("route", "stops")]);
+        for id in 3..150 {
+            let members: Vec<(&str, usize)> = (0..1 + rnd(12))
+                .map(|_| match rnd(12) {
+                    0..=1 => ("way", 1000 + rnd(30)),
+                    2..=3 => ("way", 2000 + rnd(30)),
+                    4..=6 => ("way", 4000 + rnd(300)),
+                    7 => ("way", [3000, 3001, 4400, 999_000][rnd(4)]),
+                    8 => ("node", 1 + rnd(900)),
+                    9 => ("node", 100_000 + rnd(40_000)),
+                    10 => ("node", [200_000 + rnd(300), 200_400, 999_999][rnd(3)]),
+                    _ => ("relation", 1 + rnd(id)),
+                })
+                .collect();
+            rels += &relation(id, &members, &[]);
+        }
+        let (db, dir) = osm_db("rel-bbox", &grid_osm_with(&nodes, &ways, &rels));
+        let c = "[out:csv(::id;false)];";
+        let mut found = 0;
+        let mut same = |q: &str| {
+            let got = output(&db, q);
+            NEAR_GEOMS_OFF.set(true);
+            let full = output(&db, q);
+            NEAR_GEOMS_OFF.set(false);
+            assert_eq!(got, full, "{q}");
+            found += got.lines().count();
+        };
+        for k in 0..240 {
+            // on the grid of the nodes, or between them
+            let off = [0.0, 0.0003][k % 2];
+            let (h, w) = (0.002 * rnd(12) as f64 + off, 0.002 * rnd(12) as f64 + off);
+            let (s, w0) = if k % 3 == 0 {
+                (47.9 - [0.0, 0.001][rnd(2)], 1.9 + rnd(300) as f64 * 0.001)
+            } else {
+                (
+                    48.82 + 0.002 * rnd(30) as f64,
+                    2.32 + 0.002 * rnd(30) as f64,
+                )
+            };
+            same(&format!(
+                "{c}rel({s:.4},{w0:.4},{:.4},{:.4});out ids;",
+                s + h,
+                w0 + w
+            ));
+        }
+        same(&format!("{c}rel(9.9,179.9,10.1,-179.9);out ids;"));
+        same(&format!("{c}rel(9.9,179.9,10.1,180);out ids;"));
+        assert!(found > 2000, "{found}");
+        // ways inside the box decide: no nodes, also not of way 4000 + 199
+        // across the edge of the box
+        OPEN_WAYS_READ.set(9);
+        assert_eq!(
+            output(
+                &db,
+                &format!("{c}rel[route=bus](47.8,1.8995,48.0,2.0995);out ids;")
+            ),
+            "1\n"
+        );
+        assert_eq!((NEAR_NODES_READ.get(), OPEN_WAYS_READ.get()), (0, 0));
+        // two ways reach the box
+        assert_eq!(
+            output(
+                &db,
+                &format!("{c}rel[route=bus](47.8,2.1505,48.0,2.1515);out ids;")
+            ),
+            "1\n"
+        );
+        assert!(
+            (2..20).contains(&NEAR_WAYS_READ.get()),
+            "{}",
+            NEAR_WAYS_READ.get()
+        );
+        // one node of 201 lies near the box
+        assert_eq!(
+            output(
+                &db,
+                &format!("{c}rel[route=stops](48.849,2.349,48.851,2.351);out ids;")
+            ),
+            "2\n"
+        );
+        assert_eq!(NEAR_NODES_READ.get(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -12,6 +12,10 @@ use std::borrow::Borrow;
 thread_local! {
     /// Member ways the last reduced relation geometry lookup decoded.
     pub(super) static NEAR_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Member nodes that `rel_geoms_for_bbox` looked up last.
+    pub(super) static NEAR_NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Ways across the edge of the box whose nodes it read.
+    pub(super) static OPEN_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Resolved geometry of an element for spatial tests.
@@ -252,10 +256,10 @@ pub fn rel_geoms_near<R: Borrow<Relation>>(
 
 /// Relation geometry reduced for a test against one bbox (`rects`, split at
 /// the antimeridian): way members are decided by their stored bounding box
-/// where possible. A way strictly inside becomes one point inside the bbox,
-/// a way whose box misses the bbox is left out, and only the remaining ways
-/// have their nodes loaded. The bbox test gives the same answer as on the
-/// full geometry.
+/// where possible. A way strictly inside becomes one point inside the bbox
+/// and decides the relation. A way whose box misses the bbox is left out, and
+/// the remaining ways of the other relations have their nodes loaded. The
+/// bbox test gives the same answer as on the full geometry.
 pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(
     f: &Fetch,
     rels: &[R],
@@ -263,30 +267,28 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(
 ) -> Result<Vec<EGeom>> {
     let grown: Vec<Rect> = rects.iter().map(|r| r.grow(1)).collect();
     let near = |b: &Rect| b.may_cross() || grown.iter().any(|r| r.intersects(b));
-    let mut way_ids = Vec::new();
-    for r in rels {
-        way_ids.extend(
-            r.borrow()
-                .members
-                .iter()
-                .filter(|m| m.mtype == ElemType::Way)
-                .map(|m| m.id),
-        );
-    }
-    let ways = if f.time() == NOW {
-        // The current cell contains the current way box. A wide cell can
-        // still reach the query across the antimeridian.
-        let locs = f
-            .snap
-            .cells_of(Kind::Way, &way_ids)?
+    // Only the members stored in cells that reach the box are read (the
+    // cells come from the id index).
+    let stored_near = |kind: Kind, ids: &[Id]| -> Result<Vec<(Cell, Id)>> {
+        Ok(f.candidate_cells(kind, ids)?
             .into_iter()
-            .filter_map(|(id, cell)| near(&cell.loose_rect()).then_some((cell, id)))
-            .collect();
-        f.ways_untagged_at(locs)?
-    } else {
-        // A way at a historical date may have moved or been deleted since.
-        f.ways_untagged(&way_ids)?
+            .filter(|(_, c)| near(&c.loose_rect()))
+            .map(|(id, c)| (c, id))
+            .collect())
     };
+    fn members(r: &Relation, t: ElemType) -> impl Iterator<Item = Id> + '_ {
+        r.members.iter().filter(move |m| m.mtype == t).map(|m| m.id)
+    }
+    let ids = |rels: &mut dyn Iterator<Item = &R>, t: ElemType| -> Vec<Id> {
+        let mut ids: Vec<Id> = rels.flat_map(|r| members(r.borrow(), t)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let ways = f.ways_untagged_at(stored_near(
+        Kind::Way,
+        &ids(&mut rels.iter(), ElemType::Way),
+    )?)?;
     #[cfg(test)]
     NEAR_WAYS_READ.set(ways.len());
     // Per way: Some(point inside the bbox), None = needs its nodes; ways
@@ -316,24 +318,27 @@ pub fn rel_geoms_for_bbox<R: Borrow<Relation>>(
             open.push(w);
         }
     }
+    // A way inside the box decides its relations: only the others need their
+    // nodes and the nodes of their open ways.
+    let undecided: Vec<&R> = rels
+        .iter()
+        .filter(|r| {
+            !members((*r).borrow(), ElemType::Way)
+                .any(|id| matches!(decided.get(&id), Some(Some(_))))
+        })
+        .collect();
+    let wanted = ids(&mut undecided.iter().copied(), ElemType::Way);
+    open.retain(|w| wanted.binary_search(&w.id).is_ok());
+    #[cfg(test)]
+    OPEN_WAYS_READ.set(open.len());
     let wv = way_vertices(f, &open)?;
-    let mut node_ids = Vec::new();
-    let inside_way = |r: &Relation| {
-        r.members
-            .iter()
-            .any(|m| m.mtype == ElemType::Way && matches!(decided.get(&m.id), Some(Some(_))))
-    };
-    for r in rels {
-        let r = r.borrow();
-        if !inside_way(r) {
-            node_ids.extend(
-                r.members
-                    .iter()
-                    .filter(|m| m.mtype == ElemType::Node)
-                    .map(|m| m.id),
-            );
-        }
-    }
+    let node_ids = ids(&mut undecided.iter().copied(), ElemType::Node);
+    let node_ids: Vec<Id> = stored_near(Kind::Node, &node_ids)?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    #[cfg(test)]
+    NEAR_NODES_READ.set(node_ids.len());
     let npos = f.node_positions(&node_ids)?;
     Ok(rels
         .iter()
