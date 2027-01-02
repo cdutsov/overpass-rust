@@ -621,15 +621,13 @@ fn prefetch<'a>(slices: impl Iterator<Item = &'a [u8]>) {
     flush(cur);
 }
 
-/// `par_flat_map` over database chunks in batches of about PREFETCH_BATCH
-/// bytes: the pages of the next batch are requested while the current one
-/// is decoded.
-fn decode_chunks<I: Sync, T: Send + MemSize>(
-    limits: &Limits,
+/// `work` on database chunks in batches of about PREFETCH_BATCH bytes: the
+/// pages of the next batch are requested while the current one is decoded.
+fn read_ahead<I>(
     items: &[I],
     bytes: impl Fn(&I) -> &[u8],
-    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
-) -> Result<Vec<T>> {
+    mut work: impl FnMut(&[I]) -> Result<()>,
+) -> Result<()> {
     let mut batches: Vec<&[I]> = Vec::new();
     let (mut start, mut size) = (0, 0);
     for (i, it) in items.iter().enumerate() {
@@ -642,20 +640,52 @@ fn decode_chunks<I: Sync, T: Send + MemSize>(
     if start < items.len() {
         batches.push(&items[start..]);
     }
-    let Some(first) = batches.first() else {
-        return Ok(Vec::new());
-    };
-    prefetch(first.iter().map(&bytes));
-    if batches.len() == 1 {
-        return par_flat_map(limits, items, f);
+    if let Some(first) = batches.first() {
+        prefetch(first.iter().map(&bytes));
     }
-    let mut out = Vec::new();
     for (k, batch) in batches.iter().enumerate() {
         if let Some(next) = batches.get(k + 1) {
             prefetch(next.iter().map(&bytes));
         }
-        out.extend(par_flat_map(limits, batch, &f)?);
+        work(batch)?;
     }
+    Ok(())
+}
+
+/// `par_run` over database chunks, read ahead.
+fn par_read<I: Sync, T: Send>(
+    limits: &Limits,
+    items: &[I],
+    bytes: impl Fn(&I) -> &[u8],
+    f: impl Fn(&I) -> Result<T> + Sync,
+    mut sink: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let f = |it: &I| {
+        limits.check()?;
+        f(it)
+    };
+    read_ahead(items, bytes, |batch| {
+        super::par_run(batch, PAR_THRESHOLD, f, &mut sink)
+    })
+}
+
+/// `par_flat_map` over database chunks, read ahead.
+fn decode_chunks<I: Sync, T: Send + MemSize>(
+    limits: &Limits,
+    items: &[I],
+    bytes: impl Fn(&I) -> &[u8],
+    f: impl Fn(&I) -> Result<Vec<T>> + Sync + Send,
+) -> Result<Vec<T>> {
+    let mut out = Vec::new();
+    read_ahead(items, bytes, |batch| {
+        let part = par_flat_map(limits, batch, &f)?;
+        if out.is_empty() {
+            out = part;
+        } else {
+            out.extend(part);
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -2199,15 +2229,12 @@ impl<'s> Fetch<'s> {
                 (*v, &ids[..], r)
             })
             .collect();
-        let limits = &self.limits;
         let mut found = 0;
-        super::par_run(
+        par_read(
+            &self.limits,
             &work,
-            PAR_THRESHOLD,
-            |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
-                limits.check()?;
-                Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
-            },
+            |w| w.0,
+            |(v, ids, r)| Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone())),
             |(recs, r)| {
                 // records and pairs of a chunk come in the same order
                 let mut j = r.start;
@@ -2256,14 +2283,11 @@ impl<'s> Fetch<'s> {
                 .collect())
         };
         let mut out = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let limits = &self.limits;
-        super::par_run(
+        par_read(
+            &self.limits,
             &chunks,
-            PAR_THRESHOLD,
-            |c| {
-                limits.check()?;
-                decode(c)
-            },
+            |c| c.0,
+            decode,
             |part| {
                 out.extend(part);
                 Ok(())
