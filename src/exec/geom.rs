@@ -122,6 +122,15 @@ pub fn way_geoms<W: Borrow<Way>>(f: &Fetch, ways: &[W]) -> Result<Vec<EGeom>> {
         .collect())
 }
 
+/// Whether the tiles of the nodes tell where a way runs: one smaller than a
+/// tile has its nodes in few tiles.
+pub fn wider_than_tile(w: &Way) -> bool {
+    !w.missing
+        && w.nodes.len() > 1
+        && !w.bbox.is_empty()
+        && (w.bbox.y1 - w.bbox.y0).max(w.bbox.x1 - w.bbox.x0) >> 16 > 0
+}
+
 pub fn rel_geoms<R: Borrow<Relation>>(f: &Fetch, rels: &[R]) -> Result<Vec<EGeom>> {
     let mut node_ids = Vec::new();
     let mut way_ids = Vec::new();

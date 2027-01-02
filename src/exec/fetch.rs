@@ -2008,6 +2008,30 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// A rectangle that holds each current node, without reading the node: its
+    /// tile from the id index, or the position when it is known. Missing nodes
+    /// are absent.
+    pub fn node_places(&self, ids: &[Id]) -> Result<FxHashMap<Id, Rect>> {
+        let mut out = FxHashMap::default();
+        let mut unknown = Vec::new();
+        {
+            let cache = self.pos_cache.borrow();
+            for id in ids {
+                match cache.get(id) {
+                    Some(p) => out.extend(p.map(|p| (*id, Rect::point(p)))),
+                    None => unknown.push(*id),
+                }
+            }
+        }
+        let cells = self.snap.cells_of(Kind::Node, &unknown)?;
+        out.extend(
+            cells
+                .into_iter()
+                .map(|(id, c)| (id, crate::geo::tile_rect(c.code))),
+        );
+        Ok(out)
+    }
+
     pub fn note_positions(&self, nodes: &[Node]) {
         let mut cache = self.pos_cache.borrow_mut();
         for n in nodes {
