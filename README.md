@@ -259,6 +259,46 @@ Tests: `cargo test --release`. `tests/integration/run.py` runs more than 600 que
 extract of Liechtenstein, and compares the answers with recorded ones. Both run on every push and pull
 request.
 
+### Docker
+
+In a directory with [`compose.yaml`](compose.yaml):
+
+```sh
+echo OVERPASS_VERSION=0.5 > .env      # a release, 0.5.1 or later
+echo "UID=$(id -u)" >> .env
+echo "GID=$(id -g)" >> .env
+mkdir -p data
+docker compose run --rm -v ".:/import:ro" overpass import /import/region.osm.pbf
+docker compose up -d                  # serve on port 8080 and replicate
+```
+
+Without a database the server restarts over and over. Run `docker compose down` then, import and start again.
+
+There is no tag `latest`, because the database format can change in a new minor version, and the data then has to
+be converted or imported again. The images are for amd64 only. To update to the newest image of the version in
+`.env`, run `docker compose pull` and `docker compose up -d`.
+
+The database is in `data/db` next to `compose.yaml`. To keep it elsewhere, for example on a larger disk, replace
+`./data` in `compose.yaml` for both services. The containers run as the user in `.env`, or as root when `UID` and
+`GID` are missing there.
+
+To convert a database of version 0.4, put it in `data/db` and run this before `docker compose up -d`:
+
+```sh
+docker compose run --rm --entrypoint migrate overpass data/db data/db-new &&
+mv data/db data/db-0.4 &&
+mv data/db-new data/db
+```
+
+With `pid: host` in `compose.yaml`, the containers can see the processes of the host. On an SELinux host, or a
+host without AppArmor, they can also access those of the same user, or all of them when running as root. Ubuntu
+and Debian have AppArmor by default. Without `pid: host`, both programs are process 1 in their containers, and the
+second one fails with `Resource temporarily unavailable`.
+
+To give other options to `serve`, add a `command` to the service `overpass` and repeat the default ones:
+`command: serve --listen 0.0.0.0:8080 --max-timeout 300`. If the imported file does not name a server
+with new diffs, add `--url` and the address to the `command` of `replicate`.
+
 ## Licence
 
 overpass-rust is licensed under the GNU Affero General Public License, version 3 or later

@@ -1,0 +1,59 @@
+name: Docker
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [Dockerfile, .dockerignore, Cargo.lock, Cargo.toml, compose.yaml, examples/migrate.rs, .github/workflows/docker.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          docker build -t "$IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-or-later" .
+      - name: Import and serve Monaco
+        env:
+          OVERPASS_VERSION: test
+        run: |
+          docker tag "$IMAGE" "$(docker compose config --images overpass)"
+          mkdir data
+          printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" > .env
+          docker compose run --rm -v "./compat/data:/import:ro" overpass import /import/monaco.osm.gz
+          docker compose up -d --wait overpass
+          curl -fsS http://localhost:8080/api/interpreter \
+            --data-urlencode 'data=[out:csv(name;false)];node[amenity=cafe];out;' | grep "Snack Bar La Pampa"
+          docker compose run --rm replicate info
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            tags=$version
+            if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tags="$version ${version%.*}"; fi
+          else
+            tags="branch-${GITHUB_REF_NAME//[^A-Za-z0-9_.-]/-}"
+          fi
+          for tag in $tags; do
+            docker tag "$IMAGE" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done

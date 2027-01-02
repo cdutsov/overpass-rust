@@ -1,0 +1,21 @@
+services:
+  overpass:
+    image: ghcr.io/cdutsov/overpass-rust:${OVERPASS_VERSION:?a release, such as 0.5}
+    user: ${UID:-0}:${GID:-0}
+    pid: host
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes: ["./data:/data"]
+
+  replicate:
+    image: ghcr.io/cdutsov/overpass-rust:${OVERPASS_VERSION}
+    command: replicate
+    user: ${UID:-0}:${GID:-0}
+    pid: host
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    volumes: ["./data:/data"]
+    depends_on:
+      overpass:
+        condition: service_healthy
