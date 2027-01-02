@@ -277,10 +277,10 @@ enum WayPoints {
 }
 
 impl WayPoints {
-    fn take(&mut self, w: &Way) -> Option<Vec<Option<Pt>>> {
+    fn get(&self, w: &Way) -> Option<&Vec<Option<Pt>>> {
         match self {
-            Self::ById(verts) => verts.remove(&w.id),
-            Self::ByState(verts) => verts.remove(&(w.id, w.expires)),
+            Self::ById(verts) => verts.get(&w.id),
+            Self::ByState(verts) => verts.get(&(w.id, w.expires)),
         }
     }
 }
@@ -371,16 +371,17 @@ impl<'s, W: Write> Engine<'s, W> {
 
     fn write_window<'a>(
         &mut self,
-        items: impl Iterator<Item = (Item<'a>, GeomOut)>,
+        len: usize,
+        item: impl Fn(usize) -> (Item<'a>, GeomOut) + Sync,
         fl: u32,
         mw: &[Option<Meta>],
-        users: &HashMap<u32, String>,
+        users: &'a HashMap<u32, String>,
     ) -> Result<()> {
-        let list: Vec<_> = items
-            .enumerate()
-            .map(|(k, (item, geom))| (item, geom, meta_out(mw, k, users)))
-            .collect();
-        self.p.items(&list, fl)?;
+        let row = |k| {
+            let (item, geom) = item(k);
+            (item, geom, meta_out(mw, k, users))
+        };
+        self.p.items(len, row, fl)?;
         self.check()
     }
 
@@ -389,8 +390,8 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut metas = Vec::new();
         for (i, win) in nodes.chunks(out.window).enumerate() {
             let (mw, users) = self.window_meta(out, &nodes, i, win.len(), &mut metas)?;
-            let items = win.iter().map(|n| (Item::Node(n), GeomOut::default()));
-            self.write_window(items, out.fl, mw, &users)?;
+            let item = |k: usize| (Item::Node(win[k]), GeomOut::default());
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }
@@ -400,20 +401,21 @@ impl<'s, W: Write> Engine<'s, W> {
         let mut metas = Vec::new();
         for (i, win) in ways.chunks(out.window).enumerate() {
             let _scope = self.f.limits.mem_scope();
-            let mut points = self.print_way_points(win, out)?;
+            let points = self.print_way_points(win, out)?;
             let (mw, users) = self.window_meta(out, &ways, i, win.len(), &mut metas)?;
-            let items = win.iter().map(|w| {
+            let item = |k: usize| {
+                let w = win[k];
                 let g = match out.geometry(w.expires) {
                     Geometry::Skip => GeomOut::default(),
                     Geometry::Box => box_geom(&w.bbox, out.fl),
                     Geometry::Read => points
-                        .take(w)
-                        .map(|v| way_geom(&v, out.fl, out.clip))
+                        .get(w)
+                        .map(|v| way_geom(v, out.fl, out.clip))
                         .unwrap_or_default(),
                 };
                 (Item::Way(w), g)
-            });
-            self.write_window(items, out.fl, mw, &users)?;
+            };
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }
@@ -449,15 +451,16 @@ impl<'s, W: Write> Engine<'s, W> {
             } else {
                 self.member_geometry(&open)?
             };
-            let items = win.iter().map(|r| {
+            let item = |k: usize| {
+                let r = win[k];
                 let g = match out.relation_geometry(r) {
                     Geometry::Skip => GeomOut::default(),
                     Geometry::Box => box_geom(&r.bbox, out.fl),
                     Geometry::Read => rel_geom(r, out.fl, out.clip, &npos, &wverts),
                 };
                 (Item::Relation(r), g)
-            });
-            self.write_window(items, out.fl, mw, &users)?;
+            };
+            self.write_window(win.len(), item, out.fl, mw, &users)?;
         }
         Ok(())
     }

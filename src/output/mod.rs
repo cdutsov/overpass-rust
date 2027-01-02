@@ -61,6 +61,9 @@ pub enum DGeom {
     PartialRel(Vec<DGeom>),
 }
 
+/// An element with its geometry and meta data, as `Printer::items` takes it.
+pub type Row<'a> = (Item<'a>, GeomOut, Option<MetaOut<'a>>);
+
 /// Everything the printers need about one element's geometry.
 #[derive(Clone, Debug, Default)]
 pub struct GeomOut {
@@ -798,42 +801,50 @@ impl<W: Write> Printer<W> {
         }
     }
 
-    /// Print large batches in parallel unless the elements belong to a diff action.
-    pub fn items(&mut self, list: &[(Item, GeomOut, Option<MetaOut>)], fl: u32) -> io::Result<()> {
+    /// Prints `row(0)` to `row(len - 1)`, large batches in parallel unless the
+    /// elements belong to a diff action. The threads that format the elements
+    /// call `row`, so that no list of all rows has to be built first.
+    pub fn items<'a>(
+        &mut self,
+        len: usize,
+        row: impl Fn(usize) -> Row<'a> + Sync,
+        fl: u32,
+    ) -> io::Result<()> {
         if let Some(f) = &mut self.pbf {
+            let list: Vec<_> = (0..len).map(row).collect();
             let mut done = 0;
             if list.len() >= 2 * pbf::BLOCK {
                 Self::drain_buffer(&mut self.w, &mut self.buf)?;
-                done = f.add_blocks(list, fl, |blob| self.w.write_all(&blob))?;
+                done = f.add_blocks(&list, fl, |blob| self.w.write_all(&blob))?;
             }
             for (it, _, m) in &list[done..] {
                 f.add(it, fl, m.as_ref(), &mut self.buf)?;
             }
             return self.flush_if_big();
         }
-        if list.len() < 4 * Self::CHUNK || self.action.is_some() {
-            for (it, g, m) in list {
-                self.item(it, fl, g, m.as_ref())?;
+        if len < 4 * Self::CHUNK || self.action.is_some() {
+            for (it, g, m) in (0..len).map(row) {
+                self.item(&it, fl, &g, m.as_ref())?;
             }
             return Ok(());
         }
-        self.parallel_items(list, fl)
+        self.parallel_items(len, row, fl)
     }
 
     const CHUNK: usize = 512;
 
-    fn parallel_items(
+    fn parallel_items<'a>(
         &mut self,
-        list: &[(Item, GeomOut, Option<MetaOut>)],
+        len: usize,
+        row: impl Fn(usize) -> Row<'a> + Sync,
         fl: u32,
     ) -> io::Result<()> {
         let json = matches!(self.fmt, OutFormat::Json);
         // each chunk with whether an element comes before it in the document
         let lead = !std::mem::replace(&mut self.first_elem, false);
-        let chunks: Vec<(bool, &[(Item, GeomOut, Option<MetaOut>)])> = list
-            .chunks(Self::CHUNK)
-            .enumerate()
-            .map(|(i, c)| (i > 0 || lead, c))
+        let chunks: Vec<_> = (0..len)
+            .step_by(Self::CHUNK)
+            .map(|i| (i > 0 || lead, i..(i + Self::CHUNK).min(len)))
             .collect();
         let Printer {
             w,
@@ -855,11 +866,11 @@ impl<W: Write> Printer<W> {
             4,
             |(lead, chunk)| -> io::Result<Vec<u8>> {
                 let mut b = Vec::with_capacity(chunk.len() * room);
-                for (i, (it, g, m)) in chunk.iter().enumerate() {
+                for (i, (it, g, m)) in chunk.clone().map(&row).enumerate() {
                     if json && (i > 0 || *lead) {
                         b.extend_from_slice(b",\n");
                     }
-                    Self::format_item(fmt, &mut b, it, fl, g, m.as_ref());
+                    Self::format_item(fmt, &mut b, &it, fl, &g, m.as_ref());
                 }
                 Ok(b)
             },
@@ -868,7 +879,7 @@ impl<W: Write> Printer<W> {
                 Self::write_chunk(w, buf, &p)
             },
         );
-        *per_item = (bytes / list.len()).clamp(64, 1 << 16);
+        *per_item = (bytes / len).clamp(64, 1 << 16);
         r
     }
 
@@ -1625,20 +1636,13 @@ mod tests {
                 for len in [2047, 2048, 2049, 5000, 8192, 9000] {
                     for lead in [false, true] {
                         let fl = ID | COORDS | TAGS | META;
-                        let list: Vec<(Item, GeomOut, Option<MetaOut>)> = nodes[..len]
-                            .iter()
-                            .zip(&metas)
-                            .map(|(n, m)| {
-                                (
-                                    Item::Node(n),
-                                    GeomOut::default(),
-                                    Some(MetaOut {
-                                        meta: m.meta,
-                                        user: m.user,
-                                    }),
-                                )
-                            })
-                            .collect();
+                        let row = |k: usize| {
+                            let meta = MetaOut {
+                                meta: metas[k].meta,
+                                user: metas[k].user,
+                            };
+                            (Item::Node(&nodes[k]), GeomOut::default(), Some(meta))
+                        };
                         let mut a = Printer::new(Vec::new(), fmt.clone());
                         let mut b = Printer::new(Vec::new(), fmt.clone());
                         for p in [&mut a, &mut b] {
@@ -1648,9 +1652,9 @@ mod tests {
                                     .unwrap();
                             }
                         }
-                        a.items(&list, fl).unwrap();
-                        for (it, g, m) in &list {
-                            b.item(it, fl, g, m.as_ref()).unwrap();
+                        a.items(len, row, fl).unwrap();
+                        for (it, g, m) in (0..len).map(row) {
+                            b.item(&it, fl, &g, m.as_ref()).unwrap();
                         }
                         a.footer().unwrap();
                         b.footer().unwrap();
