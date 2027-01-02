@@ -359,6 +359,14 @@ fn replaces(st: &Stmt, name: &str) -> bool {
     stores && st.into == name && !query::reads_set(st, name)
 }
 
+/// Merges the result of the union member `st` if the next one reads it: that
+/// one would do it while the union holds the parts too, and copy each element.
+fn merge_for(next: Option<&Stmt>, st: &Stmt, slot: &Slot) {
+    if next.is_some_and(|n| query::reads_set(n, &st.into)) {
+        slot.whole();
+    }
+}
+
 /// Whether the script needs area support (decides area output and headers).
 pub fn uses_areas(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
@@ -1309,12 +1317,8 @@ impl<'s, W: Write> Engine<'s, W> {
             if last.as_ref().is_some_and(|l| l.same_set(&slot)) {
                 continue;
             }
-            // The next member would merge the set while `parts` holds it too,
-            // and copy each element.
             let next = stmts.get(i + 1);
-            if next.is_some_and(|n| query::reads_set(n, &st.into)) {
-                slot.whole();
-            }
+            merge_for(next, st, &slot);
             let start = parts.len();
             slot.append_to(&mut parts);
             last = Some(slot);
@@ -1327,11 +1331,7 @@ impl<'s, W: Write> Engine<'s, W> {
             {
                 continue;
             }
-            // A set that nothing else holds is moved, not copied.
-            if stmts.get(i + 1).is_some_and(|n| replaces(n, &st.into)) {
-                last = None;
-                self.frames.last_mut().unwrap().remove(&st.into);
-            }
+            self.release(st, next, &mut last);
             let all = acc.take().into_iter().chain(parts.drain(..)).collect();
             acc = Some(Part::merged(all, self.f.has_read_history()));
             (parts_len, parts_bytes) = (0, 0);
@@ -1349,6 +1349,17 @@ impl<'s, W: Write> Engine<'s, W> {
         let slot = self.union_slot(parts);
         self.set_slot(into, slot);
         Ok(())
+    }
+
+    /// Drops the result of a union member that the next one replaces: when
+    /// nothing else holds the set, it is moved, not copied. A stored set is
+    /// held by its variable.
+    fn release(&mut self, st: &Stmt, next: Option<&Stmt>, last: &mut Option<Slot>) {
+        if !matches!(st.kind, StmtKind::Item { .. }) && next.is_some_and(|n| replaces(n, &st.into))
+        {
+            *last = None;
+            self.frames.last_mut().unwrap().remove(&st.into);
+        }
     }
 
     fn union_member(

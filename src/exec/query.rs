@@ -5952,7 +5952,10 @@ mod tests {
     /// A union copies no element of a set that nothing reads later.
     #[test]
     fn unions_move_large_parts() {
-        use crate::exec::{MEMORY_LIMIT, set::MOVED};
+        use crate::exec::{
+            MEMORY_LIMIT,
+            set::{MERGED, MOVED},
+        };
         let (db, dir) = grid_db("moves", "");
         let all = "node(48.8,2.3,48.9,2.4)";
         let set = 40_900 * std::mem::size_of::<crate::model::Node>() as u64;
@@ -5968,6 +5971,17 @@ mod tests {
             MEMORY_LIMIT.set(None);
             assert_eq!(MOVED.get(), 4, "{q}");
         }
+        // A stored set that follows itself is merged once.
+        let merged = |union: &str| {
+            MEMORY_LIMIT.set(Some(4 * set));
+            MERGED.set(0);
+            output(&db, &format!("{all}->.a;({union});out count;"));
+            MEMORY_LIMIT.set(None);
+            MERGED.get()
+        };
+        let once = merged("node(1);.a;node(2);");
+        assert_eq!(merged("node(1);.a;.a;.a;node(2);"), once);
+        assert!(merged("node(1);.a;node(3);.a;node(2);") > once);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
