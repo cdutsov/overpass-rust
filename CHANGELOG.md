@@ -15,6 +15,7 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
+- Tag filters in a region at a past date, also in `[diff:]` and `[adiff:]`.
 - Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.
 
 ### Changed

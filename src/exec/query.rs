@@ -8376,14 +8376,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn value_lists_in_history() {
-        let dir = std::env::temp_dir().join(format!(
-            "overpass-value-list-history-{}",
-            std::process::id()
-        ));
+    /// A database with history: the file, then a diff.
+    fn osm_db_with_history(
+        name: &str,
+        osm_xml: &str,
+        osc_xml: &str,
+    ) -> (crate::store::Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("overpass-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let (osm, osc) = (dir.join("in.osm"), dir.join("in.osc"));
+        std::fs::write(&osm, osm_xml).unwrap();
+        std::fs::write(&osc, osc_xml).unwrap();
+        let db = crate::store::Db::open(&dir.join("db")).unwrap();
+        let mut report = crate::import::ImportReport::default();
+        crate::import::import_file_with(
+            &db,
+            &osm,
+            &crate::import::ImportOptions {
+                attic: true,
+                ..Default::default()
+            },
+            &mut report,
+        )
+        .unwrap();
+        crate::import::import_file(&db, &osc, &mut report).unwrap();
+        crate::import::set_base_timestamp(&db, Some("2021-06-01T00:00:00Z"), &report).unwrap();
+        (db, dir)
+    }
+
+    #[test]
+    fn value_lists_in_history() {
         let node = |id: usize, version: usize, date: &str, place: &str| {
             format!(
                 "<node id=\"{id}\" lat=\"10.00{id}\" lon=\"10\" version=\"{version}\" timestamp=\"{date}T00:00:00Z\" uid=\"1\" user=\"a\" changeset=\"1\"><tag k=\"place\" v=\"{place}\"/><tag k=\"name\" v=\"N{id}\"/></node>\n"
@@ -8404,30 +8427,14 @@ mod tests {
             .iter()
             .map(|(id, p)| node(*id, 2, "2021-01-01", p))
             .collect();
-        let (osm, osc) = (dir.join("in.osm"), dir.join("in.osc"));
-        std::fs::write(&osm, format!("<osm version=\"0.6\">{old}</osm>")).unwrap();
-        std::fs::write(
-            &osc,
-            format!(
+        let (db, dir) = osm_db_with_history(
+            "value-list-history",
+            &format!("<osm version=\"0.6\">{old}</osm>"),
+            &format!(
                 "<osmChange version=\"0.6\"><modify>{new}</modify><delete>{}</delete></osmChange>",
                 node(4, 2, "2021-01-01", "town")
             ),
-        )
-        .unwrap();
-        let db = crate::store::Db::open(&dir.join("db")).unwrap();
-        let mut report = crate::import::ImportReport::default();
-        crate::import::import_file_with(
-            &db,
-            &osm,
-            &crate::import::ImportOptions {
-                attic: true,
-                ..Default::default()
-            },
-            &mut report,
-        )
-        .unwrap();
-        crate::import::import_file(&db, &osc, &mut report).unwrap();
-        crate::import::set_base_timestamp(&db, Some("2021-06-01T00:00:00Z"), &report).unwrap();
+        );
         let (then, now) = ("2020-06-01T00:00:00Z", "2021-02-01T00:00:00Z");
         let csv = "out:csv(::id;false)";
         let box_ = "(9,9,11,11)";
@@ -8472,6 +8479,96 @@ mod tests {
                 "1\n4\n"
             );
             MANY.set(None);
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scan of a region at a past date tests the tags before it decodes an
+    /// element (`in_ranges_tagged`), with the answers of decoding all of them:
+    /// nodes, ways and relations that get or lose a tag, are created later or
+    /// deleted.
+    #[test]
+    fn tag_filters_in_a_region_at_a_past_date() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        let (mut old, mut new, mut gone) = (String::new(), String::new(), String::new());
+        for kind in ["node", "way", "relation"] {
+            for id in 1..=300u64 {
+                let mut element = |version: u64| {
+                    let at = match kind {
+                        "node" => format!(" lat=\"{:.4}\" lon=\"10\"", 10.0 + id as f64 * 1e-4),
+                        _ => String::new(),
+                    };
+                    let refs = match kind {
+                        "node" => String::new(),
+                        "way" => format!("<nd ref=\"{id}\"/><nd ref=\"{}\"/>", id % 300 + 1),
+                        _ => format!("<member type=\"way\" ref=\"{id}\" role=\"\"/>"),
+                    };
+                    let tag = [
+                        "",
+                        "<tag k=\"was:shop\" v=\"yes\"/>",
+                        "<tag k=\"shop\" v=\"was\"/>",
+                        "<tag k=\"shop\" v=\"bakery\"/><tag k=\"name\" v=\"A\"/>",
+                    ][rnd(4) as usize];
+                    let year = 2019 + version;
+                    format!(
+                        "<{kind} id=\"{id}\"{at} version=\"{version}\" timestamp=\"{year}-01-01T00:00:00Z\" uid=\"1\" user=\"a\" changeset=\"1\">{refs}{tag}</{kind}>\n"
+                    )
+                };
+                // the nodes and ways that others use stay
+                let deleted = kind == "relation" && id % 5 == 0;
+                if kind != "relation" || id % 7 != 0 {
+                    old += &element(1);
+                }
+                match id % 3 {
+                    _ if deleted => gone += &element(2),
+                    0 => {}
+                    _ => new += &element(2),
+                }
+            }
+        }
+        let (db, dir) = osm_db_with_history(
+            "past-tags",
+            &format!("<osm version=\"0.6\">{old}</osm>"),
+            &format!(
+                "<osmChange version=\"0.6\"><modify>{new}</modify><delete>{gone}</delete></osmChange>"
+            ),
+        );
+        let (then, now) = ("2020-06-01T00:00:00Z", "2021-02-01T00:00:00Z");
+        let mut answers = Vec::new();
+        for filter in [
+            "[~\"^was:\"~\".\"]",
+            "[shop]",
+            "[shop!=bakery]",
+            "[shop~\"a\"][name]",
+            "[!shop]",
+        ] {
+            for set in [
+                "[out:csv(::type,::id,::version;false)]".to_string(),
+                format!("[out:csv(::type,::id,::version;false)][date:\"{then}\"]"),
+                format!("[adiff:\"{then}\",\"{now}\"]"),
+            ] {
+                let q = format!("{set};nwr{filter}(9,9,11,11);out meta;");
+                MANY.set(Some(0));
+                RANGES_PLAIN.set(true);
+                let plain = output(&db, &q);
+                RANGES_PLAIN.set(false);
+                assert_eq!(output(&db, &q), plain, "{q}");
+                MANY.set(None);
+                answers.push(plain);
+            }
+        }
+        for a in answers.chunks(3) {
+            assert!(a[0] != a[1] && a[1].lines().count() > 100, "{}", a[1]);
+            // every element had its first version then
+            assert!(a[1].lines().all(|l| l.ends_with("\t1")), "{}", a[1]);
+            assert!(a[2].contains("<action"), "{}", a[2]);
         }
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
