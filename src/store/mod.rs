@@ -1864,7 +1864,7 @@ impl<'e> Snapshot<'e> {
     /// scan early (out of time); so does a count of pairs over `max`, and then
     /// more than `max` are returned.
     #[allow(clippy::too_many_arguments)]
-    pub fn scan_tags_par<A: FnMut(&[u8]) -> bool>(
+    pub fn scan_tags_par(
         &self,
         kind: Kind,
         key: &[u8],
@@ -1872,7 +1872,7 @@ impl<'e> Snapshot<'e> {
         ranges: Option<&[CodeRange]>,
         max: usize,
         stop: impl Fn() -> bool + Sync,
-        accept: impl Fn() -> A + Sync,
+        accept: impl Fn(&[u8]) -> bool + Sync,
         keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
         let Some((snaps, _release)) = self.siblings()? else {
@@ -1900,14 +1900,13 @@ impl<'e> Snapshot<'e> {
         let halt = || kept.load(SeqCst) > max || stop();
         self.with_siblings(snaps, |i, snap| {
             let mut out = Vec::new();
-            let mut accept = accept();
             // Count both values and entries, checking the limits every 4096 visits.
             let visited = std::cell::Cell::new(0u32);
             let tick = || {
                 visited.set(visited.get().wrapping_add(1));
                 visited.get() % 4096 == 0 && halt()
             };
-            let mut select = |val: &[u8]| match (tick(), accept(val)) {
+            let select = |val: &[u8]| match (tick(), accept(val)) {
                 (true, _) => Scan::Stop,
                 (false, true) => Scan::Next,
                 (false, false) => Scan::SkipValue,
@@ -1938,8 +1937,7 @@ impl<'e> Snapshot<'e> {
                     part: Some(&parts.running[i]),
                     ranges,
                 };
-                if snap.walk_values(kind, Index::Current, scan, &mut select, &mut collect)?
-                    == Scan::Stop
+                if snap.walk_values(kind, Index::Current, scan, select, &mut collect)? == Scan::Stop
                 {
                     break;
                 }

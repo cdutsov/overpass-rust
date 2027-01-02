@@ -6984,7 +6984,7 @@ mod tests {
                 None,
                 usize::MAX,
                 || true,
-                || |_: &[u8]| true,
+                |_| true,
                 |cell, ids, out| out.extend(ids.iter().map(|&id| (cell, id))),
             )
             .unwrap()

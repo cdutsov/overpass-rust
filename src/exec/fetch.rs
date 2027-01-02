@@ -1740,15 +1740,9 @@ impl<'s> Fetch<'s> {
         let limits = &self.limits;
         // Values failing the regex are skipped as a whole (`scan_candidates`).
         let pairs = re.and_then(FirstPairs::of);
-        // A regex of its own for each thread: they would wait for the
-        // buffers of a shared one.
-        let accept = || {
-            let re = re.cloned();
-            let pairs = pairs.as_ref();
-            move |val: &[u8]| match (f, &re) {
-                (TagFilter::Eq(..), _) => prefixes.is_some_and(|p| p.iter().any(|p| p == val)),
-                (_, re) => re.as_ref().is_none_or(|re| value_passes(re, pairs, val)),
-            }
+        let accept = |val: &[u8]| match (f, re) {
+            (TagFilter::Eq(..), _) => prefixes.is_some_and(|p| p.iter().any(|p| p == val)),
+            (_, re) => re.is_none_or(|re| value_passes(re, pairs.as_ref(), val)),
         };
         // The threads stop past the pairs the memory budget has room for;
         // more than that is then an error.
