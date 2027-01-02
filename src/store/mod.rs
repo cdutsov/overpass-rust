@@ -229,8 +229,10 @@ impl Drop for Release<'_> {
 }
 
 /// The values a thread of `scan_tags_par` walks: from `at` (the value it
-/// is in) up to `hi` (exclusive).
+/// is in) up to `hi` (exclusive). Aligned: the threads write to their parts
+/// at every entry.
 #[derive(Default)]
+#[repr(align(128))]
 struct Part {
     at: Vec<u8>,
     hi: Vec<u8>,
