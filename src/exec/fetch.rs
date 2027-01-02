@@ -652,6 +652,23 @@ fn read_ahead<I>(
     Ok(())
 }
 
+/// `par_run` over database chunks, read ahead.
+fn par_read<I: Sync, T: Send>(
+    limits: &Limits,
+    items: &[I],
+    bytes: impl Fn(&I) -> &[u8],
+    f: impl Fn(&I) -> Result<T> + Sync,
+    mut sink: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let f = |it: &I| {
+        limits.check()?;
+        f(it)
+    };
+    read_ahead(items, bytes, |batch| {
+        super::par_run(batch, PAR_THRESHOLD, f, &mut sink)
+    })
+}
+
 /// `par_flat_map` over database chunks, read ahead.
 fn decode_chunks<I: Sync, T: Send + MemSize>(
     limits: &Limits,
@@ -2212,40 +2229,31 @@ impl<'s> Fetch<'s> {
                 (*v, &ids[..], r)
             })
             .collect();
-        let limits = &self.limits;
         let mut found = 0;
-        read_ahead(
+        par_read(
+            &self.limits,
             &work,
             |w| w.0,
-            |batch| {
-                super::par_run(
-                    batch,
-                    PAR_THRESHOLD,
-                    |(v, ids, r)| -> Result<(Vec<codec::MetaRec>, std::ops::Range<usize>)> {
-                        limits.check()?;
-                        Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone()))
-                    },
-                    |(recs, r)| {
-                        // records and pairs of a chunk come in the same order
-                        let mut j = r.start;
-                        for m in recs {
-                            let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
-                                Some(k) => k,
-                                None => match r.clone().find(|&k| pairs[k].1 == m.id) {
-                                    Some(k) => k,
-                                    None => continue,
-                                },
-                            };
-                            // a slot counts once: a second record of an id (a stale copy
-                            // in the chunk) must not stand in for a missing element
-                            let slot = &mut out[order[at] as usize];
-                            found += slot.is_none() as usize;
-                            *slot = Some(m.meta);
-                            j = at + 1;
-                        }
-                        Ok(())
-                    },
-                )
+            |(v, ids, r)| Ok((codec::decode_meta(v, Pick::Ids(ids))?, r.clone())),
+            |(recs, r)| {
+                // records and pairs of a chunk come in the same order
+                let mut j = r.start;
+                for m in recs {
+                    let at = match (j..r.end).find(|&k| pairs[k].1 == m.id) {
+                        Some(k) => k,
+                        None => match r.clone().find(|&k| pairs[k].1 == m.id) {
+                            Some(k) => k,
+                            None => continue,
+                        },
+                    };
+                    // a slot counts once: a second record of an id (a stale copy
+                    // in the chunk) must not stand in for a missing element
+                    let slot = &mut out[order[at] as usize];
+                    found += slot.is_none() as usize;
+                    *slot = Some(m.meta);
+                    j = at + 1;
+                }
+                Ok(())
             },
         )?;
         if found < elems.len() {
@@ -2275,23 +2283,14 @@ impl<'s> Fetch<'s> {
                 .collect())
         };
         let mut out = FxHashMap::with_capacity_and_hasher(n, Default::default());
-        let limits = &self.limits;
-        read_ahead(
+        par_read(
+            &self.limits,
             &chunks,
             |c| c.0,
-            |batch| {
-                super::par_run(
-                    batch,
-                    PAR_THRESHOLD,
-                    |c| {
-                        limits.check()?;
-                        decode(c)
-                    },
-                    |part| {
-                        out.extend(part);
-                        Ok(())
-                    },
-                )
+            decode,
+            |part| {
+                out.extend(part);
+                Ok(())
             },
         )?;
         Ok(out)
