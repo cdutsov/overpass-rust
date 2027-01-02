@@ -1188,6 +1188,29 @@ impl<'s> Fetch<'s> {
         Ok(out)
     }
 
+    /// The current elements among `pairs` (sorted) whose meta data pass `keep`.
+    pub fn pairs_by_meta(
+        &self,
+        kind: Kind,
+        pairs: &[(Cell, Id)],
+        keep: impl Fn(&Meta) -> bool + Sync + Send,
+    ) -> Result<Vec<(Cell, Id)>> {
+        let chunks = self.snap.meta_chunks_at(kind, pairs)?;
+        let mut out = decode_chunks(
+            &self.limits,
+            &chunks,
+            |(v, _)| *v,
+            |(v, want)| {
+                let metas = codec::decode_meta(v, Pick::Ids(want))?;
+                let passing = metas.iter().filter(|m| keep(&m.meta));
+                Ok(passing.map(|m| (m.cell, m.id)).collect())
+            },
+        )?;
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
     /// Current cells and any historical cells that could hold these ids at the read time.
     pub fn candidate_cells(&self, kind: Kind, sorted: &[Id]) -> Result<Vec<(Id, Cell)>> {
         let mut cells = self.snap.cells_of(kind, sorted)?;
