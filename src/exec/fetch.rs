@@ -388,6 +388,12 @@ pub fn required_keys<'a>(filters: impl IntoIterator<Item = &'a TagFilter>) -> Ve
 /// Entries kept in the node position cache before it is reset.
 const POS_CACHE_LIMIT: usize = 8_000_000;
 
+#[cfg(test)]
+thread_local! {
+    /// Reads of node positions from the database (`Fetch::read_positions`).
+    pub(super) static POSITION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub use crate::geo::cell_in_ranges;
 
 /// Cell ranges where elements of a kind intersecting the rectangles may be stored.
@@ -1966,9 +1972,23 @@ impl<'s> Fetch<'s> {
                 }
             }
         }
+        out.extend(self.read_positions(missing)?.iter().map(|n| (n.id, n.pos)));
+        Ok(out)
+    }
+
+    /// Reads the positions of nodes that are not in the cache into it.
+    pub fn load_positions(&self, mut ids: Vec<Id>) -> Result<()> {
+        ids.retain(|id| !self.pos_cache.borrow().contains_key(id));
+        self.read_positions(ids).map(drop)
+    }
+
+    /// The positions of nodes that are not in the cache; puts them there.
+    fn read_positions(&self, mut missing: Vec<Id>) -> Result<Vec<NodePos>> {
         if missing.is_empty() {
-            return Ok(out);
+            return Ok(Vec::new());
         }
+        #[cfg(test)]
+        POSITION_READS.set(POSITION_READS.get() + 1);
         missing.sort_unstable();
         missing.dedup();
         let found = if self.in_attic::<Node>()? {
@@ -2000,12 +2020,11 @@ impl<'s> Fetch<'s> {
         cache.reserve(missing.len());
         for n in &found {
             cache.insert(n.id, Some(n.pos));
-            out.insert(n.id, n.pos);
         }
         for id in missing {
             cache.entry(id).or_insert(None);
         }
-        Ok(out)
+        Ok(found)
     }
 
     pub fn note_positions(&self, nodes: &[Node]) {

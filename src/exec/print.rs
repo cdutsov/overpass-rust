@@ -140,6 +140,8 @@ pub fn way_geom(v: &[Option<Pt>], fl: u32, clip: Option<&BBox>) -> GeomOut {
 thread_local! {
     /// Turns off `bb` and `center` from stored boxes.
     pub(super) static BOXES_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Overrides `POINTS`.
+    pub(super) static POINTS_MAX: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// `bb` and `center` from a stored box, which is the box of the positions
@@ -168,6 +170,11 @@ fn box_geom(b: &Rect, fl: u32) -> GeomOut {
 /// Elements prepared and printed at a time.
 const WINDOW: usize = 8192;
 const PBF_WINDOW: usize = 8 * pbf::BLOCK;
+
+/// Nodes whose positions are read at once for the ways of several windows:
+/// the nodes of one window lie in many node chunks, which the following
+/// windows need again.
+const POINTS: usize = 1 << 20;
 
 /// Print windows whose meta data is fetched at once (512k elements, about
 /// 25 MB of meta data): the elements of one window are spread over many
@@ -398,8 +405,15 @@ impl<'s, W: Write> Engine<'s, W> {
     fn print_ways(&mut self, ways: &[Way], out: &mut Print) -> Result<()> {
         let ways = out.select(ways);
         let mut metas = Vec::new();
+        // From the window `ready` on, the positions are not in the cache. The
+        // first window reads its own: it shall be printed soon.
+        let (mut ready, mut span) = (1, 2);
         for (i, win) in ways.chunks(out.window).enumerate() {
             let _scope = self.f.limits.mem_scope();
+            if i == ready {
+                ready += self.load_way_points(&ways[i * out.window..], span, out)?;
+                span *= 2;
+            }
             let mut points = self.print_way_points(win, out)?;
             let (mw, users) = self.window_meta(out, &ways, i, win.len(), &mut metas)?;
             let items = win.iter().map(|w| {
@@ -416,6 +430,33 @@ impl<'s, W: Write> Engine<'s, W> {
             self.write_window(items, out.fl, mw, &users)?;
         }
         Ok(())
+    }
+
+    /// Reads the node positions for the first of these ways into the cache:
+    /// for one window, or for up to `span` of them with at most `POINTS` nodes
+    /// together, or as many as take half of the memory left. Returns the number
+    /// of windows.
+    fn load_way_points(&self, ways: &[&Way], span: usize, out: &Print) -> Result<usize> {
+        let most = POINTS.min(self.f.limits.pairs_room() / 8);
+        #[cfg(test)]
+        let most = POINTS_MAX.get().unwrap_or(most);
+        let mut ids = Vec::new();
+        let mut windows = 0;
+        for win in ways.chunks(out.window).take(span) {
+            let before = ids.len();
+            for w in win {
+                if out.geometry(w.expires) == Geometry::Read {
+                    ids.extend_from_slice(&w.nodes);
+                }
+            }
+            if windows > 0 && ids.len() > most {
+                ids.truncate(before);
+                break;
+            }
+            windows += 1;
+        }
+        self.f.load_positions(ids)?;
+        Ok(windows)
     }
 
     fn print_way_points(&self, win: &[&Way], out: &Print) -> Result<WayPoints> {
