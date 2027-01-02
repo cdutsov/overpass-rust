@@ -30,6 +30,8 @@ thread_local! {
     pub(super) static MEMBERS_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Member ways the last relation test decoded.
     pub(super) static MEMBER_WAYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Member nodes whose positions the last area test read.
+    pub(super) static MEMBER_NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Block tiles of an `(area)` clause from which its tiles are read on
     /// demand, in place of FINE_TILES.
     static ON_DEMAND_OVER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -653,14 +655,16 @@ impl AreaCtx {
         if (ty1 - ty0 + 1) as u64 * (tx1 - tx0 + 1) as u64 > 64 {
             return false;
         }
-        (ty0..=ty1).all(|ty| {
-            (tx0..=tx1).all(|tx| {
-                self.db
-                    .inside
-                    .get(&(crate::geo::morton(ty, tx) & 0xffff_ff00))
-                    .is_some_and(|rows| rows[(ty & 15) as usize] >> (tx & 15) & 1 == 1)
-            })
-        })
+        (ty0..=ty1).all(|ty| (tx0..=tx1).all(|tx| self.covers_tile(crate::geo::morton(ty, tx))))
+    }
+
+    /// Whether a node tile is inside a DB area as a whole.
+    fn covers_tile(&self, tile: u32) -> bool {
+        let (ty, tx) = crate::geo::unmorton(tile);
+        self.db
+            .inside
+            .get(&(tile & 0xffff_ff00))
+            .is_some_and(|rows| rows[(ty & 15) as usize] >> (tx & 15) & 1 == 1)
     }
 
     /// Whether the clause holds closed ways (implicit areas), whose way test
@@ -1174,13 +1178,38 @@ impl<'s, W: Write> Engine<'s, W> {
         ids.sort_unstable();
         ids.dedup();
         // A node passes only inside the rectangles of the areas.
-        let nids: Vec<Id> = self
-            .near_members(Kind::Node, &ids, &ctx.cell_ranges(Kind::Node))?
+        let near = self.near_members(Kind::Node, &ids, &ctx.cell_ranges(Kind::Node))?;
+        // It passes by its tile alone when that is inside an area as a whole.
+        // The index has the tiles of the current nodes only.
+        let by_tile = self.f.time() == NOW;
+        #[cfg(test)]
+        let by_tile = by_tile && !MEMBERS_ALL.get();
+        let (inside, others): (Vec<_>, Vec<_>) = near
             .into_iter()
-            .map(|(_, id)| id)
+            .partition(|(c, _)| by_tile && ctx.covers_tile(c.code));
+        let has_node_of = |r: &Relation, nodes: &FxHashSet<Id>| {
+            r.members
+                .iter()
+                .any(|m| m.mtype == ElemType::Node && nodes.contains(&m.id))
+        };
+        let inside: FxHashSet<Id> = inside.into_iter().map(|(_, id)| id).collect();
+        let mut ok: Vec<bool> = rels.iter().map(|r| has_node_of(r, &inside)).collect();
+
+        // The other nodes are read for the relations that are still open.
+        let others: FxHashSet<Id> = others.into_iter().map(|(_, id)| id).collect();
+        let nids: Vec<Id> = rels
+            .iter()
+            .zip(&ok)
+            .filter(|(_, done)| !**done)
+            .flat_map(|(r, _)| &r.members)
+            .filter(|m| m.mtype == ElemType::Node && others.contains(&m.id))
+            .map(|m| m.id)
             .collect();
         let mut matching_nodes: FxHashSet<Id> = FxHashSet::default();
-        for (id, p) in self.f.node_positions(&nids)? {
+        let positions = self.f.node_positions(&nids)?;
+        #[cfg(test)]
+        MEMBER_NODES_READ.set(positions.len());
+        for (id, p) in positions {
             let q = ic(p);
             if ctx.implicit.point(q.0, q.1, false) == RelPos::Inside
                 || self.db_point(ctx, q, false)?
@@ -1188,12 +1217,10 @@ impl<'s, W: Write> Engine<'s, W> {
                 matching_nodes.insert(id);
             }
         }
-        let by_node = |r: &Relation| {
-            r.members
-                .iter()
-                .any(|m| m.mtype == ElemType::Node && matching_nodes.contains(&m.id))
-        };
-        Ok(rels.iter().map(|r| by_node(r)).collect())
+        for (r, done) in rels.iter().zip(&mut ok) {
+            *done = *done || has_node_of(r, &matching_nodes);
+        }
+        Ok(ok)
     }
 
     fn ways_in_area(
