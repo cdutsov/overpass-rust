@@ -62,15 +62,7 @@ pub enum DGeom {
 }
 
 /// An element with its geometry and meta data, as `Printer::items` takes it.
-pub type Row<'a> = (Item<'a>, &'a GeomOut, Option<MetaOut<'a>>);
-
-pub static NO_GEOMETRY: GeomOut = GeomOut {
-    bounds: None,
-    center: None,
-    way_pts: None,
-    members: None,
-    derived: None,
-};
+pub type Row<'a> = (Item<'a>, GeomOut, Option<MetaOut<'a>>);
 
 /// Everything the printers need about one element's geometry.
 #[derive(Clone, Debug, Default)]
@@ -832,7 +824,7 @@ impl<W: Write> Printer<W> {
         }
         if len < 4 * Self::CHUNK || self.action.is_some() {
             for (it, g, m) in (0..len).map(row) {
-                self.item(&it, fl, g, m.as_ref())?;
+                self.item(&it, fl, &g, m.as_ref())?;
             }
             return Ok(());
         }
@@ -878,7 +870,7 @@ impl<W: Write> Printer<W> {
                     if json && (i > 0 || *lead) {
                         b.extend_from_slice(b",\n");
                     }
-                    Self::format_item(fmt, &mut b, &it, fl, g, m.as_ref());
+                    Self::format_item(fmt, &mut b, &it, fl, &g, m.as_ref());
                 }
                 Ok(b)
             },
@@ -1649,7 +1641,7 @@ mod tests {
                                 meta: metas[k].meta,
                                 user: metas[k].user,
                             };
-                            (Item::Node(&nodes[k]), &NO_GEOMETRY, Some(meta))
+                            (Item::Node(&nodes[k]), GeomOut::default(), Some(meta))
                         };
                         let mut a = Printer::new(Vec::new(), fmt.clone());
                         let mut b = Printer::new(Vec::new(), fmt.clone());
@@ -1662,7 +1654,7 @@ mod tests {
                         }
                         a.items(len, row, fl).unwrap();
                         for (it, g, m) in (0..len).map(row) {
-                            b.item(&it, fl, g, m.as_ref()).unwrap();
+                            b.item(&it, fl, &g, m.as_ref()).unwrap();
                         }
                         a.footer().unwrap();
                         b.footer().unwrap();

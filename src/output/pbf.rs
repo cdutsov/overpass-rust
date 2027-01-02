@@ -538,7 +538,7 @@ impl File {
 #[cfg(test)]
 mod tests {
     use super::super::flags::*;
-    use super::super::{NO_GEOMETRY, Printer};
+    use super::super::{GeomOut, Printer};
     use super::*;
     use crate::geo::{Pt, Rect};
     use crate::model::*;
@@ -617,7 +617,7 @@ mod tests {
             meta: *meta,
             user: *user,
         });
-        (item(e), &NO_GEOMETRY, meta)
+        (item(e), GeomOut::default(), meta)
     }
 
     /// `batch`: elements per print window, 0 for one by one.
@@ -626,7 +626,7 @@ mod tests {
         p.header("2026-12-22T08:00:00Z", None);
         if batch == 0 {
             for (i, g, m) in elems.iter().map(row) {
-                p.item(&i, fl, g, m.as_ref())?;
+                p.item(&i, fl, &g, m.as_ref())?;
             }
         } else {
             for win in elems.chunks(batch) {
@@ -1008,8 +1008,13 @@ mod tests {
     fn remark_leaves_the_file_out() {
         let mut p = Printer::new(Vec::new(), OutFormat::Pbf);
         p.header("2026-12-22T08:00:00Z", None);
-        p.item(&item(&node(1, 1.0, 2.0, &[])), BODY, &NO_GEOMETRY, None)
-            .unwrap();
+        p.item(
+            &item(&node(1, 1.0, 2.0, &[])),
+            BODY,
+            &GeomOut::default(),
+            None,
+        )
+        .unwrap();
         p.remark("runtime error: first");
         p.remark("runtime error: second");
         p.footer().unwrap();
@@ -1031,7 +1036,7 @@ mod tests {
         let e = p
             .items(
                 elems.len(),
-                |k| (item(&elems[k].0), &NO_GEOMETRY, None),
+                |k| (item(&elems[k].0), GeomOut::default(), None),
                 BODY,
             )
             .unwrap_err();
