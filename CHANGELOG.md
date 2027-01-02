@@ -26,6 +26,10 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Indexes are also read on several threads when `--max-concurrent` is 110 or
   more, which is the default from 55 CPUs on.
+- `replicate --once` applies all available diffs. Before, it stopped after
+  256 MB of downloads, about three daily diffs of the planet.
+- `replicate` catches up without a pause of `--interval` after each 256 MB of
+  downloads.
 
 ## 0.5.0 (2026-12-28)
 

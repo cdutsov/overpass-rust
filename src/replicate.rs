@@ -24,7 +24,7 @@ pub struct ReplicateOptions {
     pub once: bool,
     /// Wait between checks for new diffs.
     pub interval: Duration,
-    /// Diffs applied in one transaction.
+    /// Diffs applied in one transaction, at most.
     pub batch: usize,
     /// Longest time for one download (a state file or a diff) with its
     /// body; at most 30 s of it may pass without data.
@@ -207,14 +207,19 @@ pub fn sequence_for(agent: &ureq::Agent, url: &str, ts: i64) -> Result<u64> {
     Ok(lo)
 }
 
-/// Apply available diffs; returns the number applied.
+/// Apply a batch of the available diffs; returns the number applied.
 pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
+    Ok(apply_available(db, opts)?.0)
+}
+
+/// `step`, and whether more diffs are available.
+fn apply_available(db: &Db, opts: &ReplicateOptions) -> Result<(usize, bool)> {
     let agent = agent(opts.timeout);
     let (url, current) = replication_start(db, &agent, opts.url.as_deref())?;
     areas::make_areas_if_outdated(db)?;
     let latest = latest_state(&agent, &url, current)?;
     if latest.sequence == current {
-        return Ok(0);
+        return Ok((0, false));
     }
     let start = Instant::now();
     let limit = latest.sequence.min(current + opts.batch.max(1) as u64);
@@ -236,7 +241,7 @@ pub fn step(db: &Db, opts: &ReplicateOptions) -> Result<usize> {
         elements,
         start.elapsed()
     );
-    Ok(diffs.len())
+    Ok((diffs.len(), last < latest.sequence))
 }
 
 // The data, area updates and replication position must commit together.
@@ -488,8 +493,8 @@ pub fn run(db: &Db, opts: &ReplicateOptions) -> Result<()> {
             batch,
             ..opts.clone()
         };
-        let wait = match guarded(|| step(db, &o)) {
-            Ok(n) => {
+        let wait = match guarded(|| apply_available(db, &o)) {
+            Ok((n, more)) => {
                 if failures > 0 {
                     eprintln!("replicate: applying again after {failures} failed attempts");
                 }
@@ -497,7 +502,7 @@ pub fn run(db: &Db, opts: &ReplicateOptions) -> Result<()> {
                 single = single.saturating_sub(n);
                 write_status(db, 0, "");
                 // Catching up: continue right away.
-                if n >= o.batch {
+                if more {
                     continue;
                 }
                 if opts.once {
