@@ -15,6 +15,7 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
+- Queries wait less for the disk when they read the tag index and look up ids.
 - Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.
 
 ### Changed
