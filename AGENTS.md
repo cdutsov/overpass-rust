@@ -63,7 +63,8 @@ $B --db data/monaco serve --listen 127.0.0.1:8080
 ## Rules for the code
 
 - Parallel work inside a query goes through `par_run`, `par_map` or `par_parts` in `src/exec/mod.rs`, never
-  through rayon directly. They let a light query run beside a heavy one.
+  through rayon directly. They let a light query run beside a heavy one. Index reads that wait for the disk go
+  through `Snapshot::with_siblings`.
 - Long loops in the query engine call `Engine::check`, so that a timeout or a disconnected client stops the
   query. Code that collects much data also calls `Engine::check_memory`.
 - A change to the stored encoding makes existing databases unreadable, and importing the planet again takes
@@ -139,6 +140,8 @@ A line that a test runs can still be wrong: check the result in the test.
 - Describe changes that users notice under `## Unreleased` in `CHANGELOG.md`. Say what changed, in one or two
   short sentences, without reasons or how it works. The version number changes at release.
 - The commit subject says what changed. One topic per commit and per pull request.
+- Do not put Claude, Codex or any other agent name in a commit message. This includes `Co-Authored-By` and
+  "Generated with" lines.
 - The pull request says what changed, why, and how you tested it. Report failed or skipped tests.
 - Write plainly and briefly in docs, comments and messages.
 - Wording: CI rejects worn AI words and a verb followed by "no" and a noun: write "does not have a height".

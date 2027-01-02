@@ -156,9 +156,10 @@ Each query sees the data as it was when the query started, while a single writer
 so overpass-rust does not need a dispatcher. Its quickest answers took less than 1 ms.
 
 Overpass API runs concurrent queries in separate processes, with one thread per query. In
-overpass-rust, decoding, geometry checks, output formatting and tag index scans can use a shared
-pool of up to 8 worker threads by default. Larger batches use the pool when CPU capacity is
-available. Small batches run on the query thread.
+overpass-rust, decoding, geometry checks and output formatting can use a shared pool of up to 8
+worker threads by default. Larger batches use the pool when CPU capacity is available. Small batches
+run on the query thread. A second pool of 16 threads (`--index-threads`) helps the queries to read
+indexes that are not in memory.
 
 ## Compatibility
 
