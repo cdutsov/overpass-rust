@@ -159,7 +159,7 @@ pub trait MemSize {
 }
 
 pub fn tags_bytes(t: &Tags) -> u64 {
-    (t.byte_len() + 48 * t.len()) as u64
+    t.iter().map(|(k, v)| (k.len() + v.len() + 48) as u64).sum()
 }
 
 impl<T: MemSize> MemSize for (T, Meta) {

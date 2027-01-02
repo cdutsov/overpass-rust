@@ -640,9 +640,8 @@ pub fn par_sort_by_key<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Syn
 /// Splits `v` at the median, the halves at theirs and so on, then sorts the
 /// parts. This works in place, and all but the first split run in parallel.
 fn sort_halves<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Sync) {
-    const SPLITS: usize = 5;
     let mut parts = vec![v];
-    for _ in 0..SPLITS {
+    for _ in 0..threads().next_power_of_two().ilog2() {
         parts = par_take(parts, |part| {
             let mid = part.len() / 2;
             if mid > 0 {
