@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     let path = args
         .last()
         .ok_or_else(|| anyhow::anyhow!("usage: dbdump [--digest|--sizes|--grep TEXT] <db dir>"))?;
-    let db = overpass::store::Db::open_read(std::path::Path::new(path), 8)?;
+    let db = overpass::store::Db::open_read(std::path::Path::new(path), 8, 0)?;
     let out = std::io::stdout();
     let mut w = std::io::BufWriter::new(out.lock());
     if flag("--sizes") {

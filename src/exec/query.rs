@@ -6971,6 +6971,8 @@ mod tests {
     #[test]
     fn cancelled_tag_scan_leaves_values_unread() {
         let (db, dir) = tagged_grid("cancel_tag_scan");
+        drop(db);
+        let db = crate::store::Db::open_read(&dir.join("db"), 1, 1).unwrap();
         let snap = db.snapshot().unwrap();
         // Each of the 20,000 notes has a distinct value. Both workers
         // should see cancellation before they read all of them.
@@ -6980,7 +6982,6 @@ mod tests {
                 b"note",
                 None,
                 None,
-                2,
                 usize::MAX,
                 || true,
                 || |_: &[u8]| true,
@@ -7258,6 +7259,73 @@ mod tests {
         let (near, read) = ids(q, false);
         assert_eq!(near, vec![7]);
         assert_eq!((near, read), (ids(q, true).0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A member node in a tile inside the area as a whole decides a relation
+    /// without its position, with the answers of reading every member: a
+    /// triangle, and relations with one node in or around it, one far away
+    /// and at times a third.
+    #[test]
+    fn rel_area_passes_nodes_by_their_tile() {
+        use super::super::area::{MEMBER_NODES_READ, MEMBERS_ALL};
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % n
+        };
+        let mut nodes = String::new();
+        let mut node = |id: usize, la: f64, lo: f64| {
+            nodes += &format!("<node id=\"{id}\" lat=\"{la:.7}\" lon=\"{lo:.7}\" {{m}}/>\n");
+        };
+        for (id, la, lo) in [
+            (1, 47.0, 9.0),
+            (2, 47.0, 9.3),
+            (3, 47.2, 9.1),
+            (4, 40.0, 20.0),
+        ] {
+            node(300_000 + id, la, lo);
+        }
+        let ways = "<way id=\"9001\" {m}><nd ref=\"300001\"/><nd ref=\"300002\"/><nd ref=\"300003\"/><nd ref=\"300001\"/></way>\n";
+        let mut rels = relation(
+            900,
+            &[("way", 9001)],
+            &[("type", "multipolygon"), ("name", "Triangle")],
+        );
+        for i in 0..600 {
+            let mut at = || {
+                (
+                    46.98 + rnd(2400) as f64 * 1e-4,
+                    8.98 + rnd(3400) as f64 * 1e-4,
+                )
+            };
+            for id in [301_000 + i, 302_000 + i] {
+                let (la, lo) = at();
+                node(id, la, lo);
+            }
+            let mut members = vec![("node", 300_004), ("node", 301_000 + i)];
+            if i % 3 == 0 {
+                members.push(("node", 302_000 + i));
+            }
+            rels += &relation(1000 + i, &members, &[("type", "route")]);
+        }
+        let (db, dir) = osm_db("rel-tiles", &grid_osm_with(&nodes, ways, &rels));
+        crate::update::areas::make_areas(&db).unwrap();
+        let run = |all: bool| {
+            MEMBERS_ALL.set(all);
+            let q =
+                "[out:csv(::id;false)];area[name=Triangle]->.a;rel[type=route](area.a);out ids;";
+            let out = output(&db, q);
+            MEMBERS_ALL.set(false);
+            (out, MEMBER_NODES_READ.get())
+        };
+        let ((near, read), (all, read_all)) = (run(false), run(true));
+        assert_eq!(near, all);
+        let found = near.lines().count();
+        assert!((200..500).contains(&found), "{found}");
+        assert!(read < read_all / 2 && read > 20, "{read} {read_all}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
