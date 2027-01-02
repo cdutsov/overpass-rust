@@ -43,7 +43,7 @@ fn the_copy_equals_an_import() {
     let dir = old_database("copy");
     let (old, new) = (dir.join("old"), dir.join("new"));
     refused(Db::open(&old), "examples/migrate.rs");
-    refused(Db::open_read(&old, 8), "examples/migrate.rs");
+    refused(Db::open_read(&old, 8, 0), "examples/migrate.rs");
     migrate(&old, &new).unwrap();
     refused(migrate(&old, &new), "there is a database at");
     refused(
@@ -110,7 +110,7 @@ fn an_unfinished_copy_is_refused() {
     old.prepare_for_closing().wait();
 
     refused(migrate(&dir.join("old"), &new), "copying the table a_data");
-    refused(Db::open_read(&new, 8), "did not finish");
+    refused(Db::open_read(&new, 8, 0), "did not finish");
     refused(
         Db::open(&new).and_then(|db| db.check_complete(&new)),
         "did not finish",
