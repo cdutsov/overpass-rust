@@ -1941,6 +1941,7 @@ impl<'e> Snapshot<'e> {
                     break;
                 }
             }
+            halt(visited.get() as usize % 4096);
             Ok(out)
         })
         .map(Some)
