@@ -624,6 +624,48 @@ pub fn par_map<I: Sync, T: Send>(items: &[I], min: usize, f: impl Fn(&I) -> T + 
     out
 }
 
+/// Sorts `v` like `sort_unstable_by_key`, a long one on the thread pool.
+pub fn par_sort_by_key<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Sync) {
+    const MIN: usize = 1 << 16;
+    if v.is_sorted_by_key(&key) {
+        return;
+    }
+    if v.len() < MIN || rayon::current_thread_index().is_some() || !parallel_ok() {
+        v.sort_unstable_by_key(key);
+    } else {
+        sort_halves(v, key);
+    }
+}
+
+/// Splits `v` at the median, the halves at theirs and so on, then sorts the
+/// parts. This works in place, and all but the first split run in parallel.
+fn sort_halves<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Sync) {
+    let mut parts = vec![v];
+    for _ in 0..threads().next_power_of_two().ilog2() {
+        parts = par_take(parts, |part| {
+            let mid = part.len() / 2;
+            if mid > 0 {
+                part.select_nth_unstable_by_key(mid, &key);
+            }
+            let (low, high) = part.split_at_mut(mid);
+            [low, high]
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+    }
+    par_take(parts, |part| part.sort_unstable_by_key(&key));
+}
+
+/// `par_map` that hands each item over.
+fn par_take<I: Send, T: Send>(items: Vec<I>, f: impl Fn(I) -> T + Sync) -> Vec<T> {
+    let items: Vec<_> = items
+        .into_iter()
+        .map(|i| std::sync::Mutex::new(Some(i)))
+        .collect();
+    par_map(&items, 2, |i| f(i.lock().unwrap().take().unwrap()))
+}
+
 /// `f` over `items`, stopping at the first error. The results of the items
 /// that run on the calling thread go to `one` as they come; those of the
 /// thread pool follow them in the parts returned, in input order.
@@ -1472,8 +1514,36 @@ impl<'s, W: Write> Engine<'s, W> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Load, count_cpus, par_map, par_run, spread, threads};
+    use super::{
+        Load, count_cpus, par_map, par_run, par_sort_by_key, sort_halves, spread, threads,
+    };
     use std::time::Duration;
+
+    #[test]
+    fn sorting_in_halves_sorts() {
+        let mut x = 1u64;
+        for len in [0, 1, 2, 3, 31, 33, 1000, 70_000] {
+            for range in [1, 7, u64::MAX] {
+                let mut v: Vec<(u64, usize)> = (0..len)
+                    .map(|i| {
+                        x = x
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        ((x >> 7) % range, i)
+                    })
+                    .collect();
+                let mut want = v.clone();
+                want.sort();
+                let mut keyed = v.clone();
+                sort_halves(&mut v, |e| *e);
+                assert_eq!(v, want, "{len} {range}");
+                par_sort_by_key(&mut keyed, |e| e.0);
+                assert!(keyed.is_sorted_by_key(|e| e.0), "{len} {range}");
+                keyed.sort();
+                assert_eq!(keyed, want, "{len} {range}");
+            }
+        }
+    }
 
     #[test]
     fn default_memory_limit() {
