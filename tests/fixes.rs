@@ -585,7 +585,7 @@ fn a_running_import_is_not_reported_as_unfinished() {
     txn.commit().unwrap();
     let path = db.path().to_path_buf();
     drop(db);
-    let message = || format!("{:#}", Db::open_read(&path, 8).err().unwrap());
+    let message = || format!("{:#}", Db::open_read(&path, 8, 0).err().unwrap());
     let lock = Db::lock_updates(&path).unwrap();
     assert!(message().contains("is running"), "{}", message());
     drop(lock);
