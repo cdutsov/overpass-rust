@@ -1335,14 +1335,7 @@ impl<'s, W: Write> Engine<'s, W> {
             .chain(plan.tags.iter().filter(|t| unanchored(t)));
         for t in probes {
             self.check()?;
-            // An index step of a key cost about half a chunk:
-            // `["addr:housenumber"]` over a tenth of a continent gave
-            // up after 90 ms on a scan of 180 ms.
-            let steps = if anchored(t) {
-                region
-            } else {
-                region / KEY_STEPS_PART
-            };
+            let steps = region.saturating_mul(STEPS_PER_CHUNK);
             if let Some(p) = self.f.tag_candidates_bounded(kind, t, Some(r), steps)? {
                 return Ok(Some((p, vec![t])));
             }
@@ -2795,11 +2788,10 @@ fn indexed_tag(t: &TagFilter) -> bool {
     matches!(t, TagFilter::Eq(..)) || anchored(t)
 }
 
-/// The part of the chunks of a small region that a key filter or an
-/// unanchored regex may take in index steps (`query_type`); an anchored
-/// regex reads only the values with its prefixes and may take as many as
-/// the region has chunks.
-const KEY_STEPS_PART: usize = 8;
+/// Index steps that a filter may take per chunk of a small region
+/// (`probe_tags`). A chunk takes a page or more and a page of the index holds
+/// many entries, so a filter that gives up adds a few percent to the reads.
+const STEPS_PER_CHUNK: usize = 8;
 
 /// Closed ways (rectangles) of an `(area)` clause up to which its cell
 /// ranges are worked out to narrow the ranges of another clause
@@ -6262,6 +6254,44 @@ mod tests {
         ] {
             let (lines, held) = run(&q);
             assert!(lines > 5 && held == 0, "{q}: {lines} {held}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In a region of one chunk a key with one value is read from the index,
+    /// and the search for a key with 20 values gives up.
+    #[test]
+    fn small_region_reads_the_index_for_a_rare_key() {
+        let way = "<way id=\"5000\" {m}><nd ref=\"200001\"/><nd ref=\"200002\"/><tag k=\"rare\" v=\"some value\"/></way>\n";
+        let (db, dir) = tagged_grid_with("small-rare-key", way, "");
+        let bbox = "(48.847,2.347,48.853,2.353)";
+        {
+            let snap = db.snapshot().unwrap();
+            let rects = BBox {
+                south: 48.847,
+                west: 2.347,
+                north: 48.853,
+                east: 2.353,
+            }
+            .rects();
+            let (region, _) = Fetch::new(&snap)
+                .chunk_share(Kind::Way, &ranges_for(Kind::Way, &rects))
+                .unwrap();
+            assert_eq!(region, 1);
+        }
+        for (filter, indexed, found) in [
+            ("[\"rare\"]", true, 1),
+            ("[\"rare\"~\"value\"]", true, 1),
+            ("[\"name\"~\"1\"]", false, 11),
+        ] {
+            INDEXED.set(!indexed);
+            let ids = output(
+                &db,
+                &format!("[out:csv(::id;false)];way{filter}{bbox};out ids;"),
+            );
+            assert_eq!(INDEXED.get(), indexed, "{filter}");
+            assert_eq!(ids.lines().count(), found, "{filter}: {ids}");
         }
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
