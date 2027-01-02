@@ -8,6 +8,8 @@ work with overpass-rust; the README lists where the answers differ.
 
 ### New
 
+- `area_size()` gives the size of a closed way or a multipolygon relation in
+  square metres, as in `wr[natural=water](if:area_size()>10000000)`.
 - `serve --index-threads` (or `OVERPASS_INDEX_THREADS`) sets how many threads
   help the queries to read indexes that are not in memory. The default is 16.
 

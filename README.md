@@ -214,7 +214,7 @@ puts the missing nodes of others at latitude -91.
 
 ### Extensions to Overpass QL
 
-Overpass API returns a parse error for the following three extensions.
+Overpass API returns a parse error for the following four extensions.
 
 A tag filter can take several values separated by `|`. `node[place=city|town|village]` finds
 nodes with one of the three values. `way[highway][highway!=footway|steps]` finds highways with
@@ -229,6 +229,10 @@ punctuation go in quotes, one pair for each value (`[name="Bad Ragaz"|Sargans]`)
 The flag `a` after a regular expression ignores accents, and `ia` ignores accents and case.
 `[name~"zurich",ia]` finds "Zürich" and `[name~"^lodz$",ia]` finds "Łódź". `ø` counts as `o`, `ı` as
 `i`, `ß` as `ss` and `æ` as `ae`, as in the table Latin-ASCII of Unicode. `ue` does not find `ü`.
+
+`area_size()` is the size of a closed way or of a relation with `type=multipolygon` or `type=boundary`, in square
+metres and without the holes. `wr[natural=water](if:area_size()>10000000)` finds lakes larger than 10 km². For other
+elements, open rings and missing members it is `NaN`, which is neither larger nor smaller than a number.
 
 ## Build and run
 

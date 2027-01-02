@@ -8,6 +8,7 @@
 use super::polygon::polygon;
 use crate::geo::{V3, cartesian, great_circle_dist};
 use crate::output::{DGeom, LatLon};
+use rustc_hash::FxHashMap;
 
 fn gc(a: LatLon, b: LatLon) -> f64 {
     great_circle_dist(a.0, a.1, b.0, b.1)
@@ -258,6 +259,39 @@ fn visible_chain(segs: &mut Vec<HullSeg>, sv: &V3, i: usize) -> (usize, usize) {
         let last = i + segs[i..].iter().take_while(|s| visible(s)).count() - 1;
         (first, last)
     }
+}
+
+/// Lines joined at their ends into closed rings. None without lines or when a ring stays open.
+pub fn closed_rings(lines: Vec<Vec<LatLon>>) -> Option<Vec<Vec<LatLon>>> {
+    let key = |p: &LatLon| (p.0.to_bits(), p.1.to_bits());
+    let ends = |l: &[LatLon]| Some((key(l.first()?), key(l.last()?)));
+    let mut at: FxHashMap<(u64, u64), Vec<usize>> = FxHashMap::default();
+    for (i, l) in lines.iter().enumerate() {
+        let (a, b) = ends(l)?;
+        at.entry(a).or_default().push(i);
+        at.entry(b).or_default().push(i);
+    }
+    let mut lines: Vec<Option<Vec<LatLon>>> = lines.into_iter().map(Some).collect();
+    let mut rings = Vec::new();
+    for i in 0..lines.len() {
+        let Some(mut ring) = lines[i].take() else {
+            continue;
+        };
+        loop {
+            let (start, end) = ends(&ring)?;
+            if start == end {
+                break;
+            }
+            let there = at.get_mut(&end)?;
+            let mut next = std::iter::from_fn(|| there.pop()).find_map(|k| lines[k].take())?;
+            if ends(&next)?.0 != end {
+                next.reverse();
+            }
+            ring.extend(next.into_iter().skip(1));
+        }
+        rings.push(ring);
+    }
+    (!rings.is_empty()).then_some(rings)
 }
 
 /// `poly(l1, l2, ...)`: every argument with a line geometry becomes a ring,

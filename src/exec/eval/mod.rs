@@ -18,7 +18,7 @@ use crate::output::{DGeom, LatLon};
 use crate::ql::ast::*;
 use anyhow::Result;
 use num::{date, dbl, fix, g14, int, pdbl, truthy};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -181,7 +181,7 @@ fn needs_meta(e: &Expr) -> bool {
 
 /// Whether an expression needs node positions of its elements.
 fn needs_geom(e: &Expr) -> bool {
-    calls_any(e, &["geom", "length", "lat", "lon", "angle"])
+    calls_any(e, &["geom", "length", "area_size", "lat", "lon", "angle"])
 }
 
 const MULTIPLE: &str = "< multiple values found >";
@@ -976,7 +976,7 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
             "version" | "timestamp" | "changeset" | "uid" | "user" => {
                 self.metadata_call(name, cx.el)
             }
-            "length" | "lat" | "lon" | "is_closed" => self.shape_call(name, cx.el),
+            "length" | "area_size" | "lat" | "lon" | "is_closed" => self.shape_call(name, cx.el),
             "per_member" | "per_vertex" => self.per_member(name, args, cx),
             "pos" | "mtype" | "ref" | "role" | "angle" => self.member_call(name, cx),
             "number" | "is_number" | "suffix" | "abs" | "date" | "is_date" => {
@@ -1060,20 +1060,37 @@ impl<'e, 's, W: Write> Evaluator<'e, 's, W> {
     fn shape_call(&self, name: &str, el: Option<El>) -> Result<String> {
         Ok(match name {
             "is_closed" => match el {
-                Some(El::W(w)) => if !w.nodes.is_empty() && w.nodes.first() == w.nodes.last() {
-                    "1"
-                } else {
-                    "0"
-                }
-                .into(),
+                Some(El::W(w)) => if is_closed(w) { "1" } else { "0" }.into(),
                 _ => "NaW".into(),
             },
             "length" => match el {
                 Some(e @ (El::W(_) | El::R(_))) => fix(geomfn::length(&self.geom(e)?), 3),
                 _ => "0".into(),
             },
+            "area_size" => match el {
+                Some(e) => self.area_size(e)?.map_or("NaN".into(), |a| fix(a, 3)),
+                None => "NaN".into(),
+            },
             _ => self.coordinate(name, el)?,
         })
+    }
+
+    /// Square metres inside a closed way or a multipolygon; None without closed rings.
+    fn area_size(&self, el: El) -> Result<Option<f64>> {
+        let lines = match el {
+            El::W(w) if is_closed(w) => way_line(self.geom(el)?).map(|l| vec![l]),
+            El::R(r) if is_multipolygon(r) => member_lines(r, self.geom(el)?),
+            _ => None,
+        };
+        // what the algorithm holds while it runs (`thread_hold`)
+        let scope = self.eng.f.limits.mem_scope();
+        let size = lines
+            .and_then(geomfn::closed_rings)
+            .map(|r| polygon::square_metres(&r));
+        self.eng.check()?;
+        self.hold(0)?;
+        drop(scope);
+        Ok(size)
     }
 
     fn coordinate(&self, name: &str, el: Option<El>) -> Result<String> {
@@ -1276,6 +1293,40 @@ fn way_points(w: &Way, pos: &FxHashMap<Id, crate::geo::Pt>) -> Vec<Option<LatLon
     w.nodes
         .iter()
         .map(|n| pos.get(n).map(|p| (p.lat(), p.lon())))
+        .collect()
+}
+
+fn is_closed(w: &Way) -> bool {
+    !w.nodes.is_empty() && w.nodes.first() == w.nodes.last()
+}
+
+fn is_multipolygon(r: &Relation) -> bool {
+    r.tags
+        .iter()
+        .any(|(k, v)| k == "type" && matches!(v, "multipolygon" | "boundary"))
+}
+
+/// The points of a way, None when one of them is missing.
+fn way_line(g: DGeom) -> Option<Vec<LatLon>> {
+    match g {
+        DGeom::Point(p) => Some(vec![p]),
+        DGeom::LineString(l) => Some(l),
+        DGeom::PartialWay(l) => l.into_iter().collect(),
+        _ => None,
+    }
+}
+
+/// The lines of the member ways, each way once. None when a part is missing.
+fn member_lines(r: &Relation, g: DGeom) -> Option<Vec<Vec<LatLon>>> {
+    let (DGeom::Collection(parts) | DGeom::PartialRel(parts)) = g else {
+        return None;
+    };
+    let mut seen = FxHashSet::default();
+    r.members
+        .iter()
+        .zip(parts)
+        .filter(|(m, _)| m.mtype == ElemType::Way && seen.insert(m.id))
+        .map(|(_, part)| way_line(part))
         .collect()
 }
 

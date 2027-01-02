@@ -485,6 +485,39 @@ pub fn polygon(lines: &[Vec<LatLon>]) -> Vec<Vec<LatLon>> {
     grid_rings(lines).into_iter().map(degrees).collect()
 }
 
+/// Square metres on the WGS 84 ellipsoid that an odd number of lines surrounds.
+pub fn square_metres(lines: &[Vec<LatLon>]) -> f64 {
+    const A: f64 = 6_378_137.0;
+    let turned = grid_rings(lines)
+        .iter()
+        .flat_map(|r| r.windows(2))
+        .map(|w| south_of((w[1], w[0])))
+        .fold(0.0, |a, b| a + b);
+    A * A * authalic(1.0) / 2.0 * turned
+}
+
+/// The area between an edge and the equator, below 0 for an edge that runs
+/// west. On a sphere of radius 1 whose latitudes keep the areas of the ellipsoid.
+fn south_of((a, b): Edge) -> f64 {
+    let radians = |x: i64| (x as f64 / DEGREE as f64).to_radians();
+    let lat = |y: i64| (authalic(radians(y).sin()) / authalic(1.0)).asin();
+    let (width, p, q) = (radians(b.0 - a.0), lat(a.1), lat(b.1));
+    let middle = ((p + q) / 2.0).sin();
+    if middle.abs() == 1.0 {
+        // along a pole, up to a whole turn
+        return width * middle;
+    }
+    2.0 * ((width / 2.0).tan() * middle / ((p - q) / 2.0).cos()).atan()
+}
+
+/// Proportional to the area between the equator and a latitude, from its sine.
+fn authalic(sin: f64) -> f64 {
+    const F: f64 = 1.0 / 298.257_223_563;
+    let e2 = F * (2.0 - F);
+    let e = e2.sqrt();
+    (1.0 - e2) * (sin / (1.0 - e2 * sin * sin) + (e * sin).atanh() / e)
+}
+
 /// The rings of `polygon`, with longitudes above 180 degrees across the date line.
 fn grid_rings(lines: &[Vec<LatLon>]) -> Vec<Vec<P>> {
     let mut all = Vec::new();
@@ -612,6 +645,38 @@ mod tests {
             poly(&[&[(1.0, 1.0), (1.0, 1.01), (1.0, 1.02), (1.0, 1.0)]]).is_empty()
                 && poly(&[&square, &back]).is_empty()
         );
+    }
+
+    /// Against areas from integrating the ellipsoid numerically.
+    #[test]
+    fn square_metres_at_the_dateline_and_the_poles() {
+        let size = |lines: &[&[LatLon]]| {
+            square_metres(&lines.iter().map(|l| l.to_vec()).collect::<Vec<_>>())
+        };
+        let near = |got: f64, want: f64| (got / want - 1.0).abs() < 1e-6;
+        let dateline = [
+            (60.0, 179.99),
+            (60.0, -179.99),
+            (60.01, -179.99),
+            (60.01, 179.99),
+        ];
+        assert!(near(size(&[&dateline]), 1_243_174.5));
+        // half of the globe
+        let equator = [(0.0, 0.0), (0.0, 120.0), (0.0, -120.0)];
+        assert!(near(size(&[&equator]), 255_032_810_862_044.2));
+        for pole in [1.0, -1.0] {
+            let circle = |lat: f64| -> Vec<LatLon> {
+                (-1800..1800)
+                    .map(|i| (lat * pole, i as f64 / 10.0))
+                    .collect()
+            };
+            assert!(near(size(&[&circle(80.0)]), 3_908_572_761_836.6));
+        }
+        // the loops of an eight count both, whichever way they run
+        let eight = [(0.0, 0.0), (0.01, 0.01), (0.01, 0.0), (0.0, 0.01)];
+        assert!(near(size(&[&eight]), 1_230_907.2 / 2.0));
+        assert_eq!(size(&[&eight, &eight]), 0.0);
+        assert_eq!(size(&[]), 0.0);
     }
 
     #[test]

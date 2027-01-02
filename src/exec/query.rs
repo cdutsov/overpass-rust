@@ -187,6 +187,7 @@ fn is_cheap_expr(e: &Expr) -> bool {
                 name.as_str(),
                 "geom"
                     | "length"
+                    | "area_size"
                     | "center"
                     | "trace"
                     | "hull"
@@ -3690,6 +3691,150 @@ mod tests {
         crate::import::import_file(&db, &osm, &mut report).unwrap();
         crate::import::set_base_timestamp(&db, Some("test"), &report).unwrap();
         (db, dir)
+    }
+
+    #[test]
+    fn area_size_of_closed_ways_and_multipolygons() {
+        // a square with a smaller one inside and another one at its corner
+        let points = [
+            (47.0, 9.0),
+            (47.0, 9.01),
+            (47.01, 9.01),
+            (47.01, 9.0),
+            (47.002, 9.002),
+            (47.002, 9.004),
+            (47.004, 9.004),
+            (47.004, 9.002),
+            (47.01, 9.02),
+            (47.02, 9.02),
+            (47.02, 9.01),
+        ];
+        let meta = r#"version="1" timestamp="2024-01-01T00:00:00Z""#;
+        let mut xml = String::from(r#"<osm version="0.6">"#);
+        for (i, (lat, lon)) in points.iter().enumerate() {
+            xml += &format!(r#"<node id="{}" lat="{lat}" lon="{lon}" {meta}/>"#, i + 1);
+        }
+        let ways: [(u32, &[u32]); 9] = [
+            (1, &[1, 2, 3, 4, 1]),
+            (2, &[5, 6, 7, 8, 5]),
+            (3, &[3, 9, 10, 11, 3]),
+            (4, &[1, 2, 3]),
+            (5, &[1, 4, 3]),
+            (6, &[1, 4]),
+            (7, &[1, 2, 99, 1]),
+            (8, &[1, 2, 1]),
+            (9, &[1, 2, 3, 1]),
+        ];
+        for (id, nodes) in ways {
+            let nodes: String = nodes
+                .iter()
+                .map(|n| format!(r#"<nd ref="{n}"/>"#))
+                .collect();
+            xml += &format!(r#"<way id="{id}" {meta}>{nodes}</way>"#);
+        }
+        let rels: [(u32, &str, &[(&str, u32, &str)]); 9] = [
+            (
+                21,
+                "multipolygon",
+                &[
+                    ("way", 4, "outer"),
+                    ("way", 5, "outer"),
+                    ("way", 2, "inner"),
+                ],
+            ),
+            (
+                22,
+                "boundary",
+                &[
+                    ("way", 1, ""),
+                    ("way", 2, ""),
+                    ("node", 98, "label"),
+                    ("relation", 21, "subarea"),
+                ],
+            ),
+            (
+                23,
+                "multipolygon",
+                &[("way", 1, "outer"), ("way", 3, "outer")],
+            ),
+            (
+                24,
+                "multipolygon",
+                &[("way", 1, "outer"), ("way", 1, "inner")],
+            ),
+            (
+                25,
+                "multipolygon",
+                &[("way", 1, "outer"), ("way", 6, "outer")],
+            ),
+            (
+                26,
+                "multipolygon",
+                &[("way", 1, "outer"), ("way", 97, "inner")],
+            ),
+            (
+                27,
+                "multipolygon",
+                &[("way", 1, "outer"), ("way", 7, "inner")],
+            ),
+            (28, "route", &[("way", 1, "")]),
+            (29, "multipolygon", &[("node", 1, "label")]),
+        ];
+        for (id, kind, members) in rels {
+            let members: String = members
+                .iter()
+                .map(|(t, id, role)| format!(r#"<member type="{t}" ref="{id}" role="{role}"/>"#))
+                .collect();
+            xml += &format!(
+                r#"<relation id="{id}" {meta}>{members}<tag k="type" v="{kind}"/></relation>"#
+            );
+        }
+        let (db, dir) = osm_db("area-size", &(xml + "</osm>"));
+        let sizes = output(
+            &db,
+            "[out:csv(id,size;false)];(node(1);way(id:1,2,3,4,5,6,7,8,9);rel(id:21,22,23,24,25,26,27,28,29););convert x id=type()+id(),size=area_size();out;",
+        );
+        let sizes: std::collections::BTreeMap<&str, &str> =
+            sizes.lines().filter_map(|l| l.split_once('\t')).collect();
+        // from integrating the ellipsoid numerically
+        let (large, small, corner) = (845442.7925, 33818.9620, 845286.4932);
+        for (id, want) in [
+            ("way1", large),
+            ("way2", small),
+            ("way3", corner),
+            ("way8", 0.0),
+            ("way9", 422721.0),
+            ("relation21", large - small),
+            ("relation22", large - small),
+            ("relation23", large + corner),
+            ("relation24", large),
+        ] {
+            let got: f64 = sizes[id].parse().unwrap();
+            let off = if id == "way9" { 50.0 } else { 0.01 };
+            assert!((got - want).abs() <= off, "{id}: {got} instead of {want}");
+        }
+        for id in [
+            "node1",
+            "way4",
+            "way5",
+            "way6",
+            "way7",
+            "relation25",
+            "relation26",
+            "relation27",
+            "relation28",
+            "relation29",
+        ] {
+            assert_eq!(sizes[id], "NaN", "{id}");
+        }
+        let ids = |test: &str| {
+            let q = format!("[out:csv(::id;false)];wr(46,8,48,10)(if:area_size(){test});out;");
+            output(&db, &q)
+        };
+        assert_eq!(ids(">845400"), "1\n23\n24\n");
+        assert_eq!(ids("<100000"), "2\n8\n");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
