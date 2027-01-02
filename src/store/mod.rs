@@ -2099,11 +2099,30 @@ impl<'e> Snapshot<'e> {
         Ok(end)
     }
 
-    /// Distinct tag keys of a kind (walks the index by seeking past each key).
-    pub fn tag_keys(&self, kind: Kind, index: Index) -> Result<Vec<Vec<u8>>> {
-        let db = self.db.tag_db(kind, index)?;
+    /// Distinct tag keys of a kind, those that start with one of `prefixes`
+    /// or all (walks the index by seeking past each key).
+    pub fn tag_keys(
+        &self,
+        kind: Kind,
+        index: Index,
+        prefixes: Option<&[Vec<u8>]>,
+    ) -> Result<Vec<Vec<u8>>> {
         let mut out = Vec::new();
-        let mut start: Vec<u8> = Vec::new();
+        for p in prefixes.unwrap_or(&[Vec::new()]) {
+            self.tag_keys_from(kind, index, p, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    fn tag_keys_from(
+        &self,
+        kind: Kind,
+        index: Index,
+        prefix: &[u8],
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<()> {
+        let db = self.db.tag_db(kind, index)?;
+        let mut start = prefix.to_vec();
         loop {
             let bounds: (Bound<&[u8]>, Bound<&[u8]>) = if start.is_empty() {
                 (Bound::Unbounded, Bound::Unbounded)
@@ -2115,11 +2134,14 @@ impl<'e> Snapshot<'e> {
             let (k, _) = item?;
             let Some(z) = memchr0(k) else { break };
             let key = k[..z].to_vec();
+            if !key.starts_with(prefix) {
+                break;
+            }
             start = key.clone();
             start.push(1);
             out.push(key);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The ids in `n` id buckets picked at random (with `seed`), a sample

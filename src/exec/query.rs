@@ -1301,7 +1301,7 @@ impl<'s, W: Write> Engine<'s, W> {
             matches!(
                 t,
                 TagFilter::HasKey(_) | TagFilter::Regex { neg: false, .. }
-            )
+            ) || anchored_key(t)
         }) {
             return Ok(None);
         }
@@ -1332,7 +1332,8 @@ impl<'s, W: Write> Engine<'s, W> {
                     .iter()
                     .filter(|t| matches!(t, TagFilter::HasKey(_))),
             )
-            .chain(plan.tags.iter().filter(|t| unanchored(t)));
+            .chain(plan.tags.iter().filter(|t| unanchored(t)))
+            .chain(plan.tags.iter().filter(|t| anchored_key(t)));
         for t in probes {
             self.check()?;
             // An index step of a key cost about half a chunk:
@@ -2051,7 +2052,8 @@ impl<'s, W: Write> Engine<'s, W> {
             .iter()
             .filter(|t| match t {
                 // it can walk the whole index
-                TagFilter::KeyRegex { .. } => planet && !keyed,
+                TagFilter::KeyRegex { .. } if planet => !keyed,
+                TagFilter::KeyRegex { .. } => anchored_key(t),
                 _ => t.is_positive(),
             })
             .collect();
@@ -2418,6 +2420,7 @@ impl<'s, W: Write> Engine<'s, W> {
                     key: key.clone(),
                     value: super::filter::compile_regex(".*", Flags::default())?,
                     value_prefixes: None,
+                    key_prefixes: None,
                 },
                 _ => continue,
             };
@@ -2789,6 +2792,18 @@ pub(super) fn anchored(t: &TagFilter) -> bool {
 /// A regex filter that has to be tested on every value of its key.
 fn unanchored(t: &TagFilter) -> bool {
     matches!(t, TagFilter::Regex { neg: false, .. }) && !anchored(t)
+}
+
+/// A key regex with literal prefixes (`[~"^name:"~"x"]`): its keys lie
+/// together in the tag index.
+fn anchored_key(t: &TagFilter) -> bool {
+    matches!(
+        t,
+        TagFilter::KeyRegex {
+            key_prefixes: Some(_),
+            ..
+        }
+    )
 }
 
 fn indexed_tag(t: &TagFilter) -> bool {
@@ -8472,6 +8487,77 @@ mod tests {
                 "1\n4\n"
             );
             MANY.set(None);
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key regex with `^` in a region reads the index entries of its keys:
+    /// the answers of decoding the region, also for keys that the index has
+    /// only in part.
+    #[test]
+    fn key_regex_with_a_prefix_reads_the_index() {
+        let long = |c: char| format!("name:{}", c.to_string().repeat(230));
+        let nodes: String = (0..120)
+            .map(|k| {
+                let key = match k % 8 {
+                    0 => "name:ru".to_string(),
+                    1 => "name:uk".to_string(),
+                    2 => "name".to_string(),
+                    3 => "old_name:ru".to_string(),
+                    4 => long('x'),
+                    5 => long('y'),
+                    6 => "nam".to_string(),
+                    _ => "Name:ru".to_string(),
+                };
+                format!(
+                    "<node id=\"{}\" lat=\"10\" lon=\"{:.2}\" {{m}}><tag k=\"{key}\" v=\"{}\"/></node>\n",
+                    300_000 + k,
+                    10.0 + k as f64 * 0.01,
+                    ["abc", "xyz"][k / 8 % 2]
+                )
+            })
+            .collect();
+        let (db, dir) = osm_db("key-prefix", &grid_osm_with(&nodes, "", ""));
+        let keys = db
+            .snapshot()
+            .unwrap()
+            .tag_keys(
+                Kind::Node,
+                crate::store::Index::Current,
+                Some(&[b"nam".to_vec(), b"old".to_vec()]),
+            )
+            .unwrap();
+        assert_eq!(keys.len(), 7);
+        let c = "[out:csv(::type,::id;false)];";
+        for (filter, indexed, n) in [
+            ("[~\"^name:(ru|uk)$\"~\".\"]".to_string(), true, 30),
+            ("[~\"^name:\"~\"^x\"]".to_string(), true, 28),
+            ("[~\"^name:\"~\"b\",i]".to_string(), true, 40),
+            ("[~\"^name\"~\".\"][!name]".to_string(), true, 60),
+            (format!("[~\"^{}$\"~\".\"]", long('x')), true, 15),
+            (format!("[~\"^name:{}\"~\".\"]", "y".repeat(80)), true, 15),
+            ("[~\"^nothing\"~\".\"]".to_string(), true, 0),
+            ("[~\"name:ru\"~\".\"]".to_string(), false, 30),
+        ] {
+            for steps in [None, Some(usize::MAX)] {
+                for region in ["(9.9,9.9,10.1,11.3)", "(-80,-170,80,170)"] {
+                    let q = format!("{c}node{filter}{region};out ids;");
+                    INDEX_STEPS.set(Some(0));
+                    RANGES_PLAIN.set(true);
+                    let plain = output(&db, &q);
+                    RANGES_PLAIN.set(false);
+                    INDEX_STEPS.set(steps);
+                    INDEXED.set(false);
+                    assert_eq!(output(&db, &q), plain, "{q}");
+                    if steps.is_some() || region.len() == 17 {
+                        assert_eq!(INDEXED.get(), indexed, "{q}");
+                    }
+                    INDEX_STEPS.set(None);
+                }
+            }
+            let q = format!("{c}node{filter}(9.9,9.9,10.1,11.3);out ids;");
+            assert_eq!(output(&db, &q).lines().count(), n, "{q}");
         }
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
