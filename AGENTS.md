@@ -140,6 +140,8 @@ A line that a test runs can still be wrong: check the result in the test.
 - Describe changes that users notice under `## Unreleased` in `CHANGELOG.md`. Say what changed, in one or two
   short sentences, without reasons or how it works. The version number changes at release.
 - The commit subject says what changed. One topic per commit and per pull request.
+- Do not put Claude, Codex or any other agent name in a commit message. This includes `Co-Authored-By` and
+  "Generated with" lines.
 - The pull request says what changed, why, and how you tested it. Report failed or skipped tests.
 - Write plainly and briefly in docs, comments and messages.
 - Wording: CI rejects worn AI words and a verb followed by "no" and a noun: write "does not have a height".

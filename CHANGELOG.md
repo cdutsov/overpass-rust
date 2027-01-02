@@ -18,6 +18,7 @@ work with overpass-rust; the README lists where the answers differ.
 - Filters with a key such as `["cuisine"]` or a regular expression such as
   `["cuisine"~"italian"]` read less from the disk in a region with less than a
   tenth of the data.
+- Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.
 
 ### Changed
 
