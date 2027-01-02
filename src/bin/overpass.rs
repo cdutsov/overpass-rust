@@ -9,7 +9,7 @@ use overpass::import::{ImportOptions, ImportReport, import_files};
 use overpass::replicate::ReplicateOptions;
 use overpass::say;
 use overpass::server::ServerConfig;
-use overpass::store::Db;
+use overpass::store::{Db, INDEX_THREADS};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -133,6 +133,9 @@ struct ServeArgs {
     /// Maximum number of queries running at the same time.
     #[arg(long)]
     max_concurrent: Option<usize>,
+    /// Threads that read indexes from disk beside the threads of the queries, shared by all of them (0 = none).
+    #[arg(long, env = "OVERPASS_INDEX_THREADS", default_value_t = INDEX_THREADS)]
+    index_threads: usize,
     /// Upper bound for the [timeout:] a query may request, in seconds.
     #[arg(long, default_value_t = 1800)]
     max_timeout: u32,
@@ -269,7 +272,7 @@ fn replicate(path: &Path, args: ReplicateArgs) -> Result<()> {
 }
 
 fn info(path: &Path) -> Result<()> {
-    let db = Db::open_read(path, 8)?;
+    let db = Db::open_read(path, 8, 0)?;
     let snap = db.snapshot()?;
     for k in [
         "format",
@@ -295,7 +298,7 @@ fn check_ways(path: &Path, sample: usize, seed: u64, repair: bool) -> Result<()>
         let (lock, db) = open_locked(path)?;
         (Some(lock), db)
     } else {
-        (None, Db::open_read(path, 8)?)
+        (None, Db::open_read(path, 8, INDEX_THREADS)?)
     };
     let (n, problems) = overpass::update::check::check_ways(&db, sample, seed)?;
     for p in &problems {
@@ -327,7 +330,9 @@ fn serve(path: &Path, args: ServeArgs) -> Result<()> {
     if let Some(m) = args.max_concurrent {
         cfg.max_concurrent = m;
     }
-    let db = std::sync::Arc::new(Db::open_read(path, cfg.max_concurrent as u32 + 16)?);
+    // The other slots are for the programs that update the database.
+    let readers = cfg.max_concurrent as u32 + 16;
+    let db = std::sync::Arc::new(Db::open_read(path, readers, args.index_threads)?);
     // Large stacks: query evaluation recurses over the statement tree.
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -346,7 +351,7 @@ fn query_text(request: Option<String>, file: Option<PathBuf>) -> std::io::Result
 
 fn query(path: &Path, request: Option<String>, file: Option<PathBuf>) -> Result<()> {
     let src = query_text(request, file)?;
-    let db = Db::open_read(path, 8)?;
+    let db = Db::open_read(path, 8, INDEX_THREADS)?;
     let out = std::io::BufWriter::new(std::io::stdout().lock());
     let opts = RunOptions {
         cli: true,

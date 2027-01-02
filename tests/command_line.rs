@@ -129,6 +129,72 @@ fn files_and_queries_from_every_source() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn index_threads_set_the_threads_of_a_scan() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = scratch("index-threads");
+    // enough values of `name` for a scan on several threads
+    std::fs::write(dir.join("in.osm"), data(20_500)).unwrap();
+    ok(&dir, &["import", dir.join("in.osm").to_str().unwrap()]);
+    let args = "serve --listen 127.0.0.1:0 --max-concurrent 500 --index-threads 5";
+    let args: Vec<&str> = args.split(' ').collect();
+    let mut server = overpass(&dir, &args);
+    let mut server = Server(server.stderr(Stdio::piped()).spawn().unwrap());
+    let mut log = BufReader::new(server.0.stderr.take().unwrap());
+    let addr = log
+        .by_ref()
+        .lines()
+        .find_map(|l| {
+            l.unwrap()
+                .strip_prefix("listening on http://")
+                .map(String::from)
+        })
+        .unwrap();
+    let query = "[out:csv(::count;false)];node[name~\"77$\"];out count;";
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        client,
+        "POST /api/interpreter HTTP/1.0\r\nContent-Length: {}\r\n\r\n{query}",
+        query.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    let count = || {
+        std::fs::read_dir(format!("/proc/{}/task", server.0.id()))
+            .unwrap()
+            .filter(|t| {
+                let comm = t.as_ref().unwrap().path().join("comm");
+                std::fs::read_to_string(comm).is_ok_and(|c| c.trim() == "index-read")
+            })
+            .count()
+    };
+    assert!(answer.trim_end().ends_with("\n205"), "{answer}");
+    // a new thread takes its name when it first runs
+    let start = Instant::now();
+    while count() < 5 && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(count(), 5);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn compact_keeps_the_data() {
     let dir = scratch("compact");
@@ -156,7 +222,7 @@ fn compact_keeps_the_data() {
     assert!(answer.contains("node 999") && !answer.contains("node 1000"));
 
     // the test run is another process that has the database open
-    let db = Db::open_read(&dir.join("db"), 8).unwrap();
+    let db = Db::open_read(&dir.join("db"), 8, 0).unwrap();
     let o = overpass(&dir, &["compact"]).output().unwrap();
     assert!(
         !o.status.success() && text(&o).1.contains("another process uses the database"),
