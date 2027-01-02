@@ -1305,11 +1305,9 @@ impl<'s, W: Write> Engine<'s, W> {
         }) {
             return Ok(None);
         }
-        let (region, total) = self.f.chunk_share(kind, r)?;
-        if total > 0 && region > (total as f64 * 0.1).ceil() as usize {
-            self.index_candidates(kind, plan, Some(r))
-        } else {
-            self.probe_tags(kind, plan, r, region)
+        match self.f.small_region(kind, r)? {
+            Some(chunks) => self.probe_tags(kind, plan, r, chunks),
+            None => self.index_candidates(kind, plan, Some(r)),
         }
     }
 
@@ -6267,8 +6265,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Whether a region has more than a tenth of the chunks is known before
-    /// all of them are counted.
     #[test]
     fn large_regions_are_counted_in_part() {
         let (db, dir) = tagged_grid("share");
@@ -6279,11 +6275,19 @@ mod tests {
             north: 90.0,
             east: 180.0,
         };
-        let (region, total) = Fetch::new(&snap)
-            .chunk_share(Kind::Node, &ranges_for(Kind::Node, &world.rects()))
-            .unwrap();
-        assert!(region * 10 > total as usize, "{region} of {total} chunks");
-        assert!(region < total as usize / 2, "{region} of {total} chunks");
+        let ranges = ranges_for(Kind::Node, &world.rects());
+        assert_eq!(
+            Fetch::new(&snap).small_region(Kind::Node, &ranges).unwrap(),
+            None
+        );
+        let total = snap.chunk_count(Kind::Node).unwrap() as usize;
+        assert!(total > 20);
+        assert_eq!(snap.count_in_ranges(Kind::Node, &ranges, 3).unwrap(), 3);
+        assert_eq!(
+            snap.count_in_ranges(Kind::Node, &ranges, total + 1)
+                .unwrap(),
+            total
+        );
         drop(snap);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
@@ -6316,10 +6320,10 @@ mod tests {
                 east: 2.351,
             }
             .rects();
-            let (region, total) = Fetch::new(&snap)
-                .chunk_share(Kind::Node, &ranges_for(Kind::Node, &rects))
+            let region = Fetch::new(&snap)
+                .small_region(Kind::Node, &ranges_for(Kind::Node, &rects))
                 .unwrap();
-            assert!(region * 10 < total as usize, "{region} of {total} chunks");
+            assert!(region.is_some());
         }
         for q in &cases {
             let q = format!("{c}{q}");

@@ -1129,14 +1129,27 @@ impl<'t: 'a, 'a> RangeCursor<'t, 'a> {
 }
 
 /// Chunks that may hold elements in the ranges (sorted by level and start),
-/// each once, in key order (`walk_ranges`). Stops after `most` of them.
+/// each once, in key order (`walk_ranges`).
 fn chunks_in_ranges<'t>(
     db: Database<Bytes, Bytes>,
     txn: &'t RoTxn,
     ranges: &[CodeRange],
-    most: usize,
 ) -> Result<Vec<&'t [u8]>> {
     let mut out = Vec::new();
+    visit_chunks(db, txn, ranges, |v| {
+        out.push(v);
+        true
+    })?;
+    Ok(out)
+}
+
+/// `chunks_in_ranges` until `visit` returns false.
+fn visit_chunks<'t>(
+    db: Database<Bytes, Bytes>,
+    txn: &'t RoTxn,
+    ranges: &[CodeRange],
+    mut visit: impl FnMut(&'t [u8]) -> bool,
+) -> Result<()> {
     let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
         k.clear();
         k.extend_from_slice(&if high {
@@ -1169,11 +1182,10 @@ fn chunks_in_ranges<'t>(
         |_| true,
         |k, v| {
             to_chunk_key(k)?;
-            out.push(v);
-            Ok(out.len() < most)
+            Ok(visit(v))
         },
     )?;
-    Ok(out)
+    Ok(())
 }
 
 /// Chunks holding the given (cell, id) positions (sorted), with the ids
@@ -1616,17 +1628,22 @@ impl<'e> Snapshot<'e> {
     /// Chunks that may hold elements in the cell ranges, each once; decode
     /// them with `Pick::Cells(ranges)`.
     pub fn chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
-        chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges, usize::MAX)
+        chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
     }
 
     /// Number of chunks in the cell ranges, counted up to `most`.
     pub fn count_in_ranges(&self, kind: Kind, ranges: &[CodeRange], most: usize) -> Result<usize> {
-        Ok(chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges, most)?.len())
+        let mut n = 0;
+        visit_chunks(self.db.k(kind).data, &self.txn, ranges, |_| {
+            n += 1;
+            n < most
+        })?;
+        Ok(n)
     }
 
     /// `chunks_in_ranges` for the meta data of the elements.
     pub fn meta_chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
-        chunks_in_ranges(self.db.k(kind).meta, &self.txn, ranges, usize::MAX)
+        chunks_in_ranges(self.db.k(kind).meta, &self.txn, ranges)
     }
 
     /// Number of chunks of a kind (from the LMDB statistics, O(1)).
@@ -2276,7 +2293,7 @@ impl<'e> Snapshot<'e> {
 
     /// Attic chunks that may hold records in the cell ranges.
     pub fn attic_chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
-        chunks_in_ranges(self.db.a(kind)?.data, &self.txn, ranges, usize::MAX)
+        chunks_in_ranges(self.db.a(kind)?.data, &self.txn, ranges)
     }
 
     /// Every attic chunk of a kind.
@@ -2775,7 +2792,7 @@ impl<'e> WriteTxn<'e> {
     /// Chunks that may hold elements in the ranges (decode them with
     /// `Pick::Cells`), e.g. to find ways using a moved node.
     pub fn chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
-        chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges, usize::MAX)
+        chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
     }
 
     /// Chunks that hold the given ids, with the ids each holds (sorted).
@@ -3531,8 +3548,7 @@ mod tests {
                     .collect();
                 for kind in [Kind::Node, Kind::Way] {
                     let ranges = crate::exec::fetch::ranges_for(kind, &rects);
-                    let got =
-                        chunks_in_ranges(db.k(kind).data, &snap.txn, &ranges, usize::MAX).unwrap();
+                    let got = chunks_in_ranges(db.k(kind).data, &snap.txn, &ranges).unwrap();
                     let want = chunks_in_ranges_plain(db.k(kind).data, &snap.txn, &ranges);
                     assert_eq!(
                         got.iter().map(|v| v.as_ptr()).collect::<Vec<_>>(),
@@ -3919,7 +3935,7 @@ mod tests {
                 .to_vec()
             };
             let want = model(&chunk_keys, &lo_c, &hi_c, None);
-            let got: Vec<Vec<u8>> = chunks_in_ranges(data, &txn, &ranges, usize::MAX)
+            let got: Vec<Vec<u8>> = chunks_in_ranges(data, &txn, &ranges)
                 .unwrap()
                 .into_iter()
                 .map(|v| v.to_vec())
