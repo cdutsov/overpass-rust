@@ -6862,7 +6862,7 @@ mod tests {
         }
         // the other filter on a value is tested first
         for (tag, by_meta) in [
-            ("[kind=common][kind~\"mm\"]", false),
+            ("[kind=common][~\"^kind$\"~\"mm\"]", false),
             ("[kind=common][!x]", true),
         ] {
             let q = |f: &str| format!("{c};node{tag}{f};out meta;");
