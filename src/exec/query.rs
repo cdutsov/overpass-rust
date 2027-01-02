@@ -1256,15 +1256,18 @@ impl<'s, W: Write> Engine<'s, W> {
         if let Some(found) = self.indexed_candidates(kind, plan, ranges)? {
             return Ok(Some(found));
         }
-        match ranges {
+        let found = match ranges {
             Some(r) => {
                 let pairs = self.regional_index(kind, plan, r)?;
                 #[cfg(test)]
                 tests::INDEXED.set(pairs.is_some());
-                Ok(pairs)
+                pairs
             }
-            None => self.index_candidates(kind, plan, None),
-        }
+            None => self.index_candidates(kind, plan, None)?,
+        };
+        found
+            .map(|(pairs, read)| self.intersect_candidates(kind, ranges, pairs, read, plan))
+            .transpose()
     }
 
     fn query_ranges(
@@ -2161,12 +2164,10 @@ impl<'s, W: Write> Engine<'s, W> {
     /// "^Bahnhof"]`: the 4.6 x 10^4 names, not the 7 x 10^7 roads), else on
     /// the planet the elements in the lists of all of them, and in a region
     /// the filter `most_selective` chose. When those are many (over `NARROW`),
-    /// each other `key=value` filter and anchored regex keeps only the
-    /// candidates it lists too (`tag_intersect`): `way["boundary"=
-    /// "administrative"]["name"~"^Z"]` reads 1.4 x 10^6 boundary ways and
-    /// 3.6 x 10^5 names from the index and decodes the 700 in both. A
-    /// filter is read while it takes at most `STEPS` index steps per
-    /// candidate: decoding a candidate costs more than that.
+    /// each other filter keeps only the candidates it lists too
+    /// (`intersect_candidates`): `way["boundary"="administrative"]
+    /// ["name"~"^Z"]` reads 1.4 x 10^6 boundary ways and 3.6 x 10^5 names
+    /// from the index and decodes the 700 in both.
     pub(super) fn indexed_candidates<'p>(
         &self,
         kind: Kind,
@@ -2177,7 +2178,7 @@ impl<'s, W: Write> Engine<'s, W> {
             return Ok(None);
         };
         let intersect = |pairs, first| {
-            self.intersect_candidates(kind, ranges, pairs, first, plan)
+            self.intersect_candidates(kind, ranges, pairs, vec![first], plan)
                 .map(Some)
         };
         if ranges.is_none() && self.compares_regex(kind, plan, probe, count)? {
@@ -2255,33 +2256,44 @@ impl<'s, W: Write> Engine<'s, W> {
         Ok((self.f.tag_candidates_all(kind, &lists, None)?, lists))
     }
 
+    /// Keeps the candidates that the other tag filters list too, while there
+    /// are many. A filter is read for at most `STEPS` index steps per cell
+    /// with candidates: decoding the elements of a cell costs more than that.
     fn intersect_candidates<'p>(
         &self,
         kind: Kind,
         ranges: Option<&[CodeRange]>,
         mut pairs: Vec<(Cell, Id)>,
-        probe: &'p TagFilter,
+        mut read: Vec<&'p TagFilter>,
         plan: &'p Plan,
     ) -> Result<(Vec<(Cell, Id)>, Vec<&'p TagFilter>)> {
-        const NARROW: usize = 20_000;
-        const STEPS: usize = 4;
+        const NARROW: usize = 1_000;
+        const STEPS: usize = 64;
 
         #[cfg(not(test))]
         let narrow = NARROW;
         #[cfg(test)]
         let narrow = tests::NARROW.get().unwrap_or(NARROW);
-        let mut read = vec![probe];
-        for t in plan.tags.iter().filter(|t| indexed_tag(t)) {
+        let mut lists: Vec<&TagFilter> = plan
+            .tags
+            .iter()
+            .filter(|t| t.is_positive() && !matches!(t, TagFilter::KeyRegex { .. }))
+            .collect();
+        drop_implied_keys(&mut lists);
+        lists.retain(|t| !read.iter().any(|r| std::ptr::eq(*r, *t)));
+        lists.sort_by_key(|t| !indexed_tag(t));
+        for t in lists {
             if pairs.len() <= narrow {
                 break;
             }
-            if std::ptr::eq(t, probe) {
-                continue;
-            }
             self.check()?;
-            if let Some(both) =
-                self.f
-                    .tag_intersect(kind, t, ranges, &pairs, pairs.len().saturating_mul(STEPS))?
+            // A key has many values: a seek for every range and value costs
+            // more than passing over the other cells.
+            let within = ranges.filter(|_| indexed_tag(t));
+            let cells = pairs.chunk_by(|a, b| a.0 == b.0).count();
+            if let Some(both) = self
+                .f
+                .tag_intersect(kind, t, within, &pairs, cells * STEPS)?
             {
                 pairs = both;
                 read.push(t);
@@ -2290,7 +2302,7 @@ impl<'s, W: Write> Engine<'s, W> {
         #[cfg(test)]
         tests::READ.set(tests::READ.get().max(read.len()));
         #[cfg(test)]
-        tests::FIRST.set(Some(format!("{probe:?}")));
+        tests::FIRST.set(Some(format!("{:?}", read[0])));
         Ok((pairs, read))
     }
 
@@ -6968,6 +6980,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Narrowing candidates with a key of 20,000 values on several threads
+    /// gives the same as on one thread, and stops at its limit of steps.
+    #[test]
+    fn candidates_are_narrowed_on_several_threads() {
+        use super::super::fetch::{PAR_SCAN_VALUES, PAR_SCANS};
+        let (db, dir) = tagged_grid("par-narrow");
+        let snap = db.snapshot().unwrap();
+        let f = Fetch::new(&snap);
+        let re = TagFilter::from_ast(&Filter::Regex {
+            key: "note".into(),
+            re: "number [0-9]*7$".into(),
+            flags: Flags::default(),
+            neg: false,
+        });
+        let all = f
+            .tag_candidates(Kind::Node, &TagFilter::HasKey("note".into()), None)
+            .unwrap();
+        let some: Vec<_> = all.iter().step_by(3).copied().collect();
+        for t in [TagFilter::HasKey("note".into()), re.unwrap().unwrap()] {
+            let narrowed = |limit, steps| {
+                PAR_SCAN_VALUES.set(Some(limit));
+                PAR_SCANS.set(0);
+                let pairs = f.tag_intersect(Kind::Node, &t, None, &some, steps);
+                (pairs.unwrap(), PAR_SCANS.get())
+            };
+            let (one, scans) = narrowed(usize::MAX, 1_000_000);
+            assert!(one.as_ref().is_some_and(|p| !p.is_empty()) && scans == 0);
+            assert_eq!(narrowed(100, 1_000_000), (one, 1), "{t:?}");
+            // 40,000 steps, which the threads count in blocks of 4,096
+            if matches!(t, TagFilter::HasKey(_)) {
+                assert_eq!(narrowed(100, 5_000), (None, 1));
+            }
+        }
+        PAR_SCAN_VALUES.set(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cancelled_tag_scan_leaves_values_unread() {
         let (db, dir) = tagged_grid("cancel_tag_scan");
@@ -6983,7 +7032,7 @@ mod tests {
                 None,
                 None,
                 usize::MAX,
-                || true,
+                |_| true,
                 |_| true,
                 |cell, ids, out| out.extend(ids.iter().map(|&id| (cell, id))),
             )
@@ -7813,6 +7862,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Keys and regexes without `^` keep the candidates they list too, on the
+    /// planet, in a large and in a small region.
+    #[test]
+    fn keys_and_regexes_narrow_the_candidates() {
+        let m = "{m}";
+        // each node in a cell of its own
+        let nodes: String = (0..400)
+            .map(|k| {
+                let tag = |every: usize, key: &str, v: String| match k % every {
+                    0 => format!("<tag k=\"{key}\" v=\"{v}\"/>"),
+                    _ => String::new(),
+                };
+                format!(
+                    "<node id=\"{}\" lat=\"{:.2}\" lon=\"{:.2}\" {m}><tag k=\"kind\" v=\"{}\"/>{}{}</node>\n",
+                    300_000 + k,
+                    10.0 + (k / 20) as f64 * 0.01,
+                    10.0 + (k % 20) as f64 * 0.01,
+                    ["common", "usual"][k % 2],
+                    tag(4, "email", format!("mail{k}")),
+                    tag(10, "brand", ["Aral", "Shell"][k / 10 % 2].to_string()),
+                )
+            })
+            .collect();
+        let (db, dir) = osm_db("narrow-lists", &grid_osm_with(&nodes, "", ""));
+        let c = "[out:csv(::type,::id;false)];";
+        NARROW.set(Some(0));
+        // a small region reads the index, too
+        INDEX_STEPS.set(Some(usize::MAX));
+        for (first, rest, n) in [
+            ("[kind=common]", "[email]", 100),
+            ("[kind=common]", "[brand~\"hell\"]", 20),
+            ("[kind=usual]", "[brand~\"hell\"]", 0),
+            ("[kind=common]", "[brand~\"ral\"]", 20),
+            ("[kind=common]", "[email][brand~\"ral\",i]", 20),
+            ("[kind]", "[email]", 100),
+            ("[kind~\"mon\"]", "[brand]", 40),
+            ("[kind~\"^c\"]", "[brand!=Shell][email]", 100),
+            // many index steps for few candidates
+            ("[brand=Shell]", "[kind]", 20),
+        ] {
+            for region in ["", "(9,9,11,11)", "(10.045,9,10.095,11)"] {
+                let reference = output(
+                    &db,
+                    &format!("{c}node{first}{region}->.a;node.a{rest};out ids;"),
+                );
+                if region.len() < 12 {
+                    assert_eq!(reference.lines().count(), n, "{first}{rest}");
+                }
+                for q in [format!("{first}{rest}"), format!("{rest}{first}")] {
+                    READ.set(0);
+                    let q = format!("{c}node{q}{region};out ids;");
+                    assert_eq!(output(&db, &q), reference, "{q}");
+                    assert!(READ.get() > 1 || region.len() > 12, "{q}");
+                }
+            }
+        }
+        // the keys of an equality filter and of a regex say nothing new
+        READ.set(0);
+        output(&db, &format!("{c}node[kind][kind=common];out ids;"));
+        assert_eq!(READ.get(), 1);
+        NARROW.set(None);
+        INDEX_STEPS.set(None);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Filters with more entries than `most_selective` counts: the first
     /// whose index read ends within the budget gives the candidates, here
     /// a regex over 30 nodes of one tile before a `key=value` filter over
@@ -8511,6 +8626,8 @@ mod tests {
             ("way", "[\"highway\"=\"primary\"]", "[~\"^na\"~\"^Way\"]"),
             ("way", "[\"highway\"=\"primary\"]", "[\"name\"]"),
         ];
+        // no other list narrows the candidates before
+        NARROW.set(Some(usize::MAX));
         for (t, a, b) in cases {
             for region in ["", "(48.849,2.349,48.851,2.351)", "(48.0,2.0,49.0,3.0)"] {
                 let reference = output(&db, &format!("{c}{t}{a}{region}->.a;{t}.a{b};out ids;"));
@@ -8521,6 +8638,7 @@ mod tests {
                 assert!(TESTED_FIRST.get() > 0 || !region.is_empty(), "{q}");
             }
         }
+        NARROW.set(None);
         // place=town: the 10 nodes named Gamma7, Gamma47, ..., Gamma367;
         // village: alpha9, alpha49, ...; townland: Alpha8, Alpha48, ...
         let count = |q: &str| output(&db, &format!("{c}{q};out ids;")).lines().count();

@@ -1427,6 +1427,7 @@ impl<'s> Fetch<'s> {
             par_scan_values(),
             |cell, ids, out| out.extend(ids.iter().map(|id| (cell, *id))),
             usize::MAX,
+            |_| false,
         )? {
             self.limits.check()?;
             out.sort_unstable();
@@ -1509,6 +1510,31 @@ impl<'s> Fetch<'s> {
         pairs: &[(Cell, Id)],
         max_steps: usize,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
+        let both = |cell: Cell, ids: &[Id], out: &mut Vec<(Cell, Id)>| {
+            let lo = pairs.partition_point(|p| p.0 < cell);
+            let run = &pairs[lo..lo + pairs[lo..].partition_point(|p| p.0 == cell)];
+            if !run.is_empty() {
+                let listed = |id: &&Id| run.binary_search_by_key(*id, |p| p.1).is_ok();
+                out.extend(ids.iter().filter(listed).map(|id| (cell, *id)));
+            }
+        };
+        let values = par_scan_values();
+        if max_steps > values && pairs.len() <= self.limits.pairs_room() {
+            let steps = std::sync::atomic::AtomicUsize::new(0);
+            let over = |n| steps.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n > max_steps;
+            let scope = self.limits.mem_scope();
+            let found = self.tag_candidates_par(kind, f, ranges, values, both, usize::MAX, over)?;
+            drop(scope);
+            if let Some(mut found) = found {
+                self.limits.check()?;
+                if steps.into_inner() > max_steps {
+                    return Ok(None);
+                }
+                found.sort_unstable();
+                found.dedup();
+                return Ok(Some(found));
+            }
+        }
         let mut hit = vec![false; pairs.len()];
         let steps = std::cell::Cell::new(0usize);
         let step = || {
@@ -1630,7 +1656,7 @@ impl<'s> Fetch<'s> {
         keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
         let scope = self.limits.mem_scope();
-        let mut out = match self.tag_candidates_par(kind, f, None, values, &keep, max)? {
+        let mut out = match self.tag_candidates_par(kind, f, None, values, &keep, max, |_| false)? {
             Some(out) => out,
             None => {
                 let mut out = Vec::new();
@@ -1681,7 +1707,8 @@ impl<'s> Fetch<'s> {
     /// another kind, the key has fewer values, or the threads cannot read
     /// the same snapshot; the caller scans on its own thread.
     /// The threads stop once more than `max` pairs are kept, and then
-    /// return more than `max`.
+    /// return more than `max`, or once `stop` says so (`scan_tags_par`).
+    #[allow(clippy::too_many_arguments)]
     fn tag_candidates_par(
         &self,
         kind: Kind,
@@ -1690,6 +1717,7 @@ impl<'s> Fetch<'s> {
         limit: usize,
         keep: impl Fn(Cell, &[Id], &mut Vec<(Cell, Id)>) + Sync,
         max: usize,
+        stop: impl Fn(usize) -> bool + Sync,
     ) -> Result<Option<Vec<(Cell, Id)>>> {
         if self.time() != NOW {
             return Ok(None);
@@ -1752,7 +1780,7 @@ impl<'s> Fetch<'s> {
             prefixes,
             ranges,
             max.min(limits.pairs_room()),
-            || limits.expired(),
+            |visits| stop(visits) || limits.expired(),
             accept,
             keep,
         )?;
