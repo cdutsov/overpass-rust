@@ -1548,13 +1548,12 @@ impl<'s> Fetch<'s> {
         ))
     }
 
-    /// Chunks of a kind in the cell ranges, and in all.
-    pub fn chunk_share(&self, kind: Kind, ranges: &[CodeRange]) -> Result<(usize, u64)> {
-        let total = self.snap.chunk_count(kind)?;
-        if total == 0 {
-            return Ok((0, 0));
-        }
-        Ok((self.snap.chunks_in_ranges(kind, ranges)?.len(), total))
+    /// Chunks of a kind in the cell ranges, None when they are more than a
+    /// tenth of all.
+    pub fn small_region(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Option<usize>> {
+        let tenth = self.snap.chunk_count(kind)?.div_ceil(10) as usize;
+        let n = self.snap.count_in_ranges(kind, ranges, tenth + 1)?;
+        Ok((n <= tenth).then_some(n))
     }
 
     /// Candidates from the tag index without ranges, kept when their cell

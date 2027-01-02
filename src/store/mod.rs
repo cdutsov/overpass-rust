@@ -1136,6 +1136,20 @@ fn chunks_in_ranges<'t>(
     ranges: &[CodeRange],
 ) -> Result<Vec<&'t [u8]>> {
     let mut out = Vec::new();
+    visit_chunks(db, txn, ranges, |v| {
+        out.push(v);
+        true
+    })?;
+    Ok(out)
+}
+
+/// `chunks_in_ranges` until `visit` returns false.
+fn visit_chunks<'t>(
+    db: Database<Bytes, Bytes>,
+    txn: &'t RoTxn,
+    ranges: &[CodeRange],
+    mut visit: impl FnMut(&'t [u8]) -> bool,
+) -> Result<()> {
     let key = |r: &CodeRange, high: bool, k: &mut Vec<u8>| {
         k.clear();
         k.extend_from_slice(&if high {
@@ -1168,11 +1182,10 @@ fn chunks_in_ranges<'t>(
         |_| true,
         |k, v| {
             to_chunk_key(k)?;
-            out.push(v);
-            Ok(true)
+            Ok(visit(v))
         },
     )?;
-    Ok(out)
+    Ok(())
 }
 
 /// Chunks holding the given (cell, id) positions (sorted), with the ids
@@ -1616,6 +1629,16 @@ impl<'e> Snapshot<'e> {
     /// them with `Pick::Cells(ranges)`.
     pub fn chunks_in_ranges(&self, kind: Kind, ranges: &[CodeRange]) -> Result<Vec<&[u8]>> {
         chunks_in_ranges(self.db.k(kind).data, &self.txn, ranges)
+    }
+
+    /// Number of chunks in the cell ranges, counted up to `most`.
+    pub fn count_in_ranges(&self, kind: Kind, ranges: &[CodeRange], most: usize) -> Result<usize> {
+        let mut n = 0;
+        visit_chunks(self.db.k(kind).data, &self.txn, ranges, |_| {
+            n += 1;
+            n < most
+        })?;
+        Ok(n)
     }
 
     /// `chunks_in_ranges` for the meta data of the elements.

@@ -15,6 +15,7 @@ work with overpass-rust; the README lists where the answers differ.
 
 - Queries without a region that combine a common `key=value` with a regular
   expression without `^`, such as `way[natural=water][name~"Carter Lake"]`.
+- Queries by key or regular expression in a country or another large region.
 - Relations in an area, such as `rel[route=bus](area.a)`, read fewer nodes.
 
 ### Changed
